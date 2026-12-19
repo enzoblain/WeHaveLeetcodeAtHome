@@ -28,13 +28,16 @@ Everything is built locally into `~/.whlah` (`WHLAH_HOME` moves it); problem sta
 ```
 ~/.whlah/data/
   index.json
+  report.json
   problems/0001-two-sum/
     problem.json   metadata, signature, comparison mode, limits
     tests.json     inputs and expected outputs
     README.md      the problem sheet
 ```
 
-The folder name is the id on four digits, then the slug.
+The folder name is the id on four digits, then the slug. The downloaded dataset is kept in `~/.whlah/cache/`.
+
+`index.json` holds `formatVersion` and `problems`, one entry per problem with `id`, `slug`, `title`, `difficulty`, `tags`, `categories` and `folder`. The dataset has no title, so the pipeline derives it from the slug. `report.json` lists the problems left out with the reason (`unconvertible`: unsupported types, in-place and design problems, no usable test) and, per problem, the tests dropped (`droppedTests`: values outside the neutral types, such as `None` where a list is expected, or infinite floats). Nothing is dropped silently.
 
 ## Normalized format
 

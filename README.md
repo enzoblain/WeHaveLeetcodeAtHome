@@ -43,6 +43,8 @@ Every problem has a language-neutral signature and JSON tests. Outputs are compa
 
 Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
 
+The data pipeline already runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything.
+
 ## Project structure
 
 ```
