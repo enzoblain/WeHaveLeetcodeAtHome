@@ -8,6 +8,8 @@ import pytest
 
 from whlah_pipeline.build import build
 from whlah_pipeline.cli import main
+from whlah_pipeline.differential import agrees, clean
+from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
 from whlah_pipeline.signature import Unconvertible, parse_signature
 
@@ -140,7 +142,7 @@ def test_rebuild_replaces_previous_problems(source: Path, tmp_path: Path):
 
 def test_cli_build_uses_given_folders(source: Path, tmp_path: Path, capsys):
     out = tmp_path / "out"
-    assert main(["build", "--source", str(source), "--out", str(out)]) == 0
+    assert main(["build", "--no-differential", "--source", str(source), "--out", str(out)]) == 0
     assert re.search(r"3 problems written", capsys.readouterr().out)
 
 
@@ -161,3 +163,72 @@ def test_examples_are_parsed_and_merged():
     ]
     existing = [{"input": examples[1]["input"], "output": False}, {"input": {}, "output": True}]
     assert merge_examples(existing, examples) == [*examples, existing[1]]
+
+
+GOOD = "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]\n"
+CRASHING = "class Solution:\n    def twoSum(self, nums, target):\n        return nums[5]\n"
+BROKEN = "class Solution:\n    def twoSum(self, nums, target):\n        return [9, 9]\n"
+TWO_SUM_SIGNATURE = parse_signature(TWO_SUM, "Solution().twoSum")
+
+
+def two_sum_tests():
+    return [
+        {"input": {"nums": [2, 7], "target": 9}, "output": [0, 1], "official": True},
+        {"input": {"nums": [3, 3], "target": 6}, "output": [1, 0]},
+        {"input": {"nums": [1, 2], "target": 3}, "output": [5, 5]},
+        {"input": {"nums": [4, 4], "target": 8}, "output": [0, 1]},
+    ]
+
+
+def test_clean_removes_tests_where_trusted_solutions_disagree():
+    result = clean(TWO_SUM_SIGNATURE, two_sum_tests(), [GOOD, GOOD, BROKEN])
+    assert (result.found, result.usable) == (3, 2)
+    assert [t["output"] for t in result.tests] == [[0, 1], [1, 0], [0, 1]]
+    assert result.removed == ["disagrees with the expected output"]
+
+
+def test_clean_removes_tests_where_a_trusted_solution_crashes():
+    tests = two_sum_tests()
+    tests[2]["output"] = [0, 1]
+    flaky = GOOD.replace("return [0, 1]", "return nums[5] if nums == [1, 2] else [0, 1]")
+    result = clean(TWO_SUM_SIGNATURE, tests, [GOOD, flaky])
+    assert result.usable == 2
+    assert [t["input"]["nums"] for t in result.tests] == [[2, 7], [3, 3], [4, 4]]
+    assert result.removed == ["IndexError: list index out of range"]
+
+
+def test_clean_never_removes_official_examples_and_ignores_untrusted_solutions():
+    result = clean(TWO_SUM_SIGNATURE, two_sum_tests(), [GOOD, CRASHING])
+    # CRASHING fails the official example, so only GOOD is trusted; it still cleans.
+    assert (result.found, result.usable) == (2, 1)
+    assert result.tests[0]["official"] is True
+
+
+def test_clean_keeps_everything_without_a_trusted_solution():
+    result = clean(TWO_SUM_SIGNATURE, two_sum_tests(), [BROKEN, "def broken(:"])
+    assert (result.usable, len(result.tests), result.removed) == (0, 4, [])
+
+
+def test_agrees_ignores_order_of_lists_but_not_of_nodes():
+    assert agrees([1, 0], [0, 1], "list<int>")
+    assert not agrees([1, 0], [0, 1], "ListNode")
+    assert agrees(0.1 + 0.2, 0.3, "float")
+
+
+def test_python_solutions_are_read_from_the_python_tabs():
+    readme = (
+        "<!-- tabs:start -->\n\n#### Python3\n\n```python\nA = 1\n```\n\n"
+        "```python\nB = 2\n```\n\n#### Java\n\n```java\nC\n```\n\n<!-- tabs:end -->\n"
+    )
+    assert python_solutions(readme) == ["A = 1\n", "B = 2\n"]
+
+
+def test_build_removes_tests_with_doocs_solutions(source: Path, tmp_path: Path):
+    solutions = {1: [GOOD, GOOD.replace("[0, 1]", "[0, 1] if target in (6, 9) else [9, 9]")]}
+    out = tmp_path / "out"
+    report = build(source, out, solutions=lambda i: solutions.get(i, []))
+    assert report.differential_removed == []
+    assert [p["slug"] for p in report.few_solutions] == [
+        "reverse-list",
+        "palindrome",
+    ]
