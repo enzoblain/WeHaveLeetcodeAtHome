@@ -23,13 +23,14 @@ Planned commands:
 | `whlah init <n>` | Create a solution file with the right signature |
 | `whlah test <n>` | Run every test in a Docker sandbox and report the verdict |
 | `whlah test <n> --local` | Same, without a container |
+| `whlah clean [--all]` | Remove build files (and the problem data with `--all`) |
 
 ## How it works
 
 ```mermaid
 flowchart LR
   DS[LeetCodeDataset] --> P[pipeline: convert, clean, categorize]
-  P --> D[(data/: problem.json, tests.json, README.md)]
+  P --> D[(~/.whlah/data: problem.json, tests.json, README.md)]
   D --> C[whlah CLI]
   C --> A[language adapter: stub and harness]
   A --> R[Docker runner]
@@ -54,7 +55,7 @@ docs/             architecture, roadmap, contributor rules
 
 ## Data and licensing
 
-Problem data comes from LeetCodeDataset (Apache-2.0) and is built on your machine by `whlah fetch`. Problem statements belong to LeetCode and are never committed to this repository.
+Problem data comes from LeetCodeDataset (Apache-2.0) and is built on your machine by `whlah fetch` into `~/.whlah` (set `WHLAH_HOME` to move it). Your folder only ever holds your answer files. Problem statements belong to LeetCode and are never committed to this repository.
 
 ## Roadmap
 

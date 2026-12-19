@@ -37,7 +37,7 @@ Personal project built on a cleaned LeetCodeDataset. First solution language: Od
 | `schema/` | `problem.json` and `tests.json` schemas, the contract | JSON Schema |
 
 - **Normalized format**: one language-neutral signature and JSON tests per problem; outputs are compared only in the CLI. A new language is an adapter, never a data change. A `schema/` change updates pipeline and CLI in the same pull request.
-- **Never commit problem statements** (public repository): `data/` is built locally by `whlah fetch` and ignored.
+- **Never commit problem statements** (public repository): data lives in `~/.whlah/data/`, built locally by `whlah fetch`; builds in `~/.whlah/build/<n>/`.
 - Commit scope = the folder: `feat(cli): ...`, `fix(pipeline): ...`, `feat(odin): ...`, `feat(schema): ...`; `docs`, `ci`, `repo` for cross-cutting changes.
 
 ## Stack and commands
