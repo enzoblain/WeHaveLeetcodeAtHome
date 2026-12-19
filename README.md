@@ -20,10 +20,13 @@ Planned commands:
 | `whlah search --tag dp --difficulty medium` | Find problems by tag, category, difficulty or text |
 | `whlah random --difficulty easy` | Pick a problem |
 | `whlah show <n>` | Open the problem sheet in your editor |
-| `whlah init <n>` | Create a solution file with the right signature |
-| `whlah test <n>` | Run every test in a Docker sandbox and report the verdict |
+| `whlah open <n>` | Bring back your saved answer, or create a starter file with the right signature |
+| `whlah close <n>` | Save your answer and remove it from the current folder |
+| `whlah test <n>` | Run every test in a Docker sandbox, report the verdict and save your code |
 | `whlah test <n> --local` | Same, without a container |
 | `whlah clean [--all]` | Remove build files (and the problem data with `--all`) |
+| `whlah reset` | Delete everything, saved answers and history included (asks for confirmation) |
+| `whlah stats [<n>]` | Progress by difficulty and category, or one problem's attempts against its limits |
 
 ## How it works
 
