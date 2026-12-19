@@ -7,6 +7,8 @@ from pathlib import Path
 
 from .build import build
 from .dataset import download
+from .doocs import download as download_doocs
+from .doocs import load_solutions
 
 
 def _home() -> Path:
@@ -23,12 +25,26 @@ def main(argv: list[str] | None = None) -> int:
     cmd.add_argument(
         "--source", type=Path, help="folder of the dataset files (default: $WHLAH_HOME/cache)"
     )
+    cmd.add_argument(
+        "--doocs", type=Path, help="folder of the doocs solutions (default: <source>/doocs)"
+    )
+    cmd.add_argument(
+        "--no-differential", action="store_true", help="skip the cleaning with doocs solutions"
+    )
     args = parser.parse_args(argv)
 
     source = args.source or _home() / "cache"
     out = args.out or _home() / "data"
     download(source)
-    report = build(source, out, args.limit)
+    solutions = None
+    if not args.no_differential:
+        doocs = args.doocs or source / "doocs"
+        download_doocs(doocs)
+
+        def solutions(problem_id: int) -> list[str]:
+            return load_solutions(doocs, problem_id)
+
+    report = build(source, out, args.limit, solutions)
     print(f"{report.converted} problems written to {out}")
     share = 100 * report.with_examples / report.converted if report.converted else 0
     print(
@@ -38,6 +54,12 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{len(report.unconvertible)} unconvertible problems, "
         f"{len(report.dropped_tests)} problems with dropped tests"
+    )
+    removed = sum(p["count"] for p in report.differential_removed)
+    print(
+        f"{removed} tests removed by the differential cleaning in "
+        f"{len(report.differential_removed)} problems; "
+        f"{len(report.few_solutions)} problems without enough solutions"
     )
     print(f"details in {out / 'report.json'}")
     return 0

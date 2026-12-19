@@ -2,12 +2,14 @@
 
 import json
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
 from .dataset import records
+from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
 from .signature import Unconvertible, parse_signature
 from .values import parse_tests
@@ -24,6 +26,8 @@ class Report:
     unconvertible: list[dict] = field(default_factory=list)
     with_examples: int = 0
     dropped_tests: list[dict] = field(default_factory=list)
+    differential_removed: list[dict] = field(default_factory=list)
+    few_solutions: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -33,6 +37,8 @@ class Report:
             "withOfficialExamples": self.with_examples,
             "unconvertible": self.unconvertible,
             "droppedTests": self.dropped_tests,
+            "differentialRemoved": self.differential_removed,
+            "fewSolutions": self.few_solutions,
         }
 
 
@@ -82,8 +88,33 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
     )
 
 
-def build(source: Path, out: Path, limit: int | None = None) -> Report:
+def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
+    entry = {"id": problem["id"], "slug": problem["slug"]}
+    if cleaning.usable < ENOUGH_SOLUTIONS:
+        report.few_solutions.append(
+            entry | {"solutions": cleaning.found, "usable": cleaning.usable}
+        )
+    if cleaning.removed:
+        report.differential_removed.append(
+            entry
+            | {
+                "count": len(cleaning.removed),
+                "first": cleaning.removed[0],
+                "solutions": cleaning.usable,
+            }
+        )
+
+
+def build(
+    source: Path,
+    out: Path,
+    limit: int | None = None,
+    solutions: Callable[[int], list[str]] | None = None,
+) -> Report:
     """Write the first `limit` convertible problems (all when None), by id, into `out`.
+
+    `solutions` gives the Python solutions of a problem id; when set, tests on which they crash
+    or disagree are removed (see differential.py).
 
     Previous problems/, index.json and report.json in `out` are replaced.
 
@@ -106,6 +137,23 @@ def build(source: Path, out: Path, limit: int | None = None) -> Report:
                 {"id": record["question_id"], "slug": record["task_id"], "reason": str(error)}
             )
             continue
+        if solutions is not None:
+            cleaning = clean(
+                parse_signature(record["starter_code"], record["entry_point"]),
+                tests["tests"],
+                solutions(problem["id"]),
+            )
+            if not cleaning.tests:
+                report.unconvertible.append(
+                    {
+                        "id": problem["id"],
+                        "slug": problem["slug"],
+                        "reason": "every test was removed by the differential cleaning",
+                    }
+                )
+                continue
+            tests["tests"] = cleaning.tests
+            _record_cleaning(report, problem, cleaning)
         problem_validator.validate(problem)
         tests_validator.validate(tests)
         folder = f"{problem['id']:04d}-{problem['slug']}"
