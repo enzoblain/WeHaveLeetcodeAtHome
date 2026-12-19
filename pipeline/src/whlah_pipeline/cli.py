@@ -1,0 +1,42 @@
+"""Command line of the pipeline: `pipeline build`."""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from .build import build
+from .dataset import download
+
+
+def _home() -> Path:
+    return Path(os.environ.get("WHLAH_HOME") or Path.home() / ".whlah")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point. Returns the process exit code."""
+    parser = argparse.ArgumentParser(prog="pipeline")
+    sub = parser.add_subparsers(dest="command", required=True)
+    cmd = sub.add_parser("build", help="download LeetCodeDataset and write the normalized data")
+    cmd.add_argument("--limit", type=int, help="stop after this many converted problems")
+    cmd.add_argument("--out", type=Path, help="output folder (default: $WHLAH_HOME/data)")
+    cmd.add_argument(
+        "--source", type=Path, help="folder of the dataset files (default: $WHLAH_HOME/cache)"
+    )
+    args = parser.parse_args(argv)
+
+    source = args.source or _home() / "cache"
+    out = args.out or _home() / "data"
+    download(source)
+    report = build(source, out, args.limit)
+    print(f"{report.converted} problems written to {out}")
+    print(
+        f"{len(report.unconvertible)} unconvertible problems, "
+        f"{len(report.dropped_tests)} problems with dropped tests"
+    )
+    print(f"details in {out / 'report.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
