@@ -232,3 +232,23 @@ def test_build_removes_tests_with_doocs_solutions(source: Path, tmp_path: Path):
         "reverse-list",
         "palindrome",
     ]
+
+
+def test_categories_keep_techniques_and_drop_weak_ones():
+    from whlah_pipeline.categories import categorize
+
+    assert categorize(["Array", "Hash Table", "Two Pointers"]) == ["two-pointers"]
+    assert categorize(["Array", "Dynamic Programming", "Memoization"]) == ["dynamic-programming"]
+    assert categorize(["Array", "Hash Table"]) == ["hashing"]
+    assert categorize(["Tree", "Binary Tree"]) == ["tree"]
+
+
+def test_every_problem_has_a_category(source: Path, tmp_path: Path):
+    from whlah_pipeline.categories import categorize
+
+    assert categorize(["String"]) == ["ad-hoc"]
+    assert categorize([]) == ["ad-hoc"]
+    out = tmp_path / "out"
+    build(source, out)
+    index = json.loads((out / "index.json").read_text())
+    assert all(p["categories"] for p in index["problems"])

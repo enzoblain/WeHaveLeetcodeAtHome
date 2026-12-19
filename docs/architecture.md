@@ -52,7 +52,7 @@ The folder name is the id on four digits, then the slug. The downloaded dataset 
 | `id`, `slug`, `title` | LeetCode number, title slug and title |
 | `difficulty` | `easy`, `medium` or `hard` |
 | `tags` | LeetCode topic tags from the dataset |
-| `categories` | technique categories in kebab-case; may be empty until assigned |
+| `categories` | technique categories in kebab-case, derived from the dataset tags (`pipeline/.../categories.py`); at least one per problem, `ad-hoc` when no tag names a technique |
 | `signature` | the neutral signature (below) |
 | `comparison` | how outputs are compared (below) |
 | `limits` | optional until calibrated: `timeMs` per test case, `memoryMb` peak for the process running the tests |

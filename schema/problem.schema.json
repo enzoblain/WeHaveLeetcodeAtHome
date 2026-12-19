@@ -35,7 +35,7 @@
       "uniqueItems": true
     },
     "categories": {
-      "description": "Technique categories (dynamic-programming, two-pointers...); empty until they are assigned.",
+      "description": "Technique categories (dynamic-programming, two-pointers...); at least one once the pipeline has assigned them.",
       "type": "array",
       "items": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
       "uniqueItems": true

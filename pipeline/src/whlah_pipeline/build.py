@@ -8,6 +8,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from .categories import categorize
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
@@ -72,7 +73,7 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
         "title": slug.replace("-", " ").title(),
         "difficulty": record["difficulty"].lower(),
         "tags": list(dict.fromkeys(record["tags"])),
-        "categories": [],
+        "categories": categorize(record["tags"]),
         "signature": signature.to_json(),
         "comparison": {"mode": "exact"},
     }
