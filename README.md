@@ -1,0 +1,65 @@
+# WeHaveLeetcodeAtHome
+
+> A local LeetCode in the terminal: cleaned test data, Markdown problem sheets, ready-to-fill solution files and a sandboxed runner that judges correctness, time and memory.
+
+**Status: early development.** Nothing below works yet; see the [roadmap](docs/roadmap.md).
+
+## Why
+
+LeetCode keeps its test cases hidden. The best public dataset, [LeetCodeDataset](https://huggingface.co/datasets/newfacade/LeetCodeDataset), has about 2,900 Python problems with around 100 tests each, but its tests are generated: some inputs break the problem's constraints, answers that may come in any order are compared exactly, and everything is Python-only. A correct LeetCode solution can fail them.
+
+This project cleans those tests, stores every problem in one language-neutral format, and adds a CLI to browse problems, start a solution and run it in a sandbox.
+
+## Usage
+
+Planned commands:
+
+| Command | What it does |
+|---|---|
+| `whlah fetch` | Build the local problem data |
+| `whlah search --tag dp --difficulty medium` | Find problems by tag, category, difficulty or text |
+| `whlah random --difficulty easy` | Pick a problem |
+| `whlah show <n>` | Open the problem sheet in your editor |
+| `whlah init <n>` | Create a solution file with the right signature |
+| `whlah test <n>` | Run every test in a Docker sandbox and report the verdict |
+| `whlah test <n> --local` | Same, without a container |
+
+## How it works
+
+```mermaid
+flowchart LR
+  DS[LeetCodeDataset] --> P[pipeline: convert, clean, categorize]
+  P --> D[(data/: problem.json, tests.json, README.md)]
+  D --> C[whlah CLI]
+  C --> A[language adapter: stub and harness]
+  A --> R[Docker runner]
+  R --> C
+```
+
+Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Odin is the first language.
+
+## Getting started
+
+Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
+
+## Project structure
+
+```
+cli/              the whlah CLI (Rust)
+pipeline/         data conversion and cleaning (Python)
+adapters/odin/    Odin stub, harness and Docker image
+schema/           JSON Schemas of the normalized format
+docs/             architecture, roadmap, contributor rules
+```
+
+## Data and licensing
+
+Problem data comes from LeetCodeDataset (Apache-2.0) and is built on your machine by `whlah fetch`. Problem statements belong to LeetCode and are never committed to this repository.
+
+## Roadmap
+
+See [docs/roadmap.md](docs/roadmap.md). Next after the first version: editor integrations (VS Code, Neovim) and more solution languages.
+
+## License
+
+To be decided.
