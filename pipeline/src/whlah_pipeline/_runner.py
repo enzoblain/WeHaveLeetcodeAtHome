@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 
+# The names LeetCode's Python environment provides, so accepted solutions run unchanged.
 PRELUDE = """
 from typing import *
 from collections import *
@@ -17,6 +18,8 @@ from functools import *
 from heapq import *
 from bisect import *
 from math import *
+from operator import *
+from sortedcontainers import SortedDict, SortedList, SortedSet
 import math, heapq, bisect, itertools, functools, collections, string, random, re, operator
 import sys
 

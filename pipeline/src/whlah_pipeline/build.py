@@ -9,6 +9,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from .categories import categorize
+from .comparison import detect
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
@@ -29,6 +30,9 @@ class Report:
     dropped_tests: list[dict] = field(default_factory=list)
     differential_removed: list[dict] = field(default_factory=list)
     few_solutions: list[dict] = field(default_factory=list)
+    modes: dict[str, int] = field(default_factory=dict)
+    needs_checker: list[dict] = field(default_factory=list)
+    failing_solutions: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -40,6 +44,9 @@ class Report:
             "droppedTests": self.dropped_tests,
             "differentialRemoved": self.differential_removed,
             "fewSolutions": self.few_solutions,
+            "comparisonModes": self.modes,
+            "needsChecker": self.needs_checker,
+            "failingSolutions": self.failing_solutions,
         }
 
 
@@ -75,7 +82,9 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
         "tags": list(dict.fromkeys(record["tags"])),
         "categories": categorize(record["tags"]),
         "signature": signature.to_json(),
-        "comparison": {"mode": "exact"},
+        "comparison": detect(
+            slug, signature.returns, record.get("problem_description", ""), tests, []
+        ).comparison,
     }
     return (
         problem,
@@ -95,6 +104,10 @@ def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
         report.few_solutions.append(
             entry | {"solutions": cleaning.found, "usable": cleaning.usable}
         )
+    if cleaning.failing:
+        report.failing_solutions.append(
+            entry | {"mode": cleaning.comparison["mode"], "count": cleaning.failing}
+        )
     if cleaning.removed:
         report.differential_removed.append(
             entry
@@ -104,6 +117,12 @@ def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
                 "solutions": cleaning.usable,
             }
         )
+
+
+def _checker_reason(cleaning: Cleaning | None) -> str:
+    if cleaning is None or cleaning.reason is None:
+        return "the statement accepts any answer"
+    return cleaning.reason
 
 
 def build(
@@ -138,11 +157,14 @@ def build(
                 {"id": record["question_id"], "slug": record["task_id"], "reason": str(error)}
             )
             continue
+        cleaning = None
         if solutions is not None:
             cleaning = clean(
                 parse_signature(record["starter_code"], record["entry_point"]),
                 tests["tests"],
                 solutions(problem["id"]),
+                problem["slug"],
+                record.get("problem_description", ""),
             )
             if not cleaning.tests:
                 report.unconvertible.append(
@@ -154,7 +176,14 @@ def build(
                 )
                 continue
             tests["tests"] = cleaning.tests
+            problem["comparison"] = cleaning.comparison
             _record_cleaning(report, problem, cleaning)
+        mode = problem["comparison"]["mode"]
+        report.modes[mode] = report.modes.get(mode, 0) + 1
+        if mode == "checker":
+            report.needs_checker.append(
+                {"id": problem["id"], "slug": problem["slug"], "reason": _checker_reason(cleaning)}
+            )
         problem_validator.validate(problem)
         tests_validator.validate(tests)
         folder = f"{problem['id']:04d}-{problem['slug']}"

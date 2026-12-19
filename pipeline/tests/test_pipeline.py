@@ -8,7 +8,8 @@ import pytest
 
 from whlah_pipeline.build import build
 from whlah_pipeline.cli import main
-from whlah_pipeline.differential import agrees, clean
+from whlah_pipeline.comparison import detect, lenient, matches
+from whlah_pipeline.differential import clean, run_solution
 from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
 from whlah_pipeline.signature import Unconvertible, parse_signature
@@ -209,10 +210,81 @@ def test_clean_keeps_everything_without_a_trusted_solution():
     assert (result.usable, len(result.tests), result.removed) == (0, 4, [])
 
 
-def test_agrees_ignores_order_of_lists_but_not_of_nodes():
-    assert agrees([1, 0], [0, 1], "list<int>")
-    assert not agrees([1, 0], [0, 1], "ListNode")
-    assert agrees(0.1 + 0.2, 0.3, "float")
+def test_lenient_mode_ignores_order_of_lists_but_not_of_nodes():
+    assert matches([1, 0], [0, 1], lenient("list<int>"))
+    assert not matches([1, 0], [0, 1], lenient("ListNode"))
+    assert matches(0.1 + 0.2, 0.3, lenient("float"))
+
+
+def test_matches_follows_each_mode():
+    exact = {"mode": "exact"}
+    assert matches([1, 2], [1, 2], exact)
+    assert not matches([2, 1], [1, 2], exact)
+    assert not matches(True, 1, exact)
+    one = {"mode": "unordered", "levels": 1}
+    assert matches([[1, 2], [3]], [[3], [1, 2]], one)
+    assert not matches([[2, 1], [3]], [[3], [1, 2]], one)
+    assert matches([[2, 1], [3]], [[3], [1, 2]], {"mode": "unordered", "levels": 2})
+    close = {"mode": "float", "tolerance": 1e-5}
+    assert matches(2.000001, 2.0, close)
+    assert matches(1e6 + 5, 1e6, close)
+    assert not matches(2.1, 2.0, close)
+    assert matches("anything", "other", {"mode": "checker", "checker": "x"})
+
+
+def ok(*outputs):
+    return [{"status": "ok", "output": o} for o in outputs]
+
+
+def test_detect_picks_the_strictest_mode_explaining_the_solutions():
+    tests = [{"input": {}, "output": [[1, 2], [3]]}, {"input": {}, "output": [[4]]}]
+    returns = "list<list<int>>"
+    assert detect("p", returns, "", tests, [ok([[1, 2], [3]], [[4]])]).comparison == {
+        "mode": "exact"
+    }
+    shuffled = ok([[3], [1, 2]], [[4]])
+    assert detect("p", returns, "", tests, [shuffled]).comparison == {
+        "mode": "unordered",
+        "levels": 1,
+    }
+    inner = ok([[3], [2, 1]], [[4]])
+    assert detect("p", returns, "", tests, [inner]).comparison["levels"] == 2
+    # A bad expected output is left to the cleaning, it does not loosen the mode.
+    assert detect("p", returns, "", tests, [ok([[1, 2], [3]], [[5]])]).comparison == {
+        "mode": "exact"
+    }
+    # The statement allows any order even when the solutions happen to sort.
+    any_order = "Return the groups in any order."
+    assert detect("p", returns, any_order, tests, []).comparison["mode"] == "unordered"
+    assert detect("p", "float", "", tests, []).comparison["mode"] == "float"
+
+
+def test_detect_finds_problems_with_several_valid_answers():
+    tests = [{"input": {}, "output": i, "official": i == 0} for i in range(4)]
+    hint = "If there are multiple answers, return any of them."
+    found = detect("pick", "int", hint, tests, [])
+    assert found.comparison == {"mode": "checker", "checker": "pick"}
+    assert found.checker_reason == "the statement accepts any answer"
+    smallest = "If there are multiple answers, return the smallest. Rows in any order."
+    assert detect("p", "int", smallest, tests, []).comparison == {"mode": "exact"}
+    split = detect("pick", "int", "", tests, [ok(0, 1, 2, 3), ok(0, 5, 6, 3)])
+    assert split.checker_reason == "trusted solutions give different outputs on 2 tests"
+    none = detect("pick", "int", "", tests, [], untrusted_sane=2)
+    assert none.checker_reason == "no solution reproduces the official examples"
+
+
+def test_clean_keeps_tests_with_another_valid_answer_under_a_checker():
+    tests = two_sum_tests()
+    statement = "You may return any of them."
+    result = clean(TWO_SUM_SIGNATURE, tests, [GOOD, GOOD], "two-sum", statement)
+    assert result.comparison == {"mode": "checker", "checker": "two-sum"}
+    assert (len(result.tests), result.removed, result.failing) == (4, [], 0)
+
+
+def test_clean_reports_solutions_failing_the_kept_tests():
+    result = clean(TWO_SUM_SIGNATURE, two_sum_tests(), [GOOD, BROKEN])
+    assert result.comparison == {"mode": "unordered", "levels": 1}
+    assert result.failing == 1
 
 
 def test_python_solutions_are_read_from_the_python_tabs():
@@ -232,6 +304,34 @@ def test_build_removes_tests_with_doocs_solutions(source: Path, tmp_path: Path):
         "reverse-list",
         "palindrome",
     ]
+    problem = json.loads((out / "problems/0001-two-sum/problem.json").read_text())
+    assert problem["comparison"] == {"mode": "exact"}
+    written = json.loads((out / "report.json").read_text())
+    assert written["comparisonModes"] == {"exact": 3}
+    assert (written["needsChecker"], written["failingSolutions"]) == ([], [])
+
+
+def test_build_lists_problems_needing_a_checker(source: Path, tmp_path: Path):
+    records = [json.loads(line) for line in (source / "LeetCodeDataset-train.jsonl").open()]
+    records[0]["problem_description"] += "\nIf there are several answers, return any of them.\n"
+    (source / "LeetCodeDataset-train.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+    report = build(source, tmp_path / "out", solutions=lambda i: [GOOD] if i == 1 else [])
+    assert report.needs_checker == [
+        {"id": 1, "slug": "two-sum", "reason": "the statement accepts any answer"}
+    ]
+    problem = json.loads((tmp_path / "out/problems/0001-two-sum/problem.json").read_text())
+    assert problem["comparison"] == {"mode": "checker", "checker": "two-sum"}
+
+
+def test_solutions_get_the_names_leetcode_provides():
+    code = (
+        "class Solution:\n    def twoSum(self, nums, target):\n"
+        "        s = SortedList(nums)\n        return [xor(0, 0), s.index(s[-1]) - len(s) + 2]\n"
+    )
+    result = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])
+    assert result == {"results": [{"status": "ok", "output": [0, 1]}]}
 
 
 def test_categories_keep_techniques_and_drop_weak_ones():
