@@ -8,6 +8,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from .dataset import records
+from .examples import merge_examples, parse_examples
 from .signature import Unconvertible, parse_signature
 from .values import parse_tests
 
@@ -21,6 +22,7 @@ class Report:
 
     converted: int = 0
     unconvertible: list[dict] = field(default_factory=list)
+    with_examples: int = 0
     dropped_tests: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -28,6 +30,7 @@ class Report:
         return {
             "formatVersion": FORMAT_VERSION,
             "converted": self.converted,
+            "withOfficialExamples": self.with_examples,
             "unconvertible": self.unconvertible,
             "droppedTests": self.dropped_tests,
         }
@@ -53,6 +56,8 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
         raise Unconvertible(str(error)) from error
     if not tests:
         raise Unconvertible(f"no test converts, first reason: {dropped[0] if dropped else 'none'}")
+    examples = parse_examples(record.get("problem_description", ""), signature)
+    tests = merge_examples(tests, examples)
     slug = record["task_id"]
     problem = {
         "formatVersion": FORMAT_VERSION,
@@ -113,6 +118,8 @@ def build(source: Path, out: Path, limit: int | None = None) -> Report:
             | {"folder": folder}
         )
         report.converted += 1
+        if any(t.get("official") for t in tests["tests"]):
+            report.with_examples += 1
         if dropped:
             report.dropped_tests.append(
                 {
