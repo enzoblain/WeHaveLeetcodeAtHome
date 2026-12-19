@@ -30,6 +30,11 @@ def main(argv: list[str] | None = None) -> int:
     download(source)
     report = build(source, out, args.limit)
     print(f"{report.converted} problems written to {out}")
+    share = 100 * report.with_examples / report.converted if report.converted else 0
+    print(
+        f"{report.with_examples} of {report.converted} problems ({share:.1f}%) "
+        "have parsed official examples"
+    )
     print(
         f"{len(report.unconvertible)} unconvertible problems, "
         f"{len(report.dropped_tests)} problems with dropped tests"
