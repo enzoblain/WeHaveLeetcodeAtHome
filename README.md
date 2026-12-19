@@ -37,7 +37,7 @@ flowchart LR
   R --> C
 ```
 
-Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Odin is the first language.
+Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Odin is the first language. The format is defined by the JSON Schemas in `schema/` and described in [docs/architecture.md](docs/architecture.md).
 
 ## Getting started
 
