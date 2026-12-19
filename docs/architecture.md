@@ -1,0 +1,105 @@
+# Architecture
+
+How the components fit together, and the normalized format they share.
+
+## Components
+
+```mermaid
+flowchart LR
+  DS[LeetCodeDataset] --> P[pipeline]
+  P -->|problem.json, tests.json, README.md| D[(~/.whlah/data)]
+  S[schema/] -. contract .-> P
+  S -. contract .-> C
+  D --> C[whlah CLI]
+  C -->|signature| A[language adapter]
+  A -->|stub, harness| R[runner]
+  R -->|JSON outputs| C
+```
+
+- `pipeline/` (Python) converts and cleans the dataset into the normalized format.
+- `cli/` (Rust) reads it, compares outputs and prints verdicts.
+- `adapters/<language>/` turns a neutral signature into a starter file, and provides a harness that reads JSON inputs, calls the solution and writes JSON outputs.
+- `schema/` holds the JSON Schemas of the format, the contract between the others. A change to it updates the pipeline and the CLI in the same pull request.
+
+## Data layout
+
+Everything is built locally into `~/.whlah` (`WHLAH_HOME` moves it); problem statements are never committed.
+
+```
+~/.whlah/data/
+  index.json
+  problems/0001-two-sum/
+    problem.json   metadata, signature, comparison mode, limits
+    tests.json     inputs and expected outputs
+    README.md      the problem sheet
+```
+
+The folder name is the id on four digits, then the slug.
+
+## Normalized format
+
+[`schema/problem.schema.json`](../schema/problem.schema.json) and [`schema/tests.schema.json`](../schema/tests.schema.json) are the reference (JSON Schema 2020-12). [`schema/examples/`](../schema/examples/) holds hand-written Two Sum, Reverse Linked List and LRU Cache, and `schema/tests/` checks them. Both files carry `"formatVersion": 1`, raised on any breaking change.
+
+### problem.json
+
+| Field | Content |
+|---|---|
+| `id`, `slug`, `title` | LeetCode number, title slug and title |
+| `difficulty` | `easy`, `medium` or `hard` |
+| `tags` | LeetCode topic tags from the dataset |
+| `categories` | technique categories in kebab-case; may be empty until assigned |
+| `signature` | the neutral signature (below) |
+| `comparison` | how outputs are compared (below) |
+| `limits` | optional until calibrated: `timeMs` per test case, `memoryMb` peak for the process running the tests |
+
+### Neutral types
+
+| Type | JSON encoding | Notes |
+|---|---|---|
+| `int` | integer | 64-bit signed |
+| `float` | number | 64-bit |
+| `bool` | `true` / `false` | |
+| `string` | string | a Python `str`, also used for single characters |
+| `list<T>` | array of `T` | nested at most three levels (`list<list<list<int>>>`) |
+| `ListNode` | array of the node values, `[]` for an empty list | values are `int` |
+| `TreeNode` | level-order array with `null` gaps, as LeetCode writes it (`[3,9,20,null,null,15,7]`), `[]` for an empty tree | no leading or trailing `null` |
+| `void` | `null` | return type only |
+
+`ListNode` and `TreeNode` may appear inside lists (`list<ListNode>`). Types with no encoding yet (graph `Node`, lists with a random pointer, nested-integer interfaces) are not convertible: the pipeline reports them instead of guessing.
+
+### Signatures
+
+A **function** problem has a `name` (as LeetCode spells it, `twoSum`), `params` (name and type, in call order) and `returns`:
+
+```json
+{ "kind": "function", "name": "twoSum",
+  "params": [{ "name": "nums", "type": "list<int>" }, { "name": "target", "type": "int" }],
+  "returns": "list<int>" }
+```
+
+An **in-place** problem (`rotate(nums)`) sets `mutates` to a parameter name and returns `void`; the expected output is that parameter's value after the call. Problems that both return and mutate (Remove Duplicates) need a custom checker.
+
+A **design** problem has a `className`, `constructor.params` and `methods`, each with `name`, `params` and `returns`.
+
+### tests.json
+
+`problemId` and `kind` (`function` or `design`) repeat the problem's id and signature kind, so the file can be read alone. `tests` holds at least one test, each with:
+
+- `input`: for a function, one entry per parameter keyed by its name (`{"nums": [2,7,11,15], "target": 9}`); for a design problem, LeetCode's encoding: `operations` (the class name, then method names) and `arguments` (one array per operation).
+- `output`: the return value, the mutated parameter for in-place problems, or for design problems one entry per operation, `null` for the constructor and `void` methods.
+- `official` (default `false`): `true` for the examples of the statement, the only tests known to come from LeetCode.
+
+JSON Schema checks each file alone. That every value matches its declared type, every parameter is present and design operations line up with their arguments spans both files; `schema/tests` checks it for the examples, and the pipeline must check it for every problem it writes.
+
+### Comparison modes
+
+The CLI compares outputs, the same way for every language.
+
+| `mode` | Extra field | Rule |
+|---|---|---|
+| `exact` | | values equal, lists in order |
+| `unordered` | `levels` (1 to 3) | the outermost `levels` list levels may come in any order: 1 for Two Sum's indices, 2 for Group Anagrams |
+| `float` | `tolerance` | each float matches when `abs(actual - expected) <= tolerance * max(1, abs(expected))`, everything else exact |
+| `checker` | `checker` (kebab-case name) | a custom checker built into the CLI judges the output from the input, for problems with several valid answers |
+
+For design problems the mode applies to each operation's output.

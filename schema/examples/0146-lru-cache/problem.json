@@ -1,0 +1,27 @@
+{
+  "formatVersion": 1,
+  "id": 146,
+  "slug": "lru-cache",
+  "title": "LRU Cache",
+  "difficulty": "medium",
+  "tags": ["Hash Table", "Linked List", "Design", "Doubly-Linked List"],
+  "categories": ["design", "hash-map", "linked-list"],
+  "signature": {
+    "kind": "design",
+    "className": "LRUCache",
+    "constructor": { "params": [{ "name": "capacity", "type": "int" }] },
+    "methods": [
+      { "name": "get", "params": [{ "name": "key", "type": "int" }], "returns": "int" },
+      {
+        "name": "put",
+        "params": [
+          { "name": "key", "type": "int" },
+          { "name": "value", "type": "int" }
+        ],
+        "returns": "void"
+      }
+    ]
+  },
+  "comparison": { "mode": "exact" },
+  "limits": { "timeMs": 2000, "memoryMb": 256 }
+}

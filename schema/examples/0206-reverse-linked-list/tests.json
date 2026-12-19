@@ -1,0 +1,11 @@
+{
+  "formatVersion": 1,
+  "problemId": 206,
+  "kind": "function",
+  "tests": [
+    { "input": { "head": [1, 2, 3, 4, 5] }, "output": [5, 4, 3, 2, 1], "official": true },
+    { "input": { "head": [1, 2] }, "output": [2, 1], "official": true },
+    { "input": { "head": [] }, "output": [], "official": true },
+    { "input": { "head": [-5000, 0, 5000] }, "output": [5000, 0, -5000] }
+  ]
+}

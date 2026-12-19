@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/enzoblain/WeHaveLeetcodeAtHome/schema/tests.schema.json",
+  "title": "tests.json",
+  "description": "Test cases of one problem, with values encoded as in docs/architecture.md. Whether each value matches the signature in problem.json is beyond JSON Schema and is checked separately (see schema/tests).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "problemId", "kind", "tests"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "problemId": {
+      "description": "The id of the problem.json these tests belong to.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "kind": {
+      "description": "The signature kind of the problem, which sets the shape of each input.",
+      "enum": ["function", "design"]
+    },
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/test" }
+    }
+  },
+  "if": { "properties": { "kind": { "const": "design" } } },
+  "then": { "properties": { "tests": { "items": { "$ref": "#/$defs/designTest" } } } },
+  "else": { "properties": { "tests": { "items": { "$ref": "#/$defs/functionTest" } } } },
+  "$defs": {
+    "test": {
+      "type": "object",
+      "required": ["input", "output"],
+      "properties": {
+        "input": true,
+        "output": {
+          "description": "The expected output: the return value, the mutated parameter for in-place problems, or one entry per operation for design problems."
+        },
+        "official": {
+          "description": "True for the examples of the problem statement, the only tests known to come from LeetCode.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "functionTest": {
+      "properties": {
+        "input": {
+          "description": "One entry per signature parameter, keyed by its name.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z_][A-Za-z0-9_]*$" }
+        }
+      }
+    },
+    "designTest": {
+      "properties": {
+        "input": {
+          "description": "LeetCode's design encoding: the class name then method names, and the arguments of each call.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operations", "arguments"],
+          "properties": {
+            "operations": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+            },
+            "arguments": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "array" }
+            }
+          }
+        },
+        "output": {
+          "description": "One entry per operation: null for the constructor and void methods.",
+          "type": "array",
+          "minItems": 1
+        }
+      }
+    }
+  }
+}

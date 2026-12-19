@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/enzoblain/WeHaveLeetcodeAtHome/schema/problem.schema.json",
+  "title": "problem.json",
+  "description": "Metadata, language-neutral signature, comparison mode and limits of one problem. See docs/architecture.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "id", "slug", "title", "difficulty", "tags", "categories", "signature", "comparison"],
+  "properties": {
+    "formatVersion": {
+      "description": "Version of the normalized format; bumped on any breaking change.",
+      "const": 1
+    },
+    "id": {
+      "description": "LeetCode question number (frontend id).",
+      "type": "integer",
+      "minimum": 1
+    },
+    "slug": {
+      "description": "LeetCode title slug, also the folder name suffix (0001-two-sum).",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "difficulty": {
+      "enum": ["easy", "medium", "hard"]
+    },
+    "tags": {
+      "description": "LeetCode topic tags, as given by the dataset.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "categories": {
+      "description": "Technique categories (dynamic-programming, two-pointers...); empty until they are assigned.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+      "uniqueItems": true
+    },
+    "signature": {
+      "oneOf": [
+        { "$ref": "#/$defs/functionSignature" },
+        { "$ref": "#/$defs/designSignature" }
+      ]
+    },
+    "comparison": { "$ref": "#/$defs/comparison" },
+    "limits": { "$ref": "#/$defs/limits" }
+  },
+  "$defs": {
+    "identifier": {
+      "description": "Parameter, function or method name, as LeetCode spells it (camelCase).",
+      "type": "string",
+      "pattern": "^[a-z_][A-Za-z0-9_]*$"
+    },
+    "valueType": {
+      "description": "A neutral type: int, float, bool, string, ListNode, TreeNode, or list<T> nested up to three levels.",
+      "type": "string",
+      "pattern": "^(?:(?:int|float|bool|string|ListNode|TreeNode)|list<(?:int|float|bool|string|ListNode|TreeNode)>|list<list<(?:int|float|bool|string|ListNode|TreeNode)>>|list<list<list<(?:int|float|bool|string|ListNode|TreeNode)>>>)$"
+    },
+    "returnType": {
+      "description": "A neutral type, or void when nothing is returned.",
+      "anyOf": [
+        { "$ref": "#/$defs/valueType" },
+        { "const": "void" }
+      ]
+    },
+    "params": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type"],
+        "properties": {
+          "name": { "$ref": "#/$defs/identifier" },
+          "type": { "$ref": "#/$defs/valueType" }
+        }
+      }
+    },
+    "functionSignature": {
+      "description": "A problem solved by one function.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name", "params", "returns"],
+      "properties": {
+        "kind": { "const": "function" },
+        "name": { "$ref": "#/$defs/identifier" },
+        "params": { "$ref": "#/$defs/params" },
+        "returns": { "$ref": "#/$defs/returnType" },
+        "mutates": {
+          "description": "In-place problems: the parameter whose value after the call is the output. The function then returns void.",
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "if": { "required": ["mutates"] },
+      "then": { "properties": { "returns": { "const": "void" } } },
+      "else": { "properties": { "returns": { "$ref": "#/$defs/valueType" } } }
+    },
+    "designSignature": {
+      "description": "A design problem: a class built by its constructor, then driven by a sequence of method calls.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "className", "constructor", "methods"],
+      "properties": {
+        "kind": { "const": "design" },
+        "className": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Za-z0-9_]*$"
+        },
+        "constructor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["params"],
+          "properties": {
+            "params": { "$ref": "#/$defs/params" }
+          }
+        },
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "params", "returns"],
+            "properties": {
+              "name": { "$ref": "#/$defs/identifier" },
+              "params": { "$ref": "#/$defs/params" },
+              "returns": { "$ref": "#/$defs/returnType" }
+            }
+          }
+        }
+      }
+    },
+    "comparison": {
+      "description": "How the CLI compares an actual output with the expected one.",
+      "oneOf": [
+        {
+          "description": "Values must be equal, lists in the same order.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": { "mode": { "const": "exact" } }
+        },
+        {
+          "description": "The outermost `levels` list levels may come in any order (2 for a list of groups whose members are also unordered).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "levels"],
+          "properties": {
+            "mode": { "const": "unordered" },
+            "levels": { "type": "integer", "minimum": 1, "maximum": 3 }
+          }
+        },
+        {
+          "description": "Every float in the output matches when |actual - expected| <= tolerance * max(1, |expected|); everything else is exact.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "tolerance"],
+          "properties": {
+            "mode": { "const": "float" },
+            "tolerance": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        {
+          "description": "A custom checker, built into the CLI and named here, decides from the input and the output (problems with several valid answers).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "checker"],
+          "properties": {
+            "mode": { "const": "checker" },
+            "checker": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+          }
+        }
+      ]
+    },
+    "limits": {
+      "description": "Resource limits; absent until calibrated from the reference solution.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeMs", "memoryMb"],
+      "properties": {
+        "timeMs": {
+          "description": "Maximum time for one test case, in milliseconds.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "memoryMb": {
+          "description": "Maximum peak memory of the process running the tests, in megabytes.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}
