@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from whlah_pipeline.build import build
-from whlah_pipeline.constraints import apply, build_validator
+from whlah_pipeline.build import Report, build
+from whlah_pipeline.constraints import apply, build_validator, kind
 from whlah_pipeline.signature import parse_signature
 
 
@@ -235,3 +235,178 @@ def test_a_singular_unique_element_has_no_repeated_values():
     # Two nodes with the same neighbours are allowed: each list only has no repeated value.
     assert not rejects(parsed, graph=[[2, 3, 4], [3, 4], [0, 3, 4], [0, 1, 2], [0, 1, 2]])
     assert rejects(parsed, graph=[[1, 1], [0]])
+
+
+def test_names_defined_in_the_statement_and_solved_lengths():
+    sig = signature("nums: List[int], edges: List[List[int]]")
+    text = statement(
+        "nums.length == n + 1",
+        "1 <= n <= 3",
+        "0 <= ai, bi < nums.length",
+        "ai != bi",
+        "There are no repeated edges.",
+    ).replace("Some text.", "Each edges[i] = [ai, bi] joins two nodes.")
+    parsed = build_validator(text, sig, [official(nums=[1, 2], edges=[[0, 1]])])
+    assert parsed.unread_lines == 0
+    assert not rejects(parsed, nums=[1, 2, 3, 4], edges=[[0, 1], [1, 2]])
+    assert rejects(parsed, nums=[1] * 5, edges=[])
+    assert rejects(parsed, nums=[1, 2], edges=[[1, 1]])
+    assert rejects(parsed, nums=[1, 2], edges=[[0, 1], [1, 0]])
+
+
+def test_trees_search_trees_and_node_values():
+    sig = signature("n: int, edges: List[List[int]]")
+    parsed = build_validator(
+        statement("The input is generated such that edges represents a valid tree."),
+        sig,
+        [official(n=3, edges=[[0, 1], [1, 2]])],
+    )
+    assert not rejects(parsed, n=2, edges=[[1, 0]])
+    assert rejects(parsed, n=3, edges=[[0, 1], [1, 0]])
+    bst = build_validator(
+        statement(
+            "root is guaranteed to be a valid binary search tree.",
+            "Each node has a unique value.",
+            "The depth of the tree is in the range [1, 2].",
+        ),
+        signature("root: Optional[TreeNode]"),
+        [official(root=[2, 1, 3])],
+    )
+    assert bst.unread_lines == 0
+    assert not rejects(bst, root=[2, 1])
+    assert rejects(bst, root=[2, 3, 1])
+    assert rejects(bst, root=[3, 1, None, None, 2])
+
+
+def test_text_lines_leading_zeros_spaces_alphabets_and_counts():
+    sig = signature("num: str, words: List[str], p: str")
+    parsed = build_validator(
+        statement(
+            "num does not contain any leading zeros.",
+            "words[i] does not have leading or trailing spaces.",
+            "num consists of digits from '1' to '9'.",
+            "p contains only lowercase English letters and exactly one '*'.",
+            "words[i] consists of English letters (lower-case and upper-case), ',' and '.'.",
+        ),
+        sig,
+        [official(num="12", words=["a,b."], p="a*")],
+    )
+    assert parsed.unread_lines == 0
+    assert not rejects(parsed, num="9", words=["Ab"], p="*")
+    assert rejects(parsed, num="019", words=["a"], p="*")
+    assert rejects(parsed, num="1", words=[" a"], p="*")
+    assert rejects(parsed, num="0", words=["a"], p="*")
+    assert rejects(parsed, num="1", words=["a"], p="a**")
+    assert rejects(parsed, num="1", words=["a!"], p="*")
+
+
+def test_guarded_chains_relations_in_words_and_the_answer():
+    sig = signature("parent: List[int], nums: List[int]")
+    parsed = build_validator(
+        statement(
+            "0 <= parent[i] < parent.length for all i >= 1",
+            "nums[i] < nums[i + 1]",
+            "The sum of nums does not exceed 10.",
+            "The answer is guaranteed to fit in a 32-bit integer.",
+        ),
+        sig,
+        [official(parent=[-1, 0], nums=[1, 2])],
+    )
+    assert parsed.unread_lines == 0
+    assert not rejects(parsed, parent=[-1, 0, 1], nums=[1, 9])
+    assert rejects(parsed, parent=[-1, 5], nums=[1])
+    assert rejects(parsed, parent=[-1], nums=[2, 2])
+    assert rejects(parsed, parent=[-1], nums=[5, 6])
+    validator = parsed.validator
+    assert validator.rejection({"parent": [-1], "nums": [1]}, 2**31) is not None
+    assert validator.rejection({"parent": [-1], "nums": [1]}, 2**31 - 1) is None
+
+
+def test_unread_lines_are_kept_with_their_kind():
+    parsed = build_validator(
+        statement("1 <= n <= 5", "s is a valid expression.", "The rest of s is a riddle."),
+        signature("n: int, s: str"),
+        [official(n=1, s="1")],
+    )
+    assert parsed.unread == ["s is a valid expression.", "The rest of s is a riddle."]
+    assert [kind(line) for line in parsed.unread] == ["guarantee", "other"]
+
+
+def test_numbers_counts_sets_and_formats():
+    sig = signature("nums: List[int], s: str, m: int, t: List[str], k: int")
+    parsed = build_validator(
+        statement(
+            "nums.length is a power of 2.",
+            "m is an even integer.",
+            "nums is a permutation of [1, 2, ..., nums.length].",
+            "Each element in nums appears once or twice.",
+            "There is at least one word in s.",
+            "s is a palindrome.",
+            't[i] is in the format "HH:MM".',
+            "k divides nums.length.",
+            "nums.length will be between 1 and 50,000.",
+            "s[i] is one of 'a', 'b', or ' '.",
+        ),
+        sig,
+        [official(nums=[2, 1], s="a a", m=2, t=["00:00"], k=2)],
+    )
+    assert parsed.unread_lines == 0
+    good = {"nums": [1, 2, 4, 3], "s": "aba", "m": 4, "t": ["23:59"], "k": 4}
+    assert not rejects(parsed, **good)
+    for bad in (
+        {"nums": [1, 2, 3]},
+        {"m": 3},
+        {"nums": [1, 2, 2, 4]},
+        {"s": "  "},
+        {"s": "ab"},
+        {"t": ["24:00"]},
+        {"k": 3},
+        {"s": "aca"},
+    ):
+        assert rejects(parsed, **(good | bad)), bad
+
+
+def test_sizes_named_without_definition_are_the_array_length():
+    sig = signature("nums: List[int]")
+    parsed = build_validator(statement("1 <= n <= 3"), sig, [official(nums=[1])])
+    assert parsed.unread_lines == 0
+    assert rejects(parsed, nums=[1, 2, 3, 4])
+    several = build_validator(
+        statement("1 <= n <= 3"), signature("a: List[int], b: List[int]"), [official(a=[1], b=[1])]
+    )
+    assert several.unread == ["1 <= n <= 3"]
+    doubled = build_validator(
+        statement("row.length == 2n", "1 <= n <= 3"),
+        signature("row: List[int]"),
+        [official(row=[1])],
+    )
+    assert doubled.unread_lines == 2
+
+
+def test_graph_sentences_connected_and_trees():
+    sig = signature("n: int, edges: List[List[int]]")
+    parsed = build_validator(
+        statement(
+            "The graph is connected.",
+            "There are no self edges.",
+            "All the pairs (ui, vi) are distinct.",
+        ),
+        sig,
+        [official(n=3, edges=[[0, 1], [1, 2]])],
+    )
+    assert parsed.unread_lines == 0
+    assert not rejects(parsed, n=2, edges=[[0, 1]])
+    assert rejects(parsed, n=4, edges=[[0, 1], [2, 3]])
+    assert rejects(parsed, n=2, edges=[[0, 1], [1, 1]])
+    assert rejects(parsed, n=2, edges=[[0, 1], [0, 1]])
+
+
+def test_guarantees_are_their_own_kind_and_leave_the_rate():
+    assert kind("s is a valid expression.") == "guarantee"
+    assert kind("The answer is guaranteed to fit in a 32-bit integer.") == "guarantee"
+    assert kind("The input is generated such that nums[i] < k.") == "guarantee"
+    assert kind("There are exactly two islands in grid.") == "count"
+    report = Report(constraint_lines=100, constraint_lines_unread=10)
+    report.constraint_lines_by_kind = {"guarantee": [{}] * 6, "count": [{}] * 4}
+    assert report.unread_rate(with_guarantees=True) == 0.1
+    assert report.unread_rate(with_guarantees=False) == round(4 / 94, 4)
