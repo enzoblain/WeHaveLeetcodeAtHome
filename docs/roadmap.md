@@ -13,7 +13,7 @@ States: ⬜ to do, 🔄 in progress, ✅ done, ✂️ cut.
 | M2 | CLI catalogue (`feature/cli`) | `whlah fetch`, `search`, `random`, `show` and `clean` work on the full catalogue, from any folder | ⬜ |
 | M3 | Odin adapter and runner (`feature/odin-runner`) | `whlah open 1` then `whlah test 1` with a correct Odin Two Sum prints Accepted, and wrong, slow, memory-hungry, crashing and non-compiling variants get the matching verdict; `close` then `open` restores the code; `stats` reports it | ✅ |
 | M4 | Reliable judge (`feature/judge`) | A correct solution is never rejected: every problem in the catalogue gets a real verdict, answers with several valid forms are accepted, memory is judged per test, and no test can be passed by a constant answer; `clean` and `reset` never delete outside a real whlah home; the code is under the MIT license |✅ |
-| M5 | Every trusted solution passes (`feature/doocs-agreement`) | `failingSolutions` in `report.json` is empty after a full `whlah fetch`: each of the 42 problems is fixed, or a solution or problem is excluded with its reason in the report | ⬜ |
+| M5 | Every trusted solution passes (`feature/doocs-agreement`) | `failingSolutions` in `report.json` is empty after a full `whlah fetch`: each of the 42 problems is fixed, or a solution or problem is excluded with its reason in the report |✅ |
 
 ## M1 — Normalized, cleaned data
 Feature branch: `feature/data`.
