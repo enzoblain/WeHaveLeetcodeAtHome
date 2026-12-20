@@ -541,7 +541,14 @@ mod variants {
     /// A home folder holding the Two Sum example as its only problem, and a user folder
     /// holding the given variant as `0001-two-sum.odin`.
     fn setup(tag: &str, variant: &Path) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!("whlah-variant-{}-{tag}", std::process::id()));
+        // The two end-to-end tests run in parallel in one process: a counter keeps their
+        // folders apart.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!(
+            "whlah-variant-{}-{unique}-{tag}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&base);
         let (home, user) = (base.join("home"), base.join("user"));
         let problem = home.join("data/problems/0001-two-sum");
