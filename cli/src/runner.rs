@@ -656,6 +656,19 @@ mod variants {
         check(backend, "printing", |v| {
             assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
         });
+        // 8 MB leaked per call: each test has its own memory, so the tests do not add up.
+        check(backend, "allocating", |v| {
+            let Verdict::Accepted {
+                tests: 4, peak_mb, ..
+            } = v
+            else {
+                panic!("{v:?}")
+            };
+            // Only the container measures the peak (see `kb` in the Odin README).
+            if let Some(mb) = peak_mb {
+                assert!((8.0..20.0).contains(&mb), "peak {mb} MB is not per test");
+            }
+        });
         check(backend, "wrong", |v| {
             let Verdict::WrongAnswer {
                 expected,
