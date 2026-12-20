@@ -1,8 +1,9 @@
-//! `whlah show <n>`: opening a problem sheet in the user's editor.
+//! `whlah show <problem>`: printing a problem sheet, or opening it in the user's editor.
 
 use std::ffi::OsString;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::home;
 use crate::index::{self, Entry};
@@ -32,8 +33,55 @@ fn split(command: &str) -> (String, Vec<String>) {
     (program, words.collect())
 }
 
-/// Opens the sheet of problem `n` in the editor and waits for it to close.
-pub fn run(n: u32) -> Result<(), String> {
+/// The pager command: `$PAGER` when set and not empty, else `less -R` (which keeps colors).
+fn pager(var: Option<OsString>) -> String {
+    var.and_then(|v| v.into_string().ok())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "less -R".to_string())
+}
+
+/// Writes the sheet to `out`; a closed pipe (`whlah show 1 | head`) ends quietly.
+fn write_sheet(out: &mut impl Write, text: &str) -> Result<(), String> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(format!("cannot write: {e}")),
+        _ => Ok(()),
+    }
+}
+
+/// Shows the sheet through the pager; `false` when the pager cannot start, so the caller prints it.
+fn page(command: &str, text: &str) -> bool {
+    let (program, args) = split(command);
+    let Ok(mut child) = Command::new(&program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        // The reader may quit before the end: a broken pipe is not an error.
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    child.wait().is_ok()
+}
+
+/// Opens the sheet in the editor and waits for it to close.
+fn edit(path: &Path, command: &str) -> Result<(), String> {
+    let (program, args) = split(command);
+    let status = Command::new(&program)
+        .args(args)
+        .arg(path)
+        .status()
+        .map_err(|e| format!("cannot start `{program}`: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("`{program}` exited with {status}"))
+    }
+}
+
+/// `whlah show <problem>`: prints the sheet of problem `n`, or opens it in the editor with `edit_it`.
+pub fn run(n: u32, edit_it: bool) -> Result<(), String> {
     let data_dir = home::data_dir()?;
     let index = index::load(&data_dir)?;
     let entry = index
@@ -48,18 +96,17 @@ pub fn run(n: u32) -> Result<(), String> {
             path.display()
         ));
     }
-    let command = editor(std::env::var_os("VISUAL"), std::env::var_os("EDITOR"))?;
-    let (program, args) = split(&command);
-    let status = Command::new(&program)
-        .args(args)
-        .arg(&path)
-        .status()
-        .map_err(|e| format!("cannot start `{program}`: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("`{program}` exited with {status}"))
+    if edit_it {
+        let command = editor(std::env::var_os("VISUAL"), std::env::var_os("EDITOR"))?;
+        return edit(&path, &command);
     }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let stdout = io::stdout();
+    if stdout.is_terminal() && page(&pager(std::env::var_os("PAGER")), &text) {
+        return Ok(());
+    }
+    write_sheet(&mut stdout.lock(), &text)
 }
 
 #[cfg(test)]
@@ -90,6 +137,60 @@ mod tests {
     #[test]
     fn editor_arguments_are_split() {
         assert_eq!(split("code --wait"), ("code".into(), vec!["--wait".into()]));
+    }
+
+    #[test]
+    fn pager_defaults_to_less() {
+        assert_eq!(pager(None), "less -R");
+        assert_eq!(pager(Some("".into())), "less -R");
+        assert_eq!(pager(Some("bat -p".into())), "bat -p");
+    }
+
+    #[test]
+    fn the_sheet_is_written_unchanged() {
+        let mut out = Vec::new();
+        write_sheet(&mut out, "# Two Sum\n\nBody\n").unwrap();
+        assert_eq!(out, b"# Two Sum\n\nBody\n");
+    }
+
+    #[test]
+    fn a_closed_pipe_is_not_an_error() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(write_sheet(&mut Closed, "text").is_ok());
+    }
+
+    #[test]
+    fn a_missing_pager_falls_back_to_printing() {
+        assert!(!page("whlah-no-such-pager", "text"));
+    }
+
+    #[test]
+    fn the_editor_receives_the_sheet_path() {
+        let dir = std::env::temp_dir().join(format!("whlah-show-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sheet = dir.join("README.md");
+        std::fs::write(&sheet, "text").unwrap();
+        let log = dir.join("log");
+        let script = dir.join("editor.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"$1\" > \"$(dirname \"$1\")/log\"\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        edit(&sheet, script.to_str().unwrap()).unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(logged.trim(), sheet.to_str().unwrap());
     }
 
     #[test]

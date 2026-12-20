@@ -479,9 +479,9 @@ pub fn test_with(
     let file = language.file_name(&entry.folder);
     let answer: PathBuf = dir.join(&file);
     if !answer.is_file() {
-        let flag = chosen.map_or(String::new(), |l| format!(" {}", l.flag()));
         return Err(format!(
-            "no {file} in this folder: run `whlah open {n}{flag}` first"
+            "no {file} in this folder: run `whlah open {n} {}` first",
+            language.flag()
         ));
     }
     let tests_path = folder.join("tests.json");
@@ -510,6 +510,24 @@ pub fn test_with(
     Ok(verdict)
 }
 
+/// `render` with the verdict name on the first line in color (when colors are on).
+fn colored(verdict: &Verdict) -> String {
+    let text = render(verdict);
+    let (name, paint): (&str, fn(&str) -> String) = match verdict {
+        Verdict::Accepted { .. } => ("Accepted", crate::style::good),
+        Verdict::NotJudged { .. } => ("Not judged", crate::style::warn),
+        Verdict::WrongAnswer { .. } => ("Wrong Answer", crate::style::bad),
+        Verdict::TimeLimit { .. } => ("Time Limit Exceeded", crate::style::bad),
+        Verdict::MemoryLimit { .. } => ("Memory Limit Exceeded", crate::style::bad),
+        Verdict::RuntimeError { .. } => ("Runtime Error", crate::style::bad),
+        Verdict::CompileError { .. } => ("Compile Error", crate::style::bad),
+    };
+    match text.strip_prefix(name) {
+        Some(rest) => format!("{}{rest}", paint(name)),
+        None => text,
+    }
+}
+
 /// `whlah test <n>`: tests the answer in the current folder and prints the verdict.
 ///
 /// Uses the local toolchain of the language instead of Docker when `local` is set. Returns
@@ -518,7 +536,7 @@ pub fn run(n: u32, local: bool, chosen: Option<&'static Language>) -> Result<boo
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
     let verdict = test_with(backend, &home::home()?, &cwd, n, chosen)?;
-    println!("{}", render(&verdict));
+    println!("{}", colored(&verdict));
     Ok(matches!(verdict, Verdict::Accepted { .. }))
 }
 

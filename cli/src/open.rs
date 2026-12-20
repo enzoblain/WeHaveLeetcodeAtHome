@@ -134,9 +134,38 @@ pub fn close_with(
     if !path.is_file() {
         return Err(format!("no {file} in this folder"));
     }
-    saves::close_save(home, n, language, &file, &path)?;
+    saves::close_save(home, n, language, &file, &path, "closed")?;
     fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// Saves the answer of problem `n` found in `dir` in the `chosen` language (when `None`:
+/// that of the answer there), like `close` but leaving the file in place. Errors, saving
+/// nothing, when the file is missing or the language cannot be told.
+pub fn save_with(
+    home: &Path,
+    dir: &Path,
+    n: u32,
+    chosen: Option<&'static Language>,
+) -> Result<PathBuf, String> {
+    let folder = folder_of(home, n)?;
+    let language = language::resolve(chosen, dir, &folder, n, language::default)?;
+    language.adapter()?;
+    let file = language.file_name(&folder);
+    let path = dir.join(&file);
+    if !path.is_file() {
+        return Err(format!("no {file} in this folder"));
+    }
+    saves::close_save(home, n, language, &file, &path, "saved")?;
+    Ok(path)
+}
+
+/// `whlah save <n>`: saves the answer file of the current folder and keeps it.
+pub fn save(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
+    let path = save_with(&home::home()?, &cwd, n, chosen)?;
+    println!("saved {}", display_name(&path));
+    Ok(())
 }
 
 /// `whlah open <n>`: restores or creates the answer file in the current folder.
@@ -298,6 +327,32 @@ mod tests {
         assert!(listing(&work).is_empty());
         assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file.clone())));
         assert_eq!(fs::read_to_string(&file).unwrap(), "edited");
+    }
+
+    #[test]
+    fn save_keeps_the_file_and_adds_a_dated_copy() {
+        let data = example_data("save");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("save-work");
+        let file = work.join("0001-two-sum.odin");
+        assert!(matches!(open_in(&home, &work, 1), Ok(Opened::Created(_))));
+        fs::write(&file, "draft").unwrap();
+        assert_eq!(save_with(&home, &work, 1, None).unwrap(), file);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "draft");
+        assert_eq!(
+            fs::read_to_string(home.join("solutions/odin/0001-two-sum.odin")).unwrap(),
+            "draft"
+        );
+        let history = home.join("history/1");
+        let copies = listing(&history);
+        assert_eq!(copies.len(), 1);
+        assert!(copies[0].ends_with("-saved.odin"));
+        assert_eq!(
+            fs::read_to_string(history.join(&copies[0])).unwrap(),
+            "draft"
+        );
+        fs::remove_file(&file).unwrap();
+        assert!(save_with(&home, &work, 1, None).is_err());
     }
 
     #[test]

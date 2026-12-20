@@ -4,6 +4,7 @@
 //! <home>/solutions/odin/<folder>.odin           latest code of each problem
 //! <home>/history/<n>/<stamp>-<verdict>.odin     one dated copy per `whlah test`
 //! <home>/history/<n>/<stamp>-closed.odin        one dated copy per `whlah close`
+//! <home>/history/<n>/<stamp>-saved.odin         one dated copy per `whlah save`
 //! <home>/history/<n>/runs.jsonl                 one JSON line per `whlah test`
 //! ```
 //!
@@ -59,7 +60,8 @@ fn dated_copy(home: &Path, n: u32, extension: &str, tag: &str, bytes: &[u8]) -> 
     fs::write(&copy, bytes).map_err(|e| format!("cannot save {}: {e}", copy.display()))
 }
 
-/// Saves the answer at `answer` as the latest version for `whlah close`, keeping every
+/// Saves the answer at `answer` as the latest version for `whlah save` and `whlah close`
+/// (`tag` is `saved` or `closed` in the dated copy), keeping every
 /// version: the previous save gets a dated copy when no history copy holds it yet, and the
 /// new answer gets one too, so nothing is overwritten without a copy.
 pub fn close_save(
@@ -68,6 +70,7 @@ pub fn close_save(
     language: &Language,
     file: &str,
     answer: &Path,
+    tag: &str,
 ) -> Result<(), String> {
     let new = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
     let extension = language.extension;
@@ -76,7 +79,7 @@ pub fn close_save(
             dated_copy(home, n, extension, "previous", &old)?;
         }
     }
-    dated_copy(home, n, extension, "closed", &new)?;
+    dated_copy(home, n, extension, tag, &new)?;
     save_latest(home, language, file, answer)
 }
 

@@ -693,3 +693,34 @@ def test_build_reports_the_excluded_walkccc_solutions(source: Path, tmp_path: Pa
     assert [(p["id"], p["count"]) for p in excluded] == [(1, 1)]
     assert excluded[0]["solutions"][0]["solution"] == 2
     assert report.failing_solutions == []
+
+
+def test_titles_come_from_the_doocs_heading_else_from_the_slug(source: Path, tmp_path: Path):
+    pages = [
+        (1, "# [1. Two Sum](https://leetcode.com/problems/two-sum/)\n"),
+        (167, "# [167. Two Sum II - Input Array Is Sorted](https://leetcode.com/problems/x/)\n"),
+        (653, "# [653. Two Sum IV - Input is a BST](https://leetcode.com/problems/y/)\n"),
+    ]
+    from whlah_pipeline.build import doocs_titles
+
+    assert doocs_titles(pages)[167] == "Two Sum II - Input Array Is Sorted"
+    assert doocs_titles(pages)[653] == "Two Sum IV - Input is a BST"
+    report = build(source, tmp_path / "out", solutions=lambda _: [], readmes=pages)
+    titles = {
+        p["id"]: p["title"]
+        for p in json.loads((tmp_path / "out/index.json").read_text())["problems"]
+    }
+    assert titles[1] == "Two Sum"
+    assert titles[4] == "Palindrome"
+    written = json.loads((tmp_path / "out/report.json").read_text())["titles"]
+    assert written["fromDoocs"] == 1
+    assert written["fromSlug"] == report.converted - 1
+
+
+def test_doocs_premium_lock_is_not_part_of_the_title():
+    from whlah_pipeline.build import doocs_titles
+    from whlah_pipeline.design import TITLE
+
+    page = "# [156. Binary Tree Upside Down 🔒](https://leetcode.com/problems/binary-tree-upside-down/)\n"
+    assert doocs_titles([(156, page)]) == {156: "Binary Tree Upside Down"}
+    assert TITLE.search(page).group(2) == "Binary Tree Upside Down"
