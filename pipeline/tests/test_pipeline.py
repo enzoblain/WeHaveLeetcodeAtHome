@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from whlah_pipeline.build import build
+from whlah_pipeline.build import build, convert
 from whlah_pipeline.cli import main
 from whlah_pipeline.comparison import detect, lenient, matches
 from whlah_pipeline.differential import clean, run_solution
@@ -433,3 +433,15 @@ def test_the_runner_measures_time_and_memory():
     result = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])
     assert result["results"][0]["ms"] >= 0
     assert result["peakKb"] >= 0
+
+
+@pytest.mark.parametrize("qid", [141, 160, 278])
+def test_unencodable_problems_are_rejected(qid):
+    rec = record(
+        qid,
+        "x",
+        "class Solution:\n    def f(self, n: int) -> bool:\n        ",
+        "def check(candidate):\n    assert candidate(n = 1) == False\n",
+    )
+    with pytest.raises(Unconvertible, match=r"\w"):
+        convert(rec)

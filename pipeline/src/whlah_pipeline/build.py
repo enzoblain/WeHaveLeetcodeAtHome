@@ -19,6 +19,7 @@ from .limits import DEFAULT
 from .manual import manual_validator
 from .sheet import render_sheet
 from .signature import Unconvertible, parse_signature
+from .unencodable import reason as unencodable_reason
 from .uniqueness import check as check_uniqueness
 from .values import parse_tests
 
@@ -92,6 +93,9 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
     Raises:
         Unconvertible: if the problem or all of its tests cannot be converted.
     """
+    why = unencodable_reason(record["question_id"])
+    if why:
+        raise Unconvertible(why)
     signature = parse_signature(record["starter_code"], record["entry_point"])
     try:
         tests, dropped = parse_tests(record["test"], signature)
