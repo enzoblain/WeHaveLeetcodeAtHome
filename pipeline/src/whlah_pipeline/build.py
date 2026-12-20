@@ -14,6 +14,7 @@ from .categories import categorize
 from .comparison import detect
 from .constraints import Validator, build_validator
 from .constraints import apply as apply_constraints
+from .constraints import kind as constraint_kind
 from .dataset import records
 from .design import convert as convert_design
 from .design import is_design
@@ -55,6 +56,7 @@ class Report:
     constraints_discarded: list[dict] = field(default_factory=list)
     constraint_lines: int = 0
     constraint_lines_unread: int = 0
+    constraint_lines_by_kind: dict[str, list[dict]] = field(default_factory=dict)
     uniqueness_dropped: list[dict] = field(default_factory=list)
     uniqueness_unchecked: list[dict] = field(default_factory=list)
     constant_output: list[dict] = field(default_factory=list)
@@ -82,6 +84,7 @@ class Report:
             "constraintLines": {
                 "total": self.constraint_lines,
                 "unread": self.constraint_lines_unread,
+                "unreadByKind": dict(sorted(self.constraint_lines_by_kind.items())),
             },
             "uniqueness": {
                 "dropped": self.uniqueness_dropped,
@@ -191,6 +194,10 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
     )
     report.constraint_lines += parsed.lines
     report.constraint_lines_unread += parsed.unread_lines
+    for line in parsed.unread:
+        report.constraint_lines_by_kind.setdefault(constraint_kind(line), []).append(
+            entry | {"line": line}
+        )
     if parsed.discarded:
         report.constraints_discarded.append(entry | {"clauses": parsed.discarded})
     validator = parsed.validator

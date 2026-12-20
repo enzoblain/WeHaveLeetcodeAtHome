@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from whlah_pipeline.build import build
-from whlah_pipeline.constraints import apply, build_validator
+from whlah_pipeline.constraints import apply, build_validator, kind
 from whlah_pipeline.signature import parse_signature
 
 
@@ -235,3 +235,98 @@ def test_a_singular_unique_element_has_no_repeated_values():
     # Two nodes with the same neighbours are allowed: each list only has no repeated value.
     assert not rejects(parsed, graph=[[2, 3, 4], [3, 4], [0, 3, 4], [0, 1, 2], [0, 1, 2]])
     assert rejects(parsed, graph=[[1, 1], [0]])
+
+
+def test_names_defined_in_the_statement_and_solved_lengths():
+    sig = signature("nums: List[int], edges: List[List[int]]")
+    text = statement(
+        "nums.length == n + 1",
+        "1 <= n <= 3",
+        "0 <= ai, bi < nums.length",
+        "ai != bi",
+        "There are no repeated edges.",
+    ).replace("Some text.", "Each edges[i] = [ai, bi] joins two nodes.")
+    parsed = build_validator(text, sig, [official(nums=[1, 2], edges=[[0, 1]])])
+    assert parsed.unread_lines == 0
+    assert not rejects(parsed, nums=[1, 2, 3, 4], edges=[[0, 1], [1, 2]])
+    assert rejects(parsed, nums=[1] * 5, edges=[])
+    assert rejects(parsed, nums=[1, 2], edges=[[1, 1]])
+    assert rejects(parsed, nums=[1, 2], edges=[[0, 1], [1, 0]])
+
+
+def test_trees_search_trees_and_node_values():
+    sig = signature("n: int, edges: List[List[int]]")
+    parsed = build_validator(
+        statement("The input is generated such that edges represents a valid tree."),
+        sig,
+        [official(n=3, edges=[[0, 1], [1, 2]])],
+    )
+    assert not rejects(parsed, n=2, edges=[[1, 0]])
+    assert rejects(parsed, n=3, edges=[[0, 1], [1, 0]])
+    bst = build_validator(
+        statement(
+            "root is guaranteed to be a valid binary search tree.",
+            "Each node has a unique value.",
+            "The depth of the tree is in the range [1, 2].",
+        ),
+        signature("root: Optional[TreeNode]"),
+        [official(root=[2, 1, 3])],
+    )
+    assert bst.unread_lines == 0
+    assert not rejects(bst, root=[2, 1])
+    assert rejects(bst, root=[2, 3, 1])
+    assert rejects(bst, root=[3, 1, None, None, 2])
+
+
+def test_text_lines_leading_zeros_spaces_alphabets_and_counts():
+    sig = signature("num: str, words: List[str], p: str")
+    parsed = build_validator(
+        statement(
+            "num does not contain any leading zeros.",
+            "words[i] does not have leading or trailing spaces.",
+            "num consists of digits from '1' to '9'.",
+            "p contains only lowercase English letters and exactly one '*'.",
+            "words[i] consists of English letters (lower-case and upper-case), ',' and '.'.",
+        ),
+        sig,
+        [official(num="12", words=["a,b."], p="a*")],
+    )
+    assert parsed.unread_lines == 0
+    assert not rejects(parsed, num="9", words=["Ab"], p="*")
+    assert rejects(parsed, num="019", words=["a"], p="*")
+    assert rejects(parsed, num="1", words=[" a"], p="*")
+    assert rejects(parsed, num="0", words=["a"], p="*")
+    assert rejects(parsed, num="1", words=["a"], p="a**")
+    assert rejects(parsed, num="1", words=["a!"], p="*")
+
+
+def test_guarded_chains_relations_in_words_and_the_answer():
+    sig = signature("parent: List[int], nums: List[int]")
+    parsed = build_validator(
+        statement(
+            "0 <= parent[i] < parent.length for all i >= 1",
+            "nums[i] < nums[i + 1]",
+            "The sum of nums does not exceed 10.",
+            "The answer is guaranteed to fit in a 32-bit integer.",
+        ),
+        sig,
+        [official(parent=[-1, 0], nums=[1, 2])],
+    )
+    assert parsed.unread_lines == 0
+    assert not rejects(parsed, parent=[-1, 0, 1], nums=[1, 9])
+    assert rejects(parsed, parent=[-1, 5], nums=[1])
+    assert rejects(parsed, parent=[-1], nums=[2, 2])
+    assert rejects(parsed, parent=[-1], nums=[5, 6])
+    validator = parsed.validator
+    assert validator.rejection({"parent": [-1], "nums": [1]}, 2**31) is not None
+    assert validator.rejection({"parent": [-1], "nums": [1]}, 2**31 - 1) is None
+
+
+def test_unread_lines_are_kept_with_their_kind():
+    parsed = build_validator(
+        statement("1 <= n <= 5", "s is a valid expression.", "The rest of s is a riddle."),
+        signature("n: int, s: str"),
+        [official(n=1, s="1")],
+    )
+    assert parsed.unread == ["s is a valid expression.", "The rest of s is a riddle."]
+    assert [kind(line) for line in parsed.unread] == ["guarantee", "other"]
