@@ -27,6 +27,8 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use index::ProblemRef;
+
 #[derive(Parser)]
 #[command(name = "whlah", version, about = "A local LeetCode in the terminal")]
 struct Cli {
@@ -152,29 +154,32 @@ enum Command {
         #[command(flatten)]
         language: LanguageArgs,
     },
-    /// Open a problem sheet in $VISUAL or $EDITOR
+    /// Print a problem statement, through $PAGER on a terminal
     Show {
-        /// Problem number
-        n: u32,
+        /// Problem number or slug
+        problem: ProblemRef,
+        /// Open the statement in $VISUAL or $EDITOR instead
+        #[arg(short, long)]
+        edit: bool,
     },
     /// Restore the latest saved answer of a problem, or create its starter file, in the current folder
     Open {
-        /// Problem number
-        n: u32,
+        /// Problem number or slug
+        problem: ProblemRef,
         #[command(flatten)]
         language: LanguageArgs,
     },
     /// Save the answer of a problem, then remove its file from the current folder
     Close {
-        /// Problem number
-        n: u32,
+        /// Problem number or slug
+        problem: ProblemRef,
         #[command(flatten)]
         language: LanguageArgs,
     },
     /// Compile and run the answer of a problem in the current folder, and print the verdict
     Test {
-        /// Problem number
-        n: u32,
+        /// Problem number or slug
+        problem: ProblemRef,
         /// Run without a container: no isolation, approximate time and memory limits
         #[arg(long)]
         local: bool,
@@ -183,8 +188,8 @@ enum Command {
     },
     /// Show progress by difficulty and category, or the attempt history of one problem
     Stats {
-        /// Problem number: show its attempts instead of the overall progress
-        n: Option<u32>,
+        /// Problem number or slug: show its attempts instead of the overall progress
+        problem: Option<ProblemRef>,
     },
     /// Remove build files and caches (keeps data, solutions and history)
     Clean {
@@ -203,8 +208,14 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Test { n, local, language } => {
-            return match runner::run(n, local, language.chosen()) {
+        Command::Test {
+            problem,
+            local,
+            language,
+        } => {
+            return match index::resolve(&problem)
+                .and_then(|n| runner::run(n, local, language.chosen()))
+            {
                 Ok(true) => ExitCode::SUCCESS,
                 // A verdict other than Accepted is not an error of whlah, but scripts can tell.
                 Ok(false) => ExitCode::FAILURE,
@@ -237,10 +248,19 @@ fn main() -> ExitCode {
                 Ok(())
             }
         }),
-        Command::Show { n } => show::run(n),
-        Command::Open { n, language } => open::run(n, language.chosen()),
-        Command::Close { n, language } => open::close(n, language.chosen()),
-        Command::Stats { n } => stats::run(n),
+        Command::Show { problem, edit } => {
+            index::resolve(&problem).and_then(|n| show::run(n, edit))
+        }
+        Command::Open { problem, language } => {
+            index::resolve(&problem).and_then(|n| open::run(n, language.chosen()))
+        }
+        Command::Close { problem, language } => {
+            index::resolve(&problem).and_then(|n| open::close(n, language.chosen()))
+        }
+        Command::Stats { problem } => problem
+            .map(|p| index::resolve(&p))
+            .transpose()
+            .and_then(stats::run),
         Command::Clean { all } => clean::clean(all),
         Command::Reset { yes } => clean::reset(yes),
     };
@@ -292,6 +312,20 @@ mod tests {
     fn an_unknown_difficulty_lists_the_valid_values() {
         let err = parse(&["list", "-d", "extreme"]).err().unwrap().to_string();
         assert!(err.contains("easy") && err.contains("medium") && err.contains("hard"));
+    }
+
+    #[test]
+    fn commands_take_a_number_or_a_slug() {
+        for args in [["show", "1"], ["show", "two-sum"], ["open", "two-sum"]] {
+            assert!(parse(&args).is_ok());
+        }
+        let cli = parse(&["show", "-e", "two-sum"]).unwrap();
+        let Command::Show { problem, edit } = cli.command else {
+            panic!("not a show");
+        };
+        assert_eq!(problem, ProblemRef::Slug("two-sum".into()));
+        assert!(edit);
+        assert!(parse(&["test", "two sum!"]).is_err());
     }
 
     #[test]
