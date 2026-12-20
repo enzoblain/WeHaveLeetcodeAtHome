@@ -25,7 +25,7 @@ mod stats;
 
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(name = "whlah", version, about = "A local LeetCode in the terminal")]
@@ -34,23 +34,39 @@ struct Cli {
     command: Command,
 }
 
-/// Filters shared by `search` and `random`.
+/// The difficulties of the catalogue.
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "lower")]
+enum Difficulty {
+    Easy,
+    Medium,
+    Hard,
+}
+
+impl Difficulty {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Easy => "easy",
+            Self::Medium => "medium",
+            Self::Hard => "hard",
+        }
+    }
+}
+
+/// Filters shared by `list` and `random`.
 #[derive(Args)]
 struct FilterArgs {
+    /// Keep problems of this difficulty
+    #[arg(short, long, value_enum, ignore_case = true)]
+    difficulty: Option<Difficulty>,
     /// Keep problems with this tag (`dp` means dynamic-programming)
-    #[arg(long)]
+    #[arg(short, long)]
     tag: Option<String>,
     /// Keep problems in this category
-    #[arg(long)]
+    #[arg(short, long)]
     category: Option<String>,
-    /// Keep problems of this difficulty: easy, medium or hard
-    #[arg(long)]
-    difficulty: Option<String>,
-    /// Keep problems whose title, slug or number contains this text
-    #[arg(long)]
-    text: Option<String>,
     /// Also keep problems that cannot be judged yet (their checker is not built in)
-    #[arg(long)]
+    #[arg(short, long)]
     all: bool,
 }
 
@@ -59,8 +75,8 @@ impl From<FilterArgs> for search::Filters {
         Self {
             tag: a.tag,
             category: a.category,
-            difficulty: a.difficulty,
-            text: a.text,
+            difficulty: a.difficulty.map(|d| d.name().to_string()),
+            text: None,
             all: a.all,
         }
     }
@@ -115,10 +131,27 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// List the problems matching the filters
-    Search(FilterArgs),
-    /// Print one random problem among those matching the filters
-    Random(FilterArgs),
+    /// List the problems matching the filters and the words of QUERY (title, slug or number)
+    #[command(visible_alias = "ls")]
+    List {
+        /// Words to look for in the title, slug or number
+        query: Vec<String>,
+        #[command(flatten)]
+        filters: FilterArgs,
+        /// Show at most this many problems
+        #[arg(short = 'n', long)]
+        limit: Option<usize>,
+    },
+    /// Pick one random problem among those matching the filters
+    Random {
+        #[command(flatten)]
+        filters: FilterArgs,
+        /// Open the picked problem at once, like `whlah open`
+        #[arg(long)]
+        open: bool,
+        #[command(flatten)]
+        language: LanguageArgs,
+    },
     /// Open a problem sheet in $VISUAL or $EDITOR
     Show {
         /// Problem number
@@ -182,8 +215,28 @@ fn main() -> ExitCode {
             };
         }
         Command::Fetch { limit } => fetch::run(limit),
-        Command::Search(f) => search::search(&f.into()),
-        Command::Random(f) => search::random(&f.into()),
+        Command::List {
+            query,
+            filters,
+            limit,
+        } => {
+            let mut filters: search::Filters = filters.into();
+            if !query.is_empty() {
+                filters.text = Some(query.join(" "));
+            }
+            search::list(&filters, limit)
+        }
+        Command::Random {
+            filters,
+            open,
+            language,
+        } => search::random(&filters.into()).and_then(|n| {
+            if open {
+                open::run(n, language.chosen())
+            } else {
+                Ok(())
+            }
+        }),
         Command::Show { n } => show::run(n),
         Command::Open { n, language } => open::run(n, language.chosen()),
         Command::Close { n, language } => open::close(n, language.chosen()),
@@ -197,5 +250,68 @@ fn main() -> ExitCode {
             eprintln!("whlah: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("whlah").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn list_takes_a_positional_query_and_ls_is_its_alias() {
+        for name in ["list", "ls"] {
+            let cli = parse(&[name, "two", "sum"]).unwrap();
+            let Command::List { query, .. } = cli.command else {
+                panic!("not a list");
+            };
+            assert_eq!(query, ["two", "sum"]);
+        }
+    }
+
+    #[test]
+    fn list_short_flags() {
+        let cli = parse(&[
+            "ls", "-d", "hard", "-t", "dp", "-c", "graph", "-a", "-n", "5",
+        ])
+        .unwrap();
+        let Command::List { filters, limit, .. } = cli.command else {
+            panic!("not a list");
+        };
+        assert_eq!(filters.difficulty.map(Difficulty::name), Some("hard"));
+        assert_eq!(filters.tag.as_deref(), Some("dp"));
+        assert_eq!(filters.category.as_deref(), Some("graph"));
+        assert!(filters.all);
+        assert_eq!(limit, Some(5));
+    }
+
+    #[test]
+    fn an_unknown_difficulty_lists_the_valid_values() {
+        let err = parse(&["list", "-d", "extreme"]).err().unwrap().to_string();
+        assert!(err.contains("easy") && err.contains("medium") && err.contains("hard"));
+    }
+
+    #[test]
+    fn search_is_gone() {
+        assert!(parse(&["search"]).is_err());
+    }
+
+    #[test]
+    fn random_opens_with_a_language_flag() {
+        let cli = parse(&["random", "-d", "easy", "--open", "--py"]).unwrap();
+        let Command::Random {
+            filters,
+            open,
+            language,
+        } = cli.command
+        else {
+            panic!("not a random");
+        };
+        assert_eq!(filters.difficulty.map(Difficulty::name), Some("easy"));
+        assert!(open);
+        assert_eq!(language.chosen().map(|l| l.id), Some("python"));
     }
 }
