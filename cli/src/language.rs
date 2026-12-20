@@ -9,6 +9,7 @@ use std::path::Path;
 
 use crate::odin;
 use crate::problem::Problem;
+use crate::python;
 
 /// The harness files of a problem, as `(file name, text)`.
 pub type HarnessFiles = Vec<(&'static str, String)>;
@@ -86,6 +87,10 @@ fn odin_compile(src: &Path, out: &Path, container: bool) -> Vec<String> {
     cmd
 }
 
+fn python_harness(problem: &Problem) -> Result<HarnessFiles, String> {
+    Ok(vec![(python::HARNESS_FILE, python::harness(problem)?)])
+}
+
 fn compiled_program(out: &Path, tests: &Path) -> Vec<String> {
     vec![
         out.join("harness").display().to_string(),
@@ -122,7 +127,15 @@ pub static LANGUAGES: [Language; 6] = [
         id: "python",
         flags: &["py", "python"],
         extension: "py",
-        adapter: None,
+        adapter: Some(Adapter {
+            starter: python::starter,
+            harness: python_harness,
+            dockerfile: include_str!("../../adapters/python/Dockerfile"),
+            compile: python::compile,
+            run: python::run,
+            check: &["python3", "--version"],
+            toolchain: "Python 3 (`python3`)",
+        }),
     },
     Language {
         name: "C++",
