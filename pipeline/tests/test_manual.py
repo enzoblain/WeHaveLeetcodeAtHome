@@ -169,6 +169,21 @@ def test_stray_escaped_returns_are_removed(tmp_path: Path):
             {"n": 6, "edges": [[0, 1], [1, 2], [3, 4], [4, 5], [0, 3], [1, 4], [2, 5]]},
             {"n": 6, "edges": [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]},
         ),
+        (151, {"s": "  hello world  "}, {"s": " \u00a0hello world"}),
+        (151, {"s": "a good   example"}, {"s": "   "}),
+        (222, {"root": [1, 2, 3, 4, 5, 6]}, {"root": [1, 2, 3, 4, 5, None, 7]}),
+        (222, {"root": []}, {"root": [1, None, 2]}),
+        (645, {"nums": [1, 2, 2, 4]}, {"nums": [1, 2, 4, 6, 6]}),
+        (645, {"nums": [1, 1]}, {"nums": [1, 2]}),
+        (742, {"root": [1, 3, 2], "k": 1}, {"root": [1, 3, 2], "k": 4}),
+        (742, {"root": [1, 2, 3, 4], "k": 4}, {"root": [1, None, None, 2], "k": 1}),
+        (779, {"n": 2, "k": 2}, {"n": 5, "k": 26}),
+        (961, {"nums": [2, 1, 2, 5, 3, 2]}, {"nums": [1, 1, 2, 2, 3, 3, 3, 3]}),
+        (1190, {"s": "(u(love)i)"}, {"s": "(ab"}),
+        (1190, {"s": "abc"}, {"s": "(A)"}),
+        (1228, {"arr": [15, 13, 12]}, {"arr": [2, 4, 8, 16]}),
+        (1228, {"arr": [5, 5, 5]}, {"arr": [1, 2, 3, 4]}),
+        (1678, {"command": "G()(al)"}, {"command": "G(a)"}),
     ],
 )
 def test_promises_reject_inputs_without_a_valid_answer(problem_id, valid, invalid):
@@ -181,6 +196,7 @@ def test_promises_reject_inputs_without_a_valid_answer(problem_id, valid, invali
 def test_every_promise_is_tested():
     tested = {888, 922, 969, 984, 1042, 1054, 1282, 1576, 1968}
     tested |= {701, 889, 1382, 1982, 2097, 2122, 3311}
+    tested |= {151, 222, 645, 742, 779, 961, 1190, 1228, 1678}
     assert set(PROMISES) == tested
 
 

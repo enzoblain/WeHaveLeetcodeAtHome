@@ -167,6 +167,18 @@ def test_examples_are_parsed_and_merged():
     assert merge_examples(existing, examples) == [*examples, existing[1]]
 
 
+def test_broken_official_examples_are_skipped():
+    sig = parse_signature(
+        "class Solution:\n    def getFood(self, grid: List[List[str]]) -> int:\n   ",
+        "Solution().getFood",
+    )
+    blocks = [f'Example {n}:\n\nInput: grid = [["*"]]\nOutput: {n}\n\n' for n in range(1, 5)]
+    statement = "Intro\n\n" + "".join(blocks)
+    assert [e["output"] for e in parse_examples(statement, sig)] == [1, 2, 3, 4]
+    assert [e["output"] for e in parse_examples(statement, sig, 1730)] == [1, 2, 3]
+    assert parse_examples(statement, sig, 591) == []
+
+
 GOOD = "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]\n"
 CRASHING = "class Solution:\n    def twoSum(self, nums, target):\n        return nums[5]\n"
 BROKEN = "class Solution:\n    def twoSum(self, nums, target):\n        return [9, 9]\n"

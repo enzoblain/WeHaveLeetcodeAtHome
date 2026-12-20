@@ -14,6 +14,16 @@ _OUTPUT = re.compile(
 )
 _INPUT = re.compile(r"^Input:\s*(.*?)(?=^Output:)", re.M | re.S)
 
+# Official examples the dataset's statement gets wrong, by problem id: the example numbers
+# (from 1) to skip, or None for all of them, and why. Kept, they would pin a wrong expected
+# output that no solution reproduces, so no solution would be trusted.
+BROKEN: dict[int, tuple[frozenset[int] | None, str]] = {
+    591: (None, "the statement lost its HTML tags, so the example inputs lost theirs"),
+    616: (None, "the statement lost its HTML tags, so the <b> tags of the outputs are missing"),
+    758: (None, "the statement lost its HTML tags, so the <b> tags of the outputs are missing"),
+    1730: (frozenset({4}), "the expected output of example 4 does not match its grid"),
+}
+
 
 def _value(text: str) -> object:
     text = text.strip()
@@ -63,11 +73,17 @@ def parse_example(block: str, signature: Signature) -> dict:
     }
 
 
-def parse_examples(statement: str, signature: Signature) -> list[dict]:
-    """Return the official examples of `statement` that convert; the others are skipped."""
+def parse_examples(statement: str, signature: Signature, problem_id: int = 0) -> list[dict]:
+    """Return the official examples of `statement` that convert; the others are skipped.
+
+    So are the examples of `problem_id` listed in BROKEN.
+    """
     blocks = _EXAMPLE.split(statement)[1:]
+    broken, _ = BROKEN.get(problem_id, (frozenset(), ""))
     tests = []
-    for block in blocks:
+    for number, block in enumerate(blocks, 1):
+        if broken is None or number in broken:
+            continue
         try:
             tests.append(parse_example(block, signature))
         except ValueError:
