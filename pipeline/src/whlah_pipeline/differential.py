@@ -8,12 +8,12 @@ it contradicts, is more likely wrong than the solution. Solutions that fail the 
 """
 
 import json
-import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import sandbox
 from .comparison import Detection, detect, lenient, matches
 from .limits import DEFAULT, Limits, calibrate
 from .signature import Signature
@@ -62,19 +62,11 @@ def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
         "tests": tests,
         "limit": TEST_LIMIT_SECONDS,
     }
+    outcome = sandbox.run([sys.executable, "-I", str(_RUNNER)], json.dumps(job), RUN_LIMIT_SECONDS)
     try:
-        done = subprocess.run(
-            [sys.executable, "-I", str(_RUNNER)],
-            input=json.dumps(job),
-            capture_output=True,
-            text=True,
-            timeout=RUN_LIMIT_SECONDS,
-        )
-        return json.loads(done.stdout)
-    except subprocess.TimeoutExpired:
-        return {"loadError": "timed out"}
+        return json.loads(outcome.stdout)
     except ValueError:
-        return {"loadError": "the process died without a result"}
+        return {"loadError": outcome.stopped or "the process died without a result"}
 
 
 def _passes(result: dict, test: dict, comparison: dict) -> bool:
