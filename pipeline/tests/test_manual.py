@@ -169,6 +169,8 @@ def test_stray_escaped_returns_are_removed(tmp_path: Path):
             {"n": 6, "edges": [[0, 1], [1, 2], [3, 4], [4, 5], [0, 3], [1, 4], [2, 5]]},
             {"n": 6, "edges": [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]},
         ),
+        (324, {"nums": [1, 5, 1, 1, 6, 4]}, {"nums": [6, 6, 6, 6, 6, 6]}),
+        (324, {"nums": [1, 3, 2, 2, 3, 1]}, {"nums": [1, 2, 2]}),
         (151, {"s": "  hello world  "}, {"s": " \u00a0hello world"}),
         (151, {"s": "a good   example"}, {"s": "   "}),
         (222, {"root": [1, 2, 3, 4, 5, 6]}, {"root": [1, 2, 3, 4, 5, None, 7]}),
@@ -194,7 +196,7 @@ def test_promises_reject_inputs_without_a_valid_answer(problem_id, valid, invali
 
 
 def test_every_promise_is_tested():
-    tested = {888, 922, 969, 984, 1042, 1054, 1282, 1576, 1968}
+    tested = {324, 888, 922, 969, 984, 1042, 1054, 1282, 1576, 1968}
     tested |= {701, 889, 1382, 1982, 2097, 2122, 3311}
     tested |= {151, 222, 645, 742, 779, 961, 1190, 1228, 1678}
     assert set(PROMISES) == tested
