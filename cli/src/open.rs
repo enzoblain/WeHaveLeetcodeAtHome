@@ -339,9 +339,10 @@ mod tests {
     }
 
     /// Assembles the starter file of `folder` with the harness in a fresh folder and
-    /// runs `odin check` on it; returns the compiler output on failure.
-    fn odin_check(data: &Path, folder: &str, n: u32) -> Result<(), String> {
-        let build = temp(&format!("check-{folder}"));
+    /// runs `odin check` on it; returns the compiler output on failure. The folder is named
+    /// after `caller` so that tests running in parallel never share it.
+    fn odin_check(caller: &str, data: &Path, folder: &str, n: u32) -> Result<(), String> {
+        let build = temp(&format!("{caller}-{folder}"));
         let problem = problem::load(&data.join("problems").join(folder))?;
         fs::write(build.join(file_name(folder)), odin::starter(&problem)?).unwrap();
         fs::write(build.join("runtime.odin"), odin::RUNTIME).unwrap();
@@ -373,7 +374,7 @@ mod tests {
             ("0146-lru-cache", 146),
             ("0206-reverse-linked-list", 206),
         ] {
-            odin_check(&data, folder, n).unwrap();
+            odin_check("examples", &data, folder, n).unwrap();
         }
     }
 
@@ -426,7 +427,7 @@ mod tests {
         sample.dedup();
         let failures: Vec<String> = sample
             .iter()
-            .filter_map(|(folder, n)| odin_check(&data, folder, *n).err())
+            .filter_map(|(folder, n)| odin_check("sampled", &data, folder, *n).err())
             .collect();
         println!(
             "{} sampled problems ({} with ListNode, {} with TreeNode, {} design, {} in place in the catalogue)",
