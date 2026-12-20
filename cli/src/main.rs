@@ -4,6 +4,9 @@ mod clean;
 mod fetch;
 mod home;
 mod index;
+mod odin;
+mod open;
+mod problem;
 mod search;
 mod show;
 
@@ -63,6 +66,11 @@ enum Command {
         /// Problem number
         n: u32,
     },
+    /// Create the Odin starter file of a problem in the current folder
+    Open {
+        /// Problem number
+        n: u32,
+    },
     /// Remove build files and caches (keeps data, solutions and history)
     Clean {
         /// Also remove the problem data in `data/`
@@ -84,6 +92,7 @@ fn main() -> ExitCode {
         Command::Search(f) => search::search(&f.into()),
         Command::Random(f) => search::random(&f.into()),
         Command::Show { n } => show::run(n),
+        Command::Open { n } => open::run(n),
         Command::Clean { all } => clean::clean(all),
         Command::Reset { yes } => clean::reset(yes),
     };
