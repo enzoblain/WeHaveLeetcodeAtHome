@@ -45,6 +45,48 @@ def _pairs(nums: list[int], target: int) -> int:
     return min(total, 2)
 
 
+def _sudoku_solutions(board: list[list[str]]) -> int:
+    """Completions of a 9x9 sudoku board ('.' for an empty cell), capped at 2."""
+    cells = [[0 if c == "." else int(c) for c in row] for row in board]
+    rows, cols, boxes = [0] * 9, [0] * 9, [0] * 9
+    empty = []
+    for r in range(9):
+        for c in range(9):
+            if not (v := cells[r][c]):
+                empty.append((r, c))
+                continue
+            bit, b = 1 << v, r // 3 * 3 + c // 3
+            if (rows[r] | cols[c] | boxes[b]) & bit:
+                return 0
+            rows[r] |= bit
+            cols[c] |= bit
+            boxes[b] |= bit
+
+    def free(r: int, c: int) -> int:
+        return ~(rows[r] | cols[c] | boxes[r // 3 * 3 + c // 3]) & 0x3FE
+
+    def solve(left: list[tuple[int, int]]) -> int:
+        if not left:
+            return 1
+        # Fill the cell with the fewest candidates first.
+        r, c = min(left, key=lambda rc: free(*rc).bit_count())
+        rest = [rc for rc in left if rc != (r, c)]
+        b, found, options = r // 3 * 3 + c // 3, 0, free(r, c)
+        while options and found < 2:
+            bit = options & -options
+            options ^= bit
+            rows[r] |= bit
+            cols[c] |= bit
+            boxes[b] |= bit
+            found += solve(rest)
+            rows[r] ^= bit
+            cols[c] ^= bit
+            boxes[b] ^= bit
+        return min(found, 2)
+
+    return solve(empty)
+
+
 def _closest_sums(nums: list[int], target: int) -> int:
     """Distinct three-element sums at the smallest distance from target (1 or 2)."""
     nums = sorted(nums)
@@ -231,6 +273,7 @@ class Check:
 
 CHECKS: dict[int, Check] = {
     1: Check(lambda i: _pairs(i["nums"], i["target"])),
+    37: Check(lambda i: _sudoku_solutions(i["board"])),
     16: Check(lambda i: _closest_sums(i["nums"], i["target"])),
     76: Check(lambda i: _min_windows(i["s"], i["t"])),
     134: Check(lambda i: _gas_starts(i["gas"], i["cost"])),
