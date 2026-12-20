@@ -491,8 +491,9 @@ pub fn harness(problem: &Problem) -> Result<String, String> {
     let blanks = vec!["_"; vars.len()].join(", ");
     out.push_str(&format!("\t{blanks} = {}\n\n", vars.join(", ")));
     out.push_str("\twhlah_tests := whlah_load()\n\tfor whlah_test, whlah_i in whlah_tests {\n");
-    // One arena per test: everything the test allocates, the solution's leaks included, is
-    // released before the next test, and the peak memory is measured from this point.
+    // One heap per test: memory freed during the test is reused, everything the test allocates
+    // (the solution's leaks included) is released before the next test, and the peak memory is
+    // measured from this point.
     out.push_str(
         "\t\twhlah_arena: Whlah_Arena\n\t\twhlah_begin_test(&whlah_arena)\n\t\tdefer whlah_end_test(&whlah_arena)\n\t\tcontext.allocator = whlah_arena_allocator(&whlah_arena)\n",
     );
