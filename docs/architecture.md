@@ -18,8 +18,14 @@ flowchart LR
 
 - `pipeline/` (Python) converts and cleans the dataset into the normalized format.
 - `cli/` (Rust) reads it, compares outputs and prints verdicts.
-- `adapters/<language>/` turns a neutral signature into a starter file, and provides a harness that reads JSON inputs, calls the solution and writes JSON outputs. For Odin, the translation lives in the CLI (`cli/src/odin.rs`, used by `whlah open`) and its conventions in [`adapters/odin/README.md`](../adapters/odin/README.md): one answer file in `package solution`, snake_case procedures, node structs in the starter file, and a struct with `<class>_create` and `<class>_<method>` procedures for design problems.
+- `adapters/<language>/` turns a neutral signature into a starter file, and provides a harness that reads JSON inputs, calls the solution and writes JSON outputs. There is one for each of the six languages: Odin, Python, Rust, C++, Haskell and OCaml. Each has a `README.md` with its conventions, a harness written in its own language with a small JSON reader, a Dockerfile, reference solutions and the Two Sum variants used by the tests. See [The language layer](#the-language-layer).
 - `schema/` holds the JSON Schemas of the format, the contract between the others. A change to it updates the pipeline and the CLI in the same pull request.
+
+## The language layer
+
+`cli/src/language.rs` holds one `Language` description per language: name, id (folder of its saves, `language` of its runs, name of its Docker image), flags, answer-file extension and an `Adapter`. The adapter gives the starter generator (`cli/src/<language>.rs`, which turns the neutral signature into the language's types), the harness files, the Dockerfile, the compile and run commands, and the check and install hint for `--local`. A language is chosen by flag on `open`, `test` and `close`; without a flag `test` and `close` use the language of the answer in the folder (an error naming the flags if there are several), and `open` uses the language of the latest save, else Odin.
+
+The data never changes with the language: tests are JSON, and outputs are compared in the CLI. A harness only reads the inputs, calls the answer and reports each test's output, time and peak memory (measured in the language: a counting allocator in Rust and C++, `tracemalloc` in Python, RTS statistics in Haskell, `Gc` statistics in OCaml). Limits are shared by all languages. Answers, history and `runs.jsonl` are kept per language, and `stats` counts solved problems per language. Each Docker image is built on demand from its Dockerfile, without a build context, from a base image pinned by digest (the Odin image pins a release checked by SHA-256).
 
 ## Data layout
 
