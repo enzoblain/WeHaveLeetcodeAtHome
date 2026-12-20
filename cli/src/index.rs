@@ -28,6 +28,78 @@ pub struct Index {
     pub problems: Vec<Entry>,
 }
 
+/// A problem named on the command line: its number or its slug.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProblemRef {
+    Number(u32),
+    Slug(String),
+}
+
+impl std::str::FromStr for ProblemRef {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if let Ok(n) = text.parse::<u32>() {
+            return Ok(Self::Number(n));
+        }
+        let slug = text.to_lowercase();
+        let valid = !slug.is_empty()
+            && slug
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if valid {
+            Ok(Self::Slug(slug))
+        } else {
+            Err(format!("`{text}` is neither a problem number nor a slug"))
+        }
+    }
+}
+
+impl Index {
+    /// The entry a number or slug names; an unknown slug suggests the closest ones.
+    pub fn find(&self, wanted: &ProblemRef) -> Result<&Entry, String> {
+        match wanted {
+            ProblemRef::Number(n) => self
+                .problems
+                .iter()
+                .find(|e| e.id == *n)
+                .ok_or_else(|| format!("no problem {n} in the catalogue")),
+            ProblemRef::Slug(slug) => self
+                .problems
+                .iter()
+                .find(|e| e.slug == *slug)
+                .ok_or_else(|| self.unknown_slug(slug)),
+        }
+    }
+
+    fn unknown_slug(&self, slug: &str) -> String {
+        let limit = (slug.chars().count() / 3).max(2);
+        let mut near: Vec<(usize, &str)> = self
+            .problems
+            .iter()
+            .map(|e| (crate::search::distance(slug, &e.slug), e.slug.as_str()))
+            .filter(|(d, _)| *d <= limit)
+            .collect();
+        near.sort();
+        near.truncate(3);
+        if near.is_empty() {
+            return format!("no problem `{slug}` in the catalogue");
+        }
+        let names: Vec<String> = near.iter().map(|(_, s)| format!("`{s}`")).collect();
+        format!(
+            "no problem `{slug}` in the catalogue; did you mean {}?",
+            names.join(", ")
+        )
+    }
+}
+
+/// The number of a problem named by number or slug, read from the catalogue.
+pub fn resolve(wanted: &ProblemRef) -> Result<u32, String> {
+    let index = load(&crate::home::data_dir()?)?;
+    index.find(wanted).map(|e| e.id)
+}
+
 /// Reads `index.json` from the data folder.
 pub fn load(data_dir: &Path) -> Result<Index, String> {
     let path = data_dir.join("index.json");
@@ -71,6 +143,28 @@ mod tests {
     fn rejects_an_unknown_format_version() {
         let err = parse(&SAMPLE.replace("\"formatVersion\":1", "\"formatVersion\":9")).unwrap_err();
         assert!(err.contains("not supported"));
+    }
+
+    #[test]
+    fn a_number_and_a_slug_name_the_same_problem() {
+        let index = parse(SAMPLE).unwrap();
+        let by_number = index.find(&"1".parse().unwrap()).unwrap();
+        let by_slug = index.find(&"two-sum".parse().unwrap()).unwrap();
+        assert_eq!(by_number, by_slug);
+    }
+
+    #[test]
+    fn an_unknown_slug_suggests_the_closest() {
+        let index = parse(SAMPLE).unwrap();
+        let err = index.find(&"two-sm".parse().unwrap()).unwrap_err();
+        assert!(err.contains("did you mean `two-sum`"), "{err}");
+        let err = index.find(&"zzzzzzzz".parse().unwrap()).unwrap_err();
+        assert!(!err.contains("did you mean"));
+    }
+
+    #[test]
+    fn rejects_a_reference_that_is_neither() {
+        assert!("two sum!".parse::<ProblemRef>().is_err());
     }
 
     #[test]
