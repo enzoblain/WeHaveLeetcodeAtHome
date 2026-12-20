@@ -55,7 +55,7 @@ _SORTED = re.compile(
 )
 _PARITY = re.compile(r"^(.+?)\s+is\s+(even|odd)$")
 _UNIQUE = re.compile(
-    r"^(?:all\s+)?(?:the\s+)?(?:\w+\s+)?(?:(of|in)\s+(?:the\s+)?)?(\S+)\s+(?:are|is)\s+"
+    r"^(?:all\s+)?(?:the\s+)?(?:\w+\s+)?(?:(of|in)\s+(?:the\s+)?)?(\S+)\s+(are|is)\s+"
     r"(?:unique|distinct)$|^(\S+)\s+contains\s+distinct\s+\w+$",
     re.I,
 )
@@ -492,10 +492,11 @@ class _Reader:
             ]
         found = _UNIQUE.match(text)
         if found:
-            subject = found.group(2) or found.group(3)
-            if found.group(2) and not found.group(1):
+            subject = found.group(2) or found.group(4)
+            if found.group(2) and not found.group(1) and found.group(3).lower() == "are":
                 # `points[i] are unique` speaks of the points, not of the coordinates of one;
-                # `the values of nums[i] are unique` speaks of the values inside each nums[i].
+                # `the values of nums[i] are unique` and `graph[i] is unique` speak of the
+                # values inside each nums[i] or graph[i].
                 subject = re.sub(r"(?:\[[ijk]\])+$", "", subject)
             subject = self.subject(subject)
             return [ast.Call(func=ast.Name("__unique"), args=[subject], keywords=[])]

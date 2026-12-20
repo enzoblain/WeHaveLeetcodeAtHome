@@ -225,3 +225,13 @@ def test_unique_elements_are_compared_whole():
     )
     assert not rejects(parsed, points=[[2, 2], [3, 3]])
     assert rejects(parsed, points=[[2, 2], [2, 2]])
+
+
+def test_a_singular_unique_element_has_no_repeated_values():
+    sig = signature("graph: List[List[int]]")
+    parsed = build_validator(
+        statement("graph[i] is unique."), sig, [official(graph=[[1, 2], [0, 2], [0, 1]])]
+    )
+    # Two nodes with the same neighbours are allowed: each list only has no repeated value.
+    assert not rejects(parsed, graph=[[2, 3, 4], [3, 4], [0, 3, 4], [0, 1, 2], [0, 1, 2]])
+    assert rejects(parsed, graph=[[1, 1], [0]])
