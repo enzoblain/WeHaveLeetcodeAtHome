@@ -8,7 +8,7 @@
 //! the samples missed still gets Memory Limit Exceeded.
 
 use std::io::{BufRead, BufReader};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -16,7 +16,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::problem::Limits;
-use crate::runner::{read_stderr, Backend, Compiled, End, Run};
+use crate::runner::{
+    compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend, Compiled, End, Run,
+};
 
 /// Extra time given to a test beyond its limit, for the scheduler and the harness output.
 const GRACE: Duration = Duration::from_millis(500);
@@ -52,8 +54,12 @@ struct Rusage {
 }
 
 extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
     fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Rusage) -> i32;
 }
+
+/// The signal that cannot be caught.
+const SIGKILL: i32 = 9;
 
 /// Unit of `ru_maxrss` in bytes: bytes on macOS, kilobytes elsewhere.
 const MAXRSS_UNIT: u64 = if cfg!(target_os = "macos") { 1 } else { 1024 };
@@ -96,25 +102,30 @@ impl Backend for Local {
         }
     }
 
-    fn compile(&self, build: &Path) -> Result<Compiled, String> {
+    fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
         let src = build.join("src");
-        let out = Command::new("odin")
-            .arg("build")
+        let mut cmd = Command::new("odin");
+        cmd.arg("build")
             .arg(&src)
             .arg(format!("-out:{}", build.join("out/harness").display()))
-            .output()
-            .map_err(|e| format!("cannot run `odin`: {e}"))?;
+            // Its own process group, so the timeout also stops what the compiler started
+            // (the linker, for one).
+            .process_group(0);
+        let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `odin`: {e}"))?;
+        let group = child.id() as i32;
+        let Some(out) = wait_bounded(child, timeout, |_| {
+            // SAFETY: plain system call; a negative pid signals the whole group.
+            unsafe { kill(-group, SIGKILL) };
+        })?
+        else {
+            return Ok(Compiled::Failed(compile_timeout_message(timeout)));
+        };
         if out.status.success() {
             return Ok(Compiled::Ok);
         }
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
         // Same shape as the Docker messages: paths relative to the sources.
         Ok(Compiled::Failed(
-            text.replace(&format!("{}/", src.display()), ""),
+            out.text.replace(&format!("{}/", src.display()), ""),
         ))
     }
 

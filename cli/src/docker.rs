@@ -13,7 +13,9 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::problem::Limits;
-use crate::runner::{read_stderr, Backend, Compiled, End, Run};
+use crate::runner::{
+    compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend, Compiled, End, Run,
+};
 
 /// The Dockerfile of the image, built without a build context.
 const DOCKERFILE: &str = include_str!("../../adapters/odin/Dockerfile");
@@ -135,12 +137,15 @@ impl Backend for Docker {
         ensure_image(&image_tag())
     }
 
-    fn compile(&self, build: &Path) -> Result<Compiled, String> {
+    fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
         let src = mount(&build.join("src"), "/work/src", true);
         let out = mount(&build.join("out"), "/work/out", false);
-        let result = docker(&[
+        let name = container_name();
+        let mut cmd = docker(&[
             "run",
             "--rm",
+            "--name",
+            &name,
             "--network",
             "none",
             "--memory",
@@ -172,17 +177,22 @@ impl Backend for Docker {
             "/work/src",
             "-out:/work/out/harness",
             container_target(),
-        ])
-        .output()
-        .map_err(|e| format!("cannot run `docker`: {e}"))?;
+        ]);
+        let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `docker`: {e}"))?;
+        let Some(result) = wait_bounded(child, timeout, |_| {
+            // Killing the client alone would leave the container compiling.
+            let _ = docker(&["kill", &name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        })?
+        else {
+            return Ok(Compiled::Failed(compile_timeout_message(timeout)));
+        };
         if result.status.success() {
             return Ok(Compiled::Ok);
         }
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let text = result.text;
         // 125 to 127 are Docker's own failures, not the compiler's.
         match result.status.code() {
             Some(125..=127) => Err(format!("docker failed to start the compiler:\n{text}")),
