@@ -24,6 +24,17 @@ fn resolve(
     }
 }
 
+/// Marker file that `fetch` writes in the home folder; `clean` and `reset`
+/// delete nothing in a folder that lacks it.
+pub const MARKER: &str = ".whlah-home";
+
+/// Creates the home folder if needed and writes the marker in it.
+pub fn mark(home: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(home)
+        .and_then(|()| std::fs::write(home.join(MARKER), "whlah home\n"))
+        .map_err(|e| format!("cannot write the marker in {}: {e}", home.display()))
+}
+
 /// Folder holding the built problems and `index.json`.
 pub fn data_dir() -> Result<PathBuf, String> {
     Ok(home()?.join("data"))
