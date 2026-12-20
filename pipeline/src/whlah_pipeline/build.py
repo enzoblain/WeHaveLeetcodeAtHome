@@ -144,7 +144,12 @@ def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
         )
     if cleaning.failing:
         report.failing_solutions.append(
-            entry | {"mode": cleaning.comparison["mode"], "count": cleaning.failing}
+            entry
+            | {
+                "mode": cleaning.comparison["mode"],
+                "count": len(cleaning.failing),
+                "solutions": cleaning.failing,
+            }
         )
     if cleaning.removed:
         report.differential_removed.append(
