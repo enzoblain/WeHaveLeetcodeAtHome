@@ -1,0 +1,122 @@
+# Architecture
+
+How the components fit together, and the normalized format they share.
+
+## Components
+
+```mermaid
+flowchart LR
+  DS[LeetCodeDataset] --> P[pipeline]
+  P -->|problem.json, tests.json, README.md| D[(~/.whlah/data)]
+  S[schema/] -. contract .-> P
+  S -. contract .-> C
+  D --> C[whlah CLI]
+  C -->|signature| A[language adapter]
+  A -->|stub, harness| R[runner]
+  R -->|JSON outputs| C
+```
+
+- `pipeline/` (Python) converts and cleans the dataset into the normalized format.
+- `cli/` (Rust) reads it, compares outputs and prints verdicts.
+- `adapters/<language>/` turns a neutral signature into a starter file, and provides a harness that reads JSON inputs, calls the solution and writes JSON outputs.
+- `schema/` holds the JSON Schemas of the format, the contract between the others. A change to it updates the pipeline and the CLI in the same pull request.
+
+## Data layout
+
+Everything is built locally into `~/.whlah` (`WHLAH_HOME` moves it); problem statements are never committed.
+
+```
+~/.whlah/data/
+  index.json
+  report.json
+  problems/0001-two-sum/
+    problem.json   metadata, signature, comparison mode, limits
+    tests.json     inputs and expected outputs
+    README.md      the problem sheet
+```
+
+The folder name is the id on four digits, then the slug. The downloaded dataset is kept in `~/.whlah/cache/`.
+
+`index.json` holds `formatVersion` and `problems`, one entry per problem with `id`, `slug`, `title`, `difficulty`, `tags`, `categories` and `folder`. The dataset has no title, so the pipeline derives it from the slug. `report.json` lists the problems left out with the reason (`unconvertible`: unsupported types, in-place and design problems, no usable test) and, per problem, the tests dropped (`droppedTests`: values outside the neutral types, such as `None` where a list is expected, or infinite floats).
+
+**Constraint validators.** Before the differential cleaning, the pipeline reads the Constraints section of each statement into a validator (`pipeline/.../constraints.py`), with no LLM and no network call; only the validator's checks are used, the statement text is never written to the repository. Each line it understands becomes a clause over the parameters: comparison chains (`1 <= nums.length <= 10^4`, `1 <= m, n <= 300`, with exponents lost by the statement's superscripts restored, so `104` reads as 10^4 and `231` as 2^31), definitions (`m == grid.length`, `edges[i] = [ai, bi]`, `The number of nodes in the list is n`), node counts and `Node.val` bounds, and sentences on characters (`consists of lowercase English letters`), allowed values (`is either 0 or 1`), order, uniqueness and parity. Index variables `i`, `j`, `k` range over every position; `sum(...)`, `min(...)` and `max(...)` of an indexed term aggregate over them. A clause that rejects an official example, or cannot be evaluated on one, is discarded, so every validator accepts every official example; a problem without official examples gets no validator. A test is dropped when it breaks a clause; official examples are never dropped and a clause that cannot be evaluated on a test does not reject it. `report.json` gives `withValidator`, `constraintsRejected` (tests dropped per problem, out of how many, first broken clause), `constraintsUnread` (problems without a validator and why: no Constraints section, no official example, no readable line), `constraintsDiscarded` (clauses an official example broke) and `constraintLines` (lines read and left unread).
+
+**Hand-written validators.** When the parser builds no validator for a problem, the pipeline falls back on clauses written by hand for it in `pipeline/.../manual.py`, keyed by problem id. Each clause is a short label stating the rule in our own words (`1 <= nums.length <= 3 * 10**4`, `valid date between 1971 and 2100`) and a Python check of the inputs; they cover what the parser cannot read: formats (dates, clock times, IPv4 addresses, fractions, complex numbers), sentences (`exactly one value is repeated`, `edges form a valid tree`), constraints on sizes implied by another parameter (`nums.length == n + 1`) and problems whose examples do not parse. They follow the same rule as parsed clauses: one that rejects an official example is discarded. `report.json` counts them in `withManualValidator` (included in `withValidator`); `constraintsUnread` keeps only the problems with neither a parsed nor a hand-written validator, and `constraintsDiscarded` entries for hand-written clauses carry `"manual": true`. Some statements of the dataset carry the two characters `\r` before each line break; the dataset reader removes them, so that their examples and constraints parse like the others.
+
+**Differential cleaning.** Every Python solution of doocs/leetcode (pinned revision) runs on every test in its own process, 2 s per test, with the names LeetCode's Python environment provides (the usual standard-library imports, `operator` and `sortedcontainers`). A solution is trusted when it passes all official examples, or most tests when there are none. A solution is trusted when it passes under the loosest mode of the return type (lists in any order, floats within the tolerance). A test is removed when a trusted solution crashes on it or fails it under the problem's comparison mode (with a `checker` mode, only crashes count); official examples are never removed, timeouts count for nothing, and a problem with no trusted solution keeps its tests. `report.json` gives `differentialRemoved` (tests removed per problem, first reason, trusted solutions) and `fewSolutions` (problems with fewer than two trusted solutions, with the number found and trusted; one trusted solution still cleans). A problem left with no test is listed in `unconvertible`. Solutions can share an error with the expected output. Nothing is dropped silently.
+
+## Normalized format
+
+[`schema/problem.schema.json`](../schema/problem.schema.json) and [`schema/tests.schema.json`](../schema/tests.schema.json) are the reference (JSON Schema 2020-12). [`schema/examples/`](../schema/examples/) holds hand-written Two Sum, Reverse Linked List and LRU Cache, and `schema/tests/` checks them. Both files carry `"formatVersion": 1`, raised on any breaking change.
+
+### problem.json
+
+| Field | Content |
+|---|---|
+| `id`, `slug`, `title` | LeetCode number, title slug and title |
+| `difficulty` | `easy`, `medium` or `hard` |
+| `tags` | LeetCode topic tags from the dataset |
+| `categories` | technique categories in kebab-case, derived from the dataset tags (`pipeline/.../categories.py`); at least one per problem, `ad-hoc` when no tag names a technique |
+| `signature` | the neutral signature (below) |
+| `comparison` | how outputs are compared (below) |
+| `limits` | optional until calibrated: `timeMs` per test case, `memoryMb` peak for the process running the tests |
+
+### Neutral types
+
+| Type | JSON encoding | Notes |
+|---|---|---|
+| `int` | integer | 64-bit signed |
+| `float` | number | 64-bit |
+| `bool` | `true` / `false` | |
+| `string` | string | a Python `str`, also used for single characters |
+| `list<T>` | array of `T` | nested at most three levels (`list<list<list<int>>>`) |
+| `ListNode` | array of the node values, `[]` for an empty list | values are `int` |
+| `TreeNode` | level-order array with `null` gaps, as LeetCode writes it (`[3,9,20,null,null,15,7]`), `[]` for an empty tree | no leading or trailing `null` |
+| `void` | `null` | return type only |
+
+`ListNode` and `TreeNode` may appear inside lists (`list<ListNode>`). Types with no encoding yet (graph `Node`, lists with a random pointer, nested-integer interfaces) are not convertible: the pipeline reports them instead of guessing.
+
+### Signatures
+
+A **function** problem has a `name` (as LeetCode spells it, `twoSum`), `params` (name and type, in call order) and `returns`:
+
+```json
+{ "kind": "function", "name": "twoSum",
+  "params": [{ "name": "nums", "type": "list<int>" }, { "name": "target", "type": "int" }],
+  "returns": "list<int>" }
+```
+
+An **in-place** problem (`rotate(nums)`) sets `mutates` to a parameter name and returns `void`; the expected output is that parameter's value after the call. Problems that both return and mutate (Remove Duplicates) need a custom checker.
+
+A **design** problem has a `className`, `constructor.params` and `methods`, each with `name`, `params` and `returns`.
+
+### tests.json
+
+`problemId` and `kind` (`function` or `design`) repeat the problem's id and signature kind, so the file can be read alone. `tests` holds at least one test, each with:
+
+- `input`: for a function, one entry per parameter keyed by its name (`{"nums": [2,7,11,15], "target": 9}`); for a design problem, LeetCode's encoding: `operations` (the class name, then method names) and `arguments` (one array per operation).
+- `output`: the return value, the mutated parameter for in-place problems, or for design problems one entry per operation, `null` for the constructor and `void` methods.
+- `official` (default `false`): `true` for the examples of the statement, the only tests known to come from LeetCode.
+
+JSON Schema checks each file alone. That every value matches its declared type, every parameter is present and design operations line up with their arguments spans both files; `schema/tests` checks it for the examples, and the pipeline must check it for every problem it writes.
+
+### Comparison modes
+
+The CLI compares outputs, the same way for every language.
+
+| `mode` | Extra field | Rule |
+|---|---|---|
+| `exact` | | values equal, lists in order |
+| `unordered` | `levels` (1 to 3) | the outermost `levels` list levels may come in any order: 1 for Two Sum's indices, 2 for Group Anagrams |
+| `float` | `tolerance` | each float matches when `abs(actual - expected) <= tolerance * max(1, abs(expected))`, everything else exact |
+| `checker` | `checker` (kebab-case name) | a custom checker built into the CLI judges the output from the input, for problems with several valid answers |
+
+For design problems the mode applies to each operation's output.
+
+**Detection.** The pipeline chooses the mode of each problem (`pipeline/src/whlah_pipeline/comparison.py`):
+- a return type holding a float gets `float` with tolerance `1e-5`;
+- otherwise a statement accepting several answers ("return any permutation", "return any of them", "any valid answer", "any of them will be accepted") gets `checker`, named after the slug; tolerance wording ("answers within 10^-5 ... will be accepted"), "return true if any ..." and an example's "[4,9] is also accepted" do not count;
+- otherwise, of `exact` and `unordered` 1 up to the list depth of the return type, the strictest mode under which the trusted solutions fail as few tests as under the loosest one wins; a statement saying "in any order" rules out `exact`. The tests still failing are bad tests, left to the differential cleaning;
+- trusted solutions giving different outputs on at least 2 tests and 5% of them, or solutions that run the official examples without crashing while none reproduces them, also mean `checker`.
+
+`report.json` gives `comparisonModes` (problems per mode), `needsChecker` (problems with a `checker` mode and why; their checkers belong to the CLI) and `failingSolutions` (problems where some doocs solutions, untrusted ones included, still fail a kept test under the chosen mode, timeouts aside).

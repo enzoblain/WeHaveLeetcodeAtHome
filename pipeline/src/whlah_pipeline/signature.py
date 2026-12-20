@@ -1,0 +1,89 @@
+"""Neutral signature of a problem, derived from the Python annotations of its starter code."""
+
+import ast
+from dataclasses import dataclass
+
+_SCALARS = {"int": "int", "float": "float", "bool": "bool", "str": "string"}
+_NODES = {"ListNode", "TreeNode"}
+_MAX_DEPTH = 3
+
+
+class Unconvertible(Exception):
+    """Raised when a problem cannot be expressed in the normalized format; carries the reason."""
+
+
+@dataclass(frozen=True)
+class Signature:
+    """A function signature: name, ordered (name, neutral type) parameters, return type."""
+
+    name: str
+    params: list[tuple[str, str]]
+    returns: str
+
+    def to_json(self) -> dict:
+        """The `signature` object of problem.json."""
+        return {
+            "kind": "function",
+            "name": self.name,
+            "params": [{"name": n, "type": t} for n, t in self.params],
+            "returns": self.returns,
+        }
+
+
+def _convert(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        if node.id in _SCALARS:
+            return _SCALARS[node.id]
+        if node.id in _NODES:
+            return node.id
+        raise Unconvertible(f"unsupported type {node.id}")
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        outer = node.value.id
+        if outer == "Optional" and isinstance(node.slice, ast.Name) and node.slice.id in _NODES:
+            return node.slice.id
+        if outer == "List":
+            result = f"list<{_convert(node.slice)}>"
+            if result.count("list<") > _MAX_DEPTH:
+                raise Unconvertible("lists nested deeper than three levels")
+            return result
+    raise Unconvertible(f"unsupported type {ast.unparse(node)}")
+
+
+def parse_signature(starter_code: str, entry_point: str) -> Signature:
+    """Read the method named by `entry_point` ("Solution().twoSum") from the starter code.
+
+    Raises:
+        Unconvertible: for unsupported types, in-place problems, extra classes or names the
+            schema rejects.
+    """
+    method = entry_point.rsplit(".", 1)[-1]
+    # Starter code ends on a signature with no body: add one so that it parses.
+    try:
+        tree = ast.parse(starter_code.rstrip() + "\n        pass\n")
+    except SyntaxError as error:
+        raise Unconvertible(f"starter code does not parse: {error.msg}") from error
+    classes = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
+    if classes != ["Solution"]:
+        raise Unconvertible("design problem (class-based), not supported yet")
+    func = next(
+        (n for n in tree.body[-1].body if isinstance(n, ast.FunctionDef) and n.name == method),
+        None,
+    )
+    if func is None:
+        raise Unconvertible(f"method {method} not found in the starter code")
+    args = func.args
+    if args.vararg or args.kwarg or args.kwonlyargs:
+        raise Unconvertible("variadic parameters")
+    params = []
+    for arg in args.args[1:]:
+        if arg.annotation is None:
+            raise Unconvertible(f"parameter {arg.arg} has no annotation")
+        params.append((arg.arg, _convert(arg.annotation)))
+    if func.returns is None:
+        raise Unconvertible("no return annotation")
+    if isinstance(func.returns, ast.Constant) and func.returns.value is None:
+        raise Unconvertible("in-place problem: the dataset gives no expected output")
+    for name in [method, *(n for n, _ in params)]:
+        if not name[0].islower() and name[0] != "_":
+            raise Unconvertible(f"identifier {name} must start with a lowercase letter")
+    return Signature(method, params, _convert(func.returns))

@@ -1,0 +1,272 @@
+"""Convert dataset records into problem folders, validate them and write the report."""
+
+import json
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+from .categories import categorize
+from .comparison import detect
+from .constraints import apply as apply_constraints
+from .constraints import build_validator
+from .dataset import records
+from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
+from .examples import merge_examples, parse_examples
+from .manual import manual_validator
+from .signature import Unconvertible, parse_signature
+from .values import parse_tests
+
+FORMAT_VERSION = 1
+SCHEMA_DIR = Path(__file__).resolve().parents[3] / "schema"
+
+
+@dataclass
+class Report:
+    """What a build did: problems written, problems left out and why, tests dropped."""
+
+    converted: int = 0
+    unconvertible: list[dict] = field(default_factory=list)
+    with_examples: int = 0
+    dropped_tests: list[dict] = field(default_factory=list)
+    differential_removed: list[dict] = field(default_factory=list)
+    few_solutions: list[dict] = field(default_factory=list)
+    modes: dict[str, int] = field(default_factory=dict)
+    needs_checker: list[dict] = field(default_factory=list)
+    failing_solutions: list[dict] = field(default_factory=list)
+    with_validator: int = 0
+    with_manual_validator: int = 0
+    constraints_rejected: list[dict] = field(default_factory=list)
+    constraints_unread: list[dict] = field(default_factory=list)
+    constraints_discarded: list[dict] = field(default_factory=list)
+    constraint_lines: int = 0
+    constraint_lines_unread: int = 0
+
+    def to_json(self) -> dict:
+        """The report as written to report.json."""
+        return {
+            "formatVersion": FORMAT_VERSION,
+            "converted": self.converted,
+            "withOfficialExamples": self.with_examples,
+            "unconvertible": self.unconvertible,
+            "droppedTests": self.dropped_tests,
+            "differentialRemoved": self.differential_removed,
+            "fewSolutions": self.few_solutions,
+            "comparisonModes": self.modes,
+            "needsChecker": self.needs_checker,
+            "failingSolutions": self.failing_solutions,
+            "withValidator": self.with_validator,
+            "withManualValidator": self.with_manual_validator,
+            "constraintsRejected": self.constraints_rejected,
+            "constraintsUnread": self.constraints_unread,
+            "constraintsDiscarded": self.constraints_discarded,
+            "constraintLines": {
+                "total": self.constraint_lines,
+                "unread": self.constraint_lines_unread,
+            },
+        }
+
+
+def _validators() -> tuple[Draft202012Validator, Draft202012Validator]:
+    def load(name: str) -> Draft202012Validator:
+        return Draft202012Validator(json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8")))
+
+    return load("problem.schema.json"), load("tests.schema.json")
+
+
+def convert(record: dict) -> tuple[dict, dict, list[str]]:
+    """Convert one record into (problem.json, tests.json, reasons of the dropped tests).
+
+    Raises:
+        Unconvertible: if the problem or all of its tests cannot be converted.
+    """
+    signature = parse_signature(record["starter_code"], record["entry_point"])
+    try:
+        tests, dropped = parse_tests(record["test"], signature)
+    except ValueError as error:
+        raise Unconvertible(str(error)) from error
+    if not tests:
+        raise Unconvertible(f"no test converts, first reason: {dropped[0] if dropped else 'none'}")
+    examples = parse_examples(record.get("problem_description", ""), signature)
+    tests = merge_examples(tests, examples)
+    slug = record["task_id"]
+    problem = {
+        "formatVersion": FORMAT_VERSION,
+        "id": record["question_id"],
+        "slug": slug,
+        "title": slug.replace("-", " ").title(),
+        "difficulty": record["difficulty"].lower(),
+        "tags": list(dict.fromkeys(record["tags"])),
+        "categories": categorize(record["tags"]),
+        "signature": signature.to_json(),
+        "comparison": detect(
+            slug, signature.returns, record.get("problem_description", ""), tests, []
+        ).comparison,
+    }
+    return (
+        problem,
+        {
+            "formatVersion": FORMAT_VERSION,
+            "problemId": problem["id"],
+            "kind": "function",
+            "tests": tests,
+        },
+        dropped,
+    )
+
+
+def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
+    entry = {"id": problem["id"], "slug": problem["slug"]}
+    if cleaning.usable < ENOUGH_SOLUTIONS:
+        report.few_solutions.append(
+            entry | {"solutions": cleaning.found, "usable": cleaning.usable}
+        )
+    if cleaning.failing:
+        report.failing_solutions.append(
+            entry | {"mode": cleaning.comparison["mode"], "count": cleaning.failing}
+        )
+    if cleaning.removed:
+        report.differential_removed.append(
+            entry
+            | {
+                "count": len(cleaning.removed),
+                "first": cleaning.removed[0],
+                "solutions": cleaning.usable,
+            }
+        )
+
+
+def _check_constraints(report: Report, record: dict, problem: dict, tests: dict) -> None:
+    """Drop the tests that break the statement's constraints and record what happened."""
+    entry = {"id": problem["id"], "slug": problem["slug"]}
+    examples = [t for t in tests["tests"] if t.get("official")]
+    parsed = build_validator(
+        record.get("problem_description", ""),
+        parse_signature(record["starter_code"], record["entry_point"]),
+        examples,
+    )
+    report.constraint_lines += parsed.lines
+    report.constraint_lines_unread += parsed.unread_lines
+    if parsed.discarded:
+        report.constraints_discarded.append(entry | {"clauses": parsed.discarded})
+    validator = parsed.validator
+    if validator is None:
+        # The parser could not read the section: fall back on the hand-written clauses.
+        validator, dropped = manual_validator(problem["id"], examples)
+        if dropped:
+            report.constraints_discarded.append(entry | {"clauses": dropped, "manual": True})
+        if validator is None:
+            report.constraints_unread.append(entry | {"reason": parsed.unreadable})
+            return
+        report.with_manual_validator += 1
+    report.with_validator += 1
+    kept, rejected = apply_constraints(validator, tests["tests"])
+    if rejected:
+        tests["tests"] = kept
+        report.constraints_rejected.append(
+            entry | {"count": len(rejected), "of": len(kept) + len(rejected), "first": rejected[0]}
+        )
+
+
+def _checker_reason(cleaning: Cleaning | None) -> str:
+    if cleaning is None or cleaning.reason is None:
+        return "the statement accepts any answer"
+    return cleaning.reason
+
+
+def build(
+    source: Path,
+    out: Path,
+    limit: int | None = None,
+    solutions: Callable[[int], list[str]] | None = None,
+) -> Report:
+    """Write the first `limit` convertible problems (all when None), by id, into `out`.
+
+    Tests that break the constraints of the statement are dropped first (see constraints.py);
+    official examples are always kept.
+
+    `solutions` gives the Python solutions of a problem id; when set, tests on which they crash
+    or disagree are removed (see differential.py).
+
+    Previous problems/, index.json and report.json in `out` are replaced.
+
+    Raises:
+        AssertionError: if a converted file does not validate against the schemas, a bug of
+            the pipeline rather than of the data.
+    """
+    problem_validator, tests_validator = _validators()
+    report = Report()
+    index = []
+    shutil.rmtree(out / "problems", ignore_errors=True)
+    (out / "problems").mkdir(parents=True)
+    for record in sorted(records(source), key=lambda r: r["question_id"]):
+        if limit is not None and report.converted >= limit:
+            break
+        try:
+            problem, tests, dropped = convert(record)
+        except Unconvertible as error:
+            report.unconvertible.append(
+                {"id": record["question_id"], "slug": record["task_id"], "reason": str(error)}
+            )
+            continue
+        _check_constraints(report, record, problem, tests)
+        cleaning = None
+        if solutions is not None:
+            cleaning = clean(
+                parse_signature(record["starter_code"], record["entry_point"]),
+                tests["tests"],
+                solutions(problem["id"]),
+                problem["slug"],
+                record.get("problem_description", ""),
+            )
+            if not cleaning.tests:
+                report.unconvertible.append(
+                    {
+                        "id": problem["id"],
+                        "slug": problem["slug"],
+                        "reason": "every test was removed by the differential cleaning",
+                    }
+                )
+                continue
+            tests["tests"] = cleaning.tests
+            problem["comparison"] = cleaning.comparison
+            _record_cleaning(report, problem, cleaning)
+        mode = problem["comparison"]["mode"]
+        report.modes[mode] = report.modes.get(mode, 0) + 1
+        if mode == "checker":
+            report.needs_checker.append(
+                {"id": problem["id"], "slug": problem["slug"], "reason": _checker_reason(cleaning)}
+            )
+        problem_validator.validate(problem)
+        tests_validator.validate(tests)
+        folder = f"{problem['id']:04d}-{problem['slug']}"
+        target = out / "problems" / folder
+        target.mkdir()
+        (target / "problem.json").write_text(json.dumps(problem, indent=2) + "\n", encoding="utf-8")
+        (target / "tests.json").write_text(json.dumps(tests) + "\n", encoding="utf-8")
+        index.append(
+            {k: problem[k] for k in ("id", "slug", "title", "difficulty", "tags", "categories")}
+            | {"folder": folder}
+        )
+        report.converted += 1
+        if any(t.get("official") for t in tests["tests"]):
+            report.with_examples += 1
+        if dropped:
+            report.dropped_tests.append(
+                {
+                    "id": problem["id"],
+                    "slug": problem["slug"],
+                    "count": len(dropped),
+                    "first": dropped[0],
+                }
+            )
+    (out / "index.json").write_text(
+        json.dumps({"formatVersion": FORMAT_VERSION, "problems": index}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (out / "report.json").write_text(
+        json.dumps(report.to_json(), indent=2) + "\n", encoding="utf-8"
+    )
+    return report

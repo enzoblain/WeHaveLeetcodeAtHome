@@ -40,11 +40,13 @@ flowchart LR
   R --> C
 ```
 
-Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Odin is the first language.
+Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Odin is the first language. The format is defined by the JSON Schemas in `schema/` and described in [docs/architecture.md](docs/architecture.md).
 
 ## Getting started
 
 Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
+
+The data pipeline already runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) (downloaded once into `~/.whlah/cache/doocs/`) on every test and removes the tests on which a trusted solution crashes or disagrees; `--no-differential` skips this step.
 
 ## Project structure
 

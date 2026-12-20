@@ -1,0 +1,142 @@
+"""Differential cleaning: run every doocs Python solution on every test and drop the bad tests.
+
+The same runs choose the problem's comparison mode (see comparison.py) before any test is judged.
+
+A doocs solution is accepted on LeetCode, so a test on which it crashes, or whose expected output
+it contradicts, is more likely wrong than the solution. Solutions that fail the official examples
+(or most tests when there are none) are themselves not trusted and are ignored.
+"""
+
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .comparison import detect, lenient, matches
+from .signature import Signature
+
+# Without a trusted solution nothing can tell a bad test from a good one: tests stay unchanged.
+MIN_SOLUTIONS = 1
+# With a single trusted solution a bug it shares with the expected output goes unseen: reported.
+ENOUGH_SOLUTIONS = 2
+TEST_LIMIT_SECONDS = 2.0
+RUN_LIMIT_SECONDS = 120.0
+_RUNNER = Path(__file__).with_name("_runner.py")
+
+
+@dataclass
+class Cleaning:
+    """Outcome of the differential cleaning of one problem.
+
+    `failing` counts the loaded solutions that still fail a kept test under `comparison`
+    (timeouts aside); `reason` says why a checker is needed when `comparison` is one.
+    """
+
+    tests: list[dict]
+    found: int
+    usable: int
+    removed: list[str] = field(default_factory=list)
+    comparison: dict = field(default_factory=lambda: {"mode": "exact"})
+    reason: str | None = None
+    failing: int = 0
+
+
+def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
+    """Run one solution on all tests in a fresh process.
+
+    Returns `{"loadError": reason}` or `{"results": [...]}` with one entry per test.
+    """
+    job = {
+        "code": code,
+        "method": signature.name,
+        "params": signature.params,
+        "returns": signature.returns,
+        "tests": tests,
+        "limit": TEST_LIMIT_SECONDS,
+    }
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", str(_RUNNER)],
+            input=json.dumps(job),
+            capture_output=True,
+            text=True,
+            timeout=RUN_LIMIT_SECONDS,
+        )
+        return json.loads(done.stdout)
+    except subprocess.TimeoutExpired:
+        return {"loadError": "timed out"}
+    except ValueError:
+        return {"loadError": "the process died without a result"}
+
+
+def _passes(result: dict, test: dict, comparison: dict) -> bool:
+    return result["status"] == "ok" and matches(result["output"], test["output"], comparison)
+
+
+def _trusted(results: list[dict], tests: list[dict], comparison: dict) -> bool:
+    passed = [_passes(r, t, comparison) for r, t in zip(results, tests, strict=True)]
+    official = [p for p, t in zip(passed, tests, strict=True) if t.get("official")]
+    return all(official) if official else sum(passed) * 2 > len(tests)
+
+
+def _sane(results: list[dict], tests: list[dict]) -> bool:
+    return all(
+        r["status"] == "ok" for r, t in zip(results, tests, strict=True) if t.get("official")
+    )
+
+
+def clean(
+    signature: Signature,
+    tests: list[dict],
+    solutions: list[str],
+    slug: str = "problem",
+    statement: str = "",
+) -> Cleaning:
+    """Detect the comparison mode, then drop the tests a trusted solution crashes or fails on.
+
+    Solutions are trusted when they pass the official examples under the loosest mode of the
+    return type (see comparison.lenient). Official examples are never dropped. Without
+    MIN_SOLUTIONS trusted solutions the tests are returned unchanged; with a checker mode only
+    crashes drop a test, since another output may be valid too.
+    """
+    with ThreadPoolExecutor() as pool:
+        runs = list(pool.map(lambda code: run_solution(code, signature, tests), solutions))
+    loose = lenient(signature.returns)
+    loaded = [run["results"] for run in runs if "results" in run]
+    trusted = [results for results in loaded if _trusted(results, tests, loose)]
+    sane = sum(_sane(results, tests) for results in loaded) - len(trusted)
+    detection = detect(slug, signature.returns, statement, tests, trusted, sane)
+    comparison = detection.comparison
+    cleaning = Cleaning(
+        tests, len(solutions), len(trusted), comparison=comparison, reason=detection.checker_reason
+    )
+    if len(trusted) < MIN_SOLUTIONS:
+        cleaning.failing = _failing(loaded, tests, comparison)
+        return cleaning
+    keep, removed = [], []
+    for i, test in enumerate(tests):
+        bad = [
+            run[i]["error"] if run[i]["status"] == "crash" else "disagrees with the expected output"
+            for run in trusted
+            if run[i]["status"] != "timeout" and not _passes(run[i], test, comparison)
+        ]
+        if bad and not test.get("official"):
+            removed.append(bad[0])
+        else:
+            keep.append(i)
+    cleaning.tests, cleaning.removed = [tests[i] for i in keep], removed
+    cleaning.failing = _failing([[r[i] for i in keep] for r in loaded], cleaning.tests, comparison)
+    return cleaning
+
+
+def _failing(runs: list[list[dict]], tests: list[dict], comparison: dict) -> int:
+    """How many loaded solutions fail a test under the mode (timeouts aside)."""
+    return sum(
+        any(
+            r["status"] != "timeout" and not _passes(r, t, comparison)
+            for r, t in zip(run, tests, strict=True)
+        )
+        for run in runs
+    )

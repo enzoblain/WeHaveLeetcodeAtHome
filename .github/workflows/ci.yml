@@ -80,6 +80,7 @@ jobs:
     outputs:
       cli: ${{ steps.filter.outputs.cli == 'true' && steps.exists.outputs.cli == 'true' }}
       pipeline: ${{ steps.filter.outputs.pipeline == 'true' && steps.exists.outputs.pipeline == 'true' }}
+      schema: ${{ steps.filter.outputs.schema == 'true' && steps.exists.outputs.schema == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -95,6 +96,9 @@ jobs:
               - 'pipeline/**'
               - 'schema/**'
               - '.github/workflows/**'
+            schema:
+              - 'schema/**'
+              - '.github/workflows/**'
       # A component job runs only once its first task has created the
       # component; until then a workflow change must not fail on it.
       - name: Check which components exist
@@ -102,6 +106,7 @@ jobs:
         run: |
           echo "cli=$([ -f cli/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "pipeline=$([ -f pipeline/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "schema=$([ -f schema/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # Rust with cargo.
   cli:
@@ -142,13 +147,32 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pytest
 
+  # The normalized format: schemas checked against the hand-written examples.
+  schema:
+    needs: changes
+    if: needs.changes.outputs.schema == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: schema
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: schema/uv.lock
+      - run: uv sync --locked --dev
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
   # The Odin adapter job is added by the first task that creates adapters/odin/.
 
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, pipeline]
+    needs: [pr-title, secrets, changes, cli, pipeline, schema]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped

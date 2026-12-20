@@ -1,0 +1,20 @@
+{
+  "formatVersion": 1,
+  "id": 1,
+  "slug": "two-sum",
+  "title": "Two Sum",
+  "difficulty": "easy",
+  "tags": ["Array", "Hash Table"],
+  "categories": ["hash-map"],
+  "signature": {
+    "kind": "function",
+    "name": "twoSum",
+    "params": [
+      { "name": "nums", "type": "list<int>" },
+      { "name": "target", "type": "int" }
+    ],
+    "returns": "list<int>"
+  },
+  "comparison": { "mode": "unordered", "levels": 1 },
+  "limits": { "timeMs": 1000, "memoryMb": 256 }
+}

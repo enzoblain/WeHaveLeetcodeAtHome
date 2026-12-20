@@ -1,0 +1,82 @@
+"""Command line of the pipeline: `pipeline build`."""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from .build import build
+from .dataset import download
+from .doocs import download as download_doocs
+from .doocs import load_solutions
+
+
+def _home() -> Path:
+    return Path(os.environ.get("WHLAH_HOME") or Path.home() / ".whlah")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point. Returns the process exit code."""
+    parser = argparse.ArgumentParser(prog="pipeline")
+    sub = parser.add_subparsers(dest="command", required=True)
+    cmd = sub.add_parser("build", help="download LeetCodeDataset and write the normalized data")
+    cmd.add_argument("--limit", type=int, help="stop after this many converted problems")
+    cmd.add_argument("--out", type=Path, help="output folder (default: $WHLAH_HOME/data)")
+    cmd.add_argument(
+        "--source", type=Path, help="folder of the dataset files (default: $WHLAH_HOME/cache)"
+    )
+    cmd.add_argument(
+        "--doocs", type=Path, help="folder of the doocs solutions (default: <source>/doocs)"
+    )
+    cmd.add_argument(
+        "--no-differential", action="store_true", help="skip the cleaning with doocs solutions"
+    )
+    args = parser.parse_args(argv)
+
+    source = args.source or _home() / "cache"
+    out = args.out or _home() / "data"
+    download(source)
+    solutions = None
+    if not args.no_differential:
+        doocs = args.doocs or source / "doocs"
+        download_doocs(doocs)
+
+        def solutions(problem_id: int) -> list[str]:
+            return load_solutions(doocs, problem_id)
+
+    report = build(source, out, args.limit, solutions)
+    print(f"{report.converted} problems written to {out}")
+    share = 100 * report.with_examples / report.converted if report.converted else 0
+    print(
+        f"{report.with_examples} of {report.converted} problems ({share:.1f}%) "
+        "have parsed official examples"
+    )
+    print(
+        f"{len(report.unconvertible)} unconvertible problems, "
+        f"{len(report.dropped_tests)} problems with dropped tests"
+    )
+    removed = sum(p["count"] for p in report.differential_removed)
+    print(
+        f"{removed} tests removed by the differential cleaning in "
+        f"{len(report.differential_removed)} problems; "
+        f"{len(report.few_solutions)} problems without enough solutions"
+    )
+    rejected = sum(p["count"] for p in report.constraints_rejected)
+    print(
+        f"{report.with_validator} problems have a constraint validator "
+        f"({report.with_manual_validator} hand-written); {rejected} tests broke "
+        f"the constraints in {len(report.constraints_rejected)} problems; "
+        f"{len(report.constraints_unread)} problems have constraints the parser could not read"
+    )
+    modes = ", ".join(f"{count} {mode}" for mode, count in sorted(report.modes.items()))
+    print(f"comparison modes: {modes or 'none'}")
+    print(
+        f"{len(report.needs_checker)} problems need a custom checker; "
+        f"{len(report.failing_solutions)} problems keep failing doocs solutions"
+    )
+    print(f"details in {out / 'report.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
