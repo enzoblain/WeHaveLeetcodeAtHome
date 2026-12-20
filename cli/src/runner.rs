@@ -788,11 +788,12 @@ mod variants {
         format!("0001-two-sum.{extension}")
     }
 
-    /// A Two Sum variant of the Python adapter; the accepted one is its reference.
-    fn py_variant(name: &str) -> PathBuf {
+    /// A Two Sum variant of the adapter in `adapters/<dir>` whose files end in `.<ext>`;
+    /// the accepted one is its reference.
+    fn adapter_variant(dir: &str, ext: &str, name: &str) -> PathBuf {
         match name {
-            "accepted" => root().join("adapters/python/reference/0001-two-sum.py"),
-            other => root().join(format!("adapters/python/variants/{other}.py")),
+            "accepted" => root().join(format!("adapters/{dir}/reference/0001-two-sum.{ext}")),
+            other => root().join(format!("adapters/{dir}/variants/{other}.{ext}")),
         }
     }
 
@@ -1114,15 +1115,19 @@ mod variants {
         all_variants(&Local, true);
     }
 
-    /// The reference Two Sum and the five wrong variants of the Python adapter give the six
-    /// verdicts; a debug print, even shaped like a result, changes nothing.
-    fn python_variants(backend: &dyn Backend) {
-        let py = |name: &str, expected: &dyn Fn(&Verdict) -> bool| {
-            check_file(backend, &format!("py-{name}"), &py_variant(name), |v| {
-                assert!(expected(&v), "{name}: {v:?}")
-            })
+    /// The reference Two Sum and the five wrong variants of an adapter give the six
+    /// verdicts; a debug print, even shaped like a result, changes nothing. `crash` and
+    /// `compile` are words the Runtime Error and Compile Error messages must hold.
+    fn adapter_variants(backend: &dyn Backend, dir: &str, ext: &str, crash: &str, compile: &str) {
+        let judge = |name: &str, expected: &dyn Fn(&Verdict) -> bool| {
+            check_file(
+                backend,
+                &format!("{ext}-{name}"),
+                &adapter_variant(dir, ext, name),
+                |v| assert!(expected(&v), "{name}: {v:?}"),
+            )
         };
-        py("accepted", &|v| {
+        judge("accepted", &|v| {
             matches!(
                 v,
                 Verdict::Accepted {
@@ -1132,63 +1137,91 @@ mod variants {
                 }
             )
         });
-        py("printing", &|v| {
+        judge("printing", &|v| {
             matches!(v, Verdict::Accepted { tests: 4, .. })
         });
-        py("wrong", &|v| matches!(v, Verdict::WrongAnswer { .. }));
-        py("slow", &|v| matches!(v, Verdict::TimeLimit { test: 1, .. }));
-        py("hungry", &|v| {
+        judge("wrong", &|v| matches!(v, Verdict::WrongAnswer { .. }));
+        judge("slow", &|v| matches!(v, Verdict::TimeLimit { test: 1, .. }));
+        judge("hungry", &|v| {
             matches!(v, Verdict::MemoryLimit { test: 1, .. })
         });
-        py(
+        judge(
             "crashing",
-            &|v| matches!(v, Verdict::RuntimeError { test: 1, message, .. } if message.contains("IndexError")),
+            &|v| matches!(v, Verdict::RuntimeError { test: 1, message, .. } if message.contains(crash)),
         );
-        py(
+        judge(
             "broken",
-            &|v| matches!(v, Verdict::CompileError { message } if message.contains("SyntaxError")),
+            &|v| matches!(v, Verdict::CompileError { message } if message.contains(compile)),
         );
     }
 
     #[test]
     #[ignore = "needs Docker running"]
     fn python_gives_the_six_verdicts_in_docker() {
-        python_variants(&Docker);
+        adapter_variants(&Docker, "python", "py", "IndexError", "SyntaxError");
     }
 
     #[test]
     #[ignore = "needs python3"]
     fn python_gives_the_six_verdicts_without_a_container() {
-        python_variants(&Local);
+        adapter_variants(&Local, "python", "py", "IndexError", "SyntaxError");
     }
 
-    /// `whlah open --py` writes Python starters for problems 1 and 146 of the built data,
-    /// and the Python references (Two Sum, lists, trees, in place, LRU Cache, integers
-    /// above 2^53) are Accepted within the calibrated limits; the first-in, first-out cache
-    /// gets Wrong Answer.
-    fn python_references_pass(backend: &dyn Backend, tag: &str) {
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn rust_gives_the_six_verdicts_in_docker() {
+        adapter_variants(
+            &Docker,
+            "rust",
+            "rs",
+            "index out of bounds",
+            "mismatched types",
+        );
+    }
+
+    #[test]
+    #[ignore = "needs rustc"]
+    fn rust_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(
+            &Local,
+            "rust",
+            "rs",
+            "index out of bounds",
+            "mismatched types",
+        );
+    }
+
+    /// `whlah open` writes the starters of problems 1 and 146 of the built data in the
+    /// adapter's language (each holding its `wanted` text), and the adapter's references
+    /// (Two Sum, lists, trees, in place, LRU Cache, integers above 2^53) are Accepted
+    /// within the calibrated limits; the first-in, first-out cache gets Wrong Answer.
+    fn adapter_references_pass(
+        backend: &dyn Backend,
+        id: &str,
+        dir: &str,
+        ext: &str,
+        wanted: [&str; 2],
+        tag: &str,
+    ) {
         let real = home::home().unwrap().join("data");
-        let base = std::env::temp_dir().join(format!("whlah-pyref-{}-{tag}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("whlah-{ext}ref-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let (home, user) = (base.join("home"), base.join("user"));
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&user).unwrap();
         std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
-        let python = language::by_id("python");
+        let language = language::by_id(id);
         for (n, file, wanted) in [
-            (
-                1,
-                "0001-two-sum.py",
-                "def twoSum(self, nums: List[int], target: int) -> List[int]:",
-            ),
-            (146, "0146-lru-cache.py", "class LRUCache:"),
+            (1, format!("0001-two-sum.{ext}"), wanted[0]),
+            (146, format!("0146-lru-cache.{ext}"), wanted[1]),
         ] {
-            crate::open::open_with(&home, &user, n, python).unwrap();
-            let starter = fs::read_to_string(user.join(file)).unwrap();
+            crate::open::open_with(&home, &user, n, language).unwrap();
+            let starter = fs::read_to_string(user.join(&file)).unwrap();
             assert!(starter.contains(wanted), "{starter}");
-            fs::remove_file(user.join(file)).unwrap();
+            fs::remove_file(user.join(&file)).unwrap();
         }
-        let mut references: Vec<_> = fs::read_dir(root().join("adapters/python/reference"))
+        let mut references: Vec<_> = fs::read_dir(root().join(format!("adapters/{dir}/reference")))
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
@@ -1213,8 +1246,8 @@ mod variants {
             );
         }
         assert_eq!(references.len(), 6);
-        let fifo = base.join("0146-lru-cache.py");
-        fs::copy(py_variant("lru-fifo"), &fifo).unwrap();
+        let fifo = base.join(format!("0146-lru-cache.{ext}"));
+        fs::copy(adapter_variant(dir, ext, "lru-fifo"), &fifo).unwrap();
         let verdict = judge_file(&fifo, 146);
         assert!(
             matches!(verdict, Verdict::WrongAnswer { .. }),
@@ -1223,15 +1256,37 @@ mod variants {
         let _ = fs::remove_dir_all(&base);
     }
 
+    const PY_STARTERS: [&str; 2] = [
+        "def twoSum(self, nums: List[int], target: int) -> List[int]:",
+        "class LRUCache:",
+    ];
+
+    const RS_STARTERS: [&str; 2] = [
+        "pub fn two_sum(nums: Vec<i64>, target: i64) -> Vec<i64> {",
+        "struct LRUCache {",
+    ];
+
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_in_docker() {
-        python_references_pass(&Docker, "docker");
+        adapter_references_pass(&Docker, "python", "python", "py", PY_STARTERS, "docker");
     }
 
     #[test]
     #[ignore = "needs python3 and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_without_a_container() {
-        python_references_pass(&Local, "local");
+        adapter_references_pass(&Local, "python", "python", "py", PY_STARTERS, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn rust_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "rust", "rust", "rs", RS_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs rustc and the data built by `whlah fetch`"]
+    fn rust_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "rust", "rust", "rs", RS_STARTERS, "local");
     }
 }

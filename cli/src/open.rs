@@ -372,21 +372,21 @@ mod tests {
 
     #[test]
     fn a_language_not_written_yet_is_a_clear_error() {
-        let data = example_data("rust");
+        let data = example_data("cpp");
         let home = data.parent().unwrap().to_path_buf();
-        let work = temp("rust-work");
-        let rust = language::by_id("rust");
+        let work = temp("cpp-work");
+        let cpp = language::by_id("cpp");
         assert_eq!(
-            open_with(&home, &work, 1, rust),
-            Err("Rust is not available yet".into())
+            open_with(&home, &work, 1, cpp),
+            Err("C++ is not available yet".into())
         );
         assert!(listing(&work).is_empty());
-        let err = runner::test_with(&NoCompile, &home, &work, 1, rust).unwrap_err();
-        assert_eq!(err, "Rust is not available yet");
-        fs::write(work.join("0001-two-sum.rs"), "fn main() {}").unwrap();
+        let err = runner::test_with(&NoCompile, &home, &work, 1, cpp).unwrap_err();
+        assert_eq!(err, "C++ is not available yet");
+        fs::write(work.join("0001-two-sum.cpp"), "int main() {}").unwrap();
         assert_eq!(
             close_in(&home, &work, 1),
-            Err("Rust is not available yet".into())
+            Err("C++ is not available yet".into())
         );
         assert!(!home.join("solutions").exists());
     }
