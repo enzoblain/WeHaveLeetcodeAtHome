@@ -754,7 +754,7 @@ mod variants {
     }
 
     /// A home folder holding the Two Sum example as its only problem, and a user folder
-    /// holding the given variant as `0001-two-sum.odin`.
+    /// holding the given variant as `0001-two-sum.<its extension>`.
     fn setup(tag: &str, variant: &Path) -> (PathBuf, PathBuf) {
         // The two end-to-end tests run in parallel in one process: a counter keeps their
         // folders apart.
@@ -778,8 +778,22 @@ mod variants {
             r#"{"formatVersion":1,"problems":[{"id":1,"slug":"two-sum","title":"Two Sum","difficulty":"easy","tags":[],"categories":[],"folder":"0001-two-sum"}]}"#,
         )
         .unwrap();
-        fs::copy(variant, user.join("0001-two-sum.odin")).unwrap();
+        fs::copy(variant, user.join(answer_name(variant))).unwrap();
         (home, user)
+    }
+
+    /// The Two Sum answer file name in the language of `variant`.
+    fn answer_name(variant: &Path) -> String {
+        let extension = variant.extension().unwrap().to_str().unwrap();
+        format!("0001-two-sum.{extension}")
+    }
+
+    /// A Two Sum variant of the Python adapter; the accepted one is its reference.
+    fn py_variant(name: &str) -> PathBuf {
+        match name {
+            "accepted" => root().join("adapters/python/reference/0001-two-sum.py"),
+            other => root().join(format!("adapters/python/variants/{other}.py")),
+        }
     }
 
     fn variant(name: &str) -> PathBuf {
@@ -828,13 +842,21 @@ mod variants {
 
     /// Asserts the verdict of a variant and that the user folder still holds only the answer.
     fn check(backend: &dyn Backend, name: &str, expected: impl FnOnce(Verdict)) {
-        let (home, user) = setup(name, &variant(name));
+        check_file(backend, name, &variant(name), expected)
+    }
+
+    fn check_file(backend: &dyn Backend, name: &str, file: &Path, expected: impl FnOnce(Verdict)) {
+        let (home, user) = setup(name, file);
         let verdict = test_in(backend, &home, &user, 1).unwrap();
         let held: Vec<_> = fs::read_dir(&user)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(held, ["0001-two-sum.odin"], "{name} left files behind");
+        assert_eq!(
+            held,
+            [answer_name(file).as_str()],
+            "{name} left files behind"
+        );
         assert!(home.join("build/1").is_dir());
         assert!(
             home.join("history/1/runs.jsonl").is_file(),
@@ -1090,5 +1112,126 @@ mod variants {
     #[ignore = "needs the odin compiler"]
     fn the_pipeline_gives_the_verdicts_without_a_container() {
         all_variants(&Local, true);
+    }
+
+    /// The reference Two Sum and the five wrong variants of the Python adapter give the six
+    /// verdicts; a debug print, even shaped like a result, changes nothing.
+    fn python_variants(backend: &dyn Backend) {
+        let py = |name: &str, expected: &dyn Fn(&Verdict) -> bool| {
+            check_file(backend, &format!("py-{name}"), &py_variant(name), |v| {
+                assert!(expected(&v), "{name}: {v:?}")
+            })
+        };
+        py("accepted", &|v| {
+            matches!(
+                v,
+                Verdict::Accepted {
+                    tests: 4,
+                    peak_mb: Some(_),
+                    ..
+                }
+            )
+        });
+        py("printing", &|v| {
+            matches!(v, Verdict::Accepted { tests: 4, .. })
+        });
+        py("wrong", &|v| matches!(v, Verdict::WrongAnswer { .. }));
+        py("slow", &|v| matches!(v, Verdict::TimeLimit { test: 1, .. }));
+        py("hungry", &|v| {
+            matches!(v, Verdict::MemoryLimit { test: 1, .. })
+        });
+        py(
+            "crashing",
+            &|v| matches!(v, Verdict::RuntimeError { test: 1, message, .. } if message.contains("IndexError")),
+        );
+        py(
+            "broken",
+            &|v| matches!(v, Verdict::CompileError { message } if message.contains("SyntaxError")),
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_gives_the_six_verdicts_in_docker() {
+        python_variants(&Docker);
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_gives_the_six_verdicts_without_a_container() {
+        python_variants(&Local);
+    }
+
+    /// `whlah open --py` writes Python starters for problems 1 and 146 of the built data,
+    /// and the Python references (Two Sum, lists, trees, in place, LRU Cache, integers
+    /// above 2^53) are Accepted within the calibrated limits; the first-in, first-out cache
+    /// gets Wrong Answer.
+    fn python_references_pass(backend: &dyn Backend, tag: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-pyref-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let python = language::by_id("python");
+        for (n, file, wanted) in [
+            (
+                1,
+                "0001-two-sum.py",
+                "def twoSum(self, nums: List[int], target: int) -> List[int]:",
+            ),
+            (146, "0146-lru-cache.py", "class LRUCache:"),
+        ] {
+            crate::open::open_with(&home, &user, n, python).unwrap();
+            let starter = fs::read_to_string(user.join(file)).unwrap();
+            assert!(starter.contains(wanted), "{starter}");
+            fs::remove_file(user.join(file)).unwrap();
+        }
+        let mut references: Vec<_> = fs::read_dir(root().join("adapters/python/reference"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        references.sort();
+        let judge_file = |file: &Path, n: u32| {
+            for stale in fs::read_dir(&user).unwrap() {
+                fs::remove_file(stale.unwrap().path()).unwrap();
+            }
+            fs::copy(file, user.join(file.file_name().unwrap())).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            println!("{n}: {}", render(&verdict));
+            verdict
+        };
+        for reference in &references {
+            let n: u32 = reference.file_name().unwrap().to_str().unwrap()[..4]
+                .parse()
+                .unwrap();
+            let verdict = judge_file(reference, n);
+            assert!(
+                matches!(verdict, Verdict::Accepted { .. }),
+                "{n}: {verdict:?}"
+            );
+        }
+        assert_eq!(references.len(), 6);
+        let fifo = base.join("0146-lru-cache.py");
+        fs::copy(py_variant("lru-fifo"), &fifo).unwrap();
+        let verdict = judge_file(&fifo, 146);
+        assert!(
+            matches!(verdict, Verdict::WrongAnswer { .. }),
+            "{verdict:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_in_docker() {
+        python_references_pass(&Docker, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs python3 and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_without_a_container() {
+        python_references_pass(&Local, "local");
     }
 }

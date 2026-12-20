@@ -12,6 +12,7 @@ mod local;
 mod odin;
 mod open;
 mod problem;
+mod python;
 mod runner;
 mod saves;
 mod search;

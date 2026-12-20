@@ -82,6 +82,7 @@ jobs:
       pipeline: ${{ steps.filter.outputs.pipeline == 'true' && steps.exists.outputs.pipeline == 'true' }}
       schema: ${{ steps.filter.outputs.schema == 'true' && steps.exists.outputs.schema == 'true' }}
       odin: ${{ steps.filter.outputs.odin == 'true' && steps.exists.outputs.odin == 'true' }}
+      python: ${{ steps.filter.outputs.python == 'true' && steps.exists.outputs.python == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -105,6 +106,11 @@ jobs:
               - 'cli/**'
               - 'schema/**'
               - '.github/workflows/**'
+            python:
+              - 'adapters/python/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
       # A component job runs only once its first task has created the
       # component; until then a workflow change must not fail on it.
       - name: Check which components exist
@@ -114,6 +120,7 @@ jobs:
           echo "pipeline=$([ -f pipeline/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "schema=$([ -f schema/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "odin=$([ -f adapters/odin/harness/runtime.odin ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "python=$([ -f adapters/python/harness/runtime.py ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # Rust with cargo.
   cli:
@@ -209,13 +216,34 @@ jobs:
           workspaces: cli
       - name: Check generated files and run the reference solutions
         working-directory: cli
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue
+        # The Python adapter's tests run in their own job.
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python
+
+  # The Python adapter: its starters, harness and the six Two Sum verdicts,
+  # with the runner's python3 and in the adapter's Docker image.
+  python:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python3 --version
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check the starters and run the variants
+        working-directory: cli
+        run: cargo test --all-targets python -- --ignored --skip sampled_catalogue --skip python_references_from_the_catalogue
 
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin]
+    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin, python]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped
