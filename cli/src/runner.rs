@@ -938,6 +938,7 @@ mod variants {
     /// A compile step that never ends is stopped at the time limit with a Compile Error
     /// that says so, and nothing keeps running afterwards.
     fn endless_compile_is_stopped(backend: &dyn Backend, still_running: impl Fn() -> bool) {
+        backend.prepare().unwrap();
         let (home, user) = setup("endless", &variant("endless"));
         let build = home.join("build/1");
         fs::create_dir_all(&build).unwrap();
