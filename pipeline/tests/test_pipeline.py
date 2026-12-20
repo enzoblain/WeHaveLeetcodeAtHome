@@ -184,6 +184,8 @@ def test_broken_official_examples_are_skipped():
     assert [e["output"] for e in parse_examples(statement, sig)] == [1, 2, 3, 4]
     assert [e["output"] for e in parse_examples(statement, sig, 1730)] == [1, 2, 3]
     assert parse_examples(statement, sig, 591) == []
+    # Available Captures for Rook: example 2's board has a 7-square row.
+    assert [e["output"] for e in parse_examples(statement, sig, 999)] == [1, 3, 4]
 
 
 GOOD = "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]\n"
@@ -298,13 +300,53 @@ def test_clean_keeps_tests_with_another_valid_answer_under_a_checker():
     statement = "You may return any of them."
     result = clean(TWO_SUM_SIGNATURE, tests, [GOOD, GOOD], "two-sum", statement)
     assert result.comparison == {"mode": "checker", "checker": "two-sum"}
-    assert (len(result.tests), result.removed, result.failing) == (4, [], 0)
+    assert (len(result.tests), result.removed, result.failing) == (4, [], [])
 
 
 def test_clean_reports_solutions_failing_the_kept_tests():
     result = clean(TWO_SUM_SIGNATURE, two_sum_tests(), [GOOD, BROKEN])
     assert result.comparison == {"mode": "unordered", "levels": 1}
-    assert result.failing == 1
+    assert result.failing == [
+        {
+            "solution": 2,
+            "tests": 3,
+            "input": {"nums": [2, 7], "target": 9},
+            "kind": "wrong",
+            "expected": [0, 1],
+            "got": [9, 9],
+            "timeouts": 0,
+        }
+    ]
+
+
+def test_clean_reports_why_a_solution_crashes():
+    result = clean(TWO_SUM_SIGNATURE, two_sum_tests(), [GOOD, CRASHING])
+    (failure,) = result.failing
+    assert (failure["solution"], failure["kind"]) == (2, "crash")
+    assert failure["error"] == "IndexError: list index out of range"
+
+
+def test_solutions_are_called_positionally_with_leetcode_names():
+    # doocs names the parameters differently and uses names LeetCode's environment provides.
+    code = (
+        "class Solution:\n"
+        "    def twoSum(self, a, b):\n"
+        "        assert ascii_lowercase[0] == 'a' and randint(1, 1) == 1\n"
+        "        assert deepcopy([1]) == [1] and datetime.date(2019, 8, 31).year == 2019\n"
+        "        return [0, pow(3, 2, 2)]\n"
+    )
+    run = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])
+    assert run["results"][0]["output"] == [0, 1]
+
+
+def test_implied_several_answers_get_a_checker():
+    found = detect("longest-palindromic-substring", "string", "", [], [])
+    assert found.comparison == {"mode": "checker", "checker": "longest-palindromic-substring"}
+    assert found.checker_reason == "several substrings can share the longest length"
+    # "Return the size of any such subarray": several sizes can be valid.
+    slug = "subarray-with-elements-greater-than-varying-threshold"
+    found = detect(slug, "int", "Return the size of any such subarray.", [], [])
+    assert found.comparison == {"mode": "checker", "checker": slug}
 
 
 def test_python_solutions_are_read_from_the_python_tabs():

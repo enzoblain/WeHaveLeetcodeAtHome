@@ -23,9 +23,14 @@ from heapq import *
 from bisect import *
 from math import *
 from operator import *
+from string import *
+from random import *
+from copy import deepcopy
 from sortedcontainers import SortedDict, SortedList, SortedSet
 import math, heapq, bisect, itertools, functools, collections, string, random, re, operator
-import sys
+import copy, datetime, sys
+# math and operator both shadow the built-in pow, whose three-argument form solutions use.
+from builtins import pow
 
 class ListNode:
     def __init__(self, val=0, next=None):
@@ -136,11 +141,12 @@ def main() -> None:
     results = []
     for test in job["tests"]:
         try:
-            args = {n: decode(test["input"][n], t, ns) for n, t in job["params"]}
+            # Positional, as LeetCode calls them: doocs sometimes names a parameter differently.
+            args = [decode(test["input"][n], t, ns) for n, t in job["params"]]
             signal.setitimer(signal.ITIMER_REAL, job["limit"])
             started = time.perf_counter()
             try:
-                got = method(**args)
+                got = method(*args)
             finally:
                 elapsed = time.perf_counter() - started
                 signal.setitimer(signal.ITIMER_REAL, 0)
