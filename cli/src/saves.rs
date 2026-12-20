@@ -6,6 +6,9 @@
 //! <home>/history/<n>/<stamp>-closed.odin        one dated copy per `whlah close`
 //! <home>/history/<n>/runs.jsonl                 one JSON line per `whlah test`
 //! ```
+//!
+//! Shown for Odin: each language saves to `solutions/<id>/` with its own extension, and its
+//! history copies carry that extension, so the languages of one problem stay apart.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -14,20 +17,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
+use crate::language::Language;
 use crate::problem::Limits;
 use crate::runner::Verdict;
 
-/// Language of the saved answers; the folder name leaves room for other adapters.
-const LANGUAGE: &str = "odin";
-
-/// Path of the latest saved answer file `file` (`0001-two-sum.odin`).
-pub fn latest_path(home: &Path, file: &str) -> PathBuf {
-    home.join("solutions").join(LANGUAGE).join(file)
+/// Path of the latest saved answer file `file` (`0001-two-sum.odin`) in `language`.
+pub fn latest_path(home: &Path, language: &Language, file: &str) -> PathBuf {
+    home.join("solutions").join(language.id).join(file)
 }
 
 /// Copies the answer at `answer` to the latest-saved path, creating folders as needed.
-pub fn save_latest(home: &Path, file: &str, answer: &Path) -> Result<(), String> {
-    let target = latest_path(home, file);
+pub fn save_latest(
+    home: &Path,
+    language: &Language,
+    file: &str,
+    answer: &Path,
+) -> Result<(), String> {
+    let target = latest_path(home, language, file);
     let parent = target.parent().expect("saved path has a parent");
     fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     fs::copy(answer, &target)
@@ -35,19 +41,19 @@ pub fn save_latest(home: &Path, file: &str, answer: &Path) -> Result<(), String>
         .map(|_| ())
 }
 
-/// Writes `bytes` as a new dated copy `<stamp>-<tag>.odin` in `history/<n>/`; never replaces
-/// an existing copy.
-fn dated_copy(home: &Path, n: u32, tag: &str, bytes: &[u8]) -> Result<(), String> {
+/// Writes `bytes` as a new dated copy `<stamp>-<tag>.<extension>` in `history/<n>/`; never
+/// replaces an existing copy.
+fn dated_copy(home: &Path, n: u32, extension: &str, tag: &str, bytes: &[u8]) -> Result<(), String> {
     let dir = home.join("history").join(n.to_string());
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| format!("clock before 1970: {e}"))?
         .as_millis();
-    let mut copy = dir.join(format!("{}-{tag}.{LANGUAGE}", stamp(millis)));
+    let mut copy = dir.join(format!("{}-{tag}.{extension}", stamp(millis)));
     let mut extra = 1;
     while copy.exists() {
-        copy = dir.join(format!("{}-{extra}-{tag}.{LANGUAGE}", stamp(millis)));
+        copy = dir.join(format!("{}-{extra}-{tag}.{extension}", stamp(millis)));
         extra += 1;
     }
     fs::write(&copy, bytes).map_err(|e| format!("cannot save {}: {e}", copy.display()))
@@ -56,23 +62,30 @@ fn dated_copy(home: &Path, n: u32, tag: &str, bytes: &[u8]) -> Result<(), String
 /// Saves the answer at `answer` as the latest version for `whlah close`, keeping every
 /// version: the previous save gets a dated copy when no history copy holds it yet, and the
 /// new answer gets one too, so nothing is overwritten without a copy.
-pub fn close_save(home: &Path, n: u32, file: &str, answer: &Path) -> Result<(), String> {
+pub fn close_save(
+    home: &Path,
+    n: u32,
+    language: &Language,
+    file: &str,
+    answer: &Path,
+) -> Result<(), String> {
     let new = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
-    if let Ok(old) = fs::read(latest_path(home, file)) {
-        if old != new && !in_history(home, n, &old) {
-            dated_copy(home, n, "previous", &old)?;
+    let extension = language.extension;
+    if let Ok(old) = fs::read(latest_path(home, language, file)) {
+        if old != new && !in_history(home, n, extension, &old) {
+            dated_copy(home, n, extension, "previous", &old)?;
         }
     }
-    dated_copy(home, n, "closed", &new)?;
-    save_latest(home, file, answer)
+    dated_copy(home, n, extension, "closed", &new)?;
+    save_latest(home, language, file, answer)
 }
 
-/// Whether a dated copy in `history/<n>/` already holds exactly `bytes`.
-fn in_history(home: &Path, n: u32, bytes: &[u8]) -> bool {
+/// Whether a dated copy with this extension in `history/<n>/` already holds exactly `bytes`.
+fn in_history(home: &Path, n: u32, extension: &str, bytes: &[u8]) -> bool {
     let dir = home.join("history").join(n.to_string());
     fs::read_dir(dir).is_ok_and(|entries| {
         entries.flatten().any(|e| {
-            e.path().extension().is_some_and(|x| x == LANGUAGE)
+            e.path().extension().is_some_and(|x| x == extension)
                 && fs::read(e.path()).is_ok_and(|b| b == bytes)
         })
     })
@@ -92,28 +105,30 @@ fn verdict_name(verdict: &Verdict) -> &'static str {
 }
 
 /// Records a finished `whlah test`: saves the answer as the latest version, adds a dated
-/// copy to `history/<n>/` and appends one line to its `runs.jsonl`.
+/// copy to `history/<n>/` and appends one line, naming the language, to its `runs.jsonl`.
 pub fn record(
     home: &Path,
     n: u32,
+    language: &Language,
     file: &str,
     answer: &Path,
     verdict: &Verdict,
     limits: Limits,
 ) -> Result<(), String> {
-    save_latest(home, file, answer)?;
+    save_latest(home, language, file, answer)?;
+    let extension = language.extension;
     let dir = home.join("history").join(n.to_string());
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| format!("clock before 1970: {e}"))?;
     let name = verdict_name(verdict);
-    let mut copy = dir.join(format!("{}-{name}.{LANGUAGE}", stamp(now.as_millis())));
+    let mut copy = dir.join(format!("{}-{name}.{extension}", stamp(now.as_millis())));
     // Two runs in the same millisecond must not share a copy.
     let mut extra = 1;
     while copy.exists() {
         copy = dir.join(format!(
-            "{}-{extra}-{name}.{LANGUAGE}",
+            "{}-{extra}-{name}.{extension}",
             stamp(now.as_millis())
         ));
         extra += 1;
@@ -121,7 +136,7 @@ pub fn record(
     fs::copy(answer, &copy).map_err(|e| format!("cannot save {}: {e}", copy.display()))?;
     let mut line = json!({
         "at": now.as_secs(),
-        "language": LANGUAGE,
+        "language": language.id,
         "verdict": name,
         "limitMs": limits.time_ms,
         "limitMb": limits.memory_mb,

@@ -82,6 +82,11 @@ jobs:
       pipeline: ${{ steps.filter.outputs.pipeline == 'true' && steps.exists.outputs.pipeline == 'true' }}
       schema: ${{ steps.filter.outputs.schema == 'true' && steps.exists.outputs.schema == 'true' }}
       odin: ${{ steps.filter.outputs.odin == 'true' && steps.exists.outputs.odin == 'true' }}
+      python: ${{ steps.filter.outputs.python == 'true' && steps.exists.outputs.python == 'true' }}
+      rust: ${{ steps.filter.outputs.rust == 'true' && steps.exists.outputs.rust == 'true' }}
+      cpp: ${{ steps.filter.outputs.cpp == 'true' && steps.exists.outputs.cpp == 'true' }}
+      ocaml: ${{ steps.filter.outputs.ocaml == 'true' && steps.exists.outputs.ocaml == 'true' }}
+      haskell: ${{ steps.filter.outputs.haskell == 'true' && steps.exists.outputs.haskell == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -105,6 +110,31 @@ jobs:
               - 'cli/**'
               - 'schema/**'
               - '.github/workflows/**'
+            python:
+              - 'adapters/python/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
+            rust:
+              - 'adapters/rust/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
+            cpp:
+              - 'adapters/cpp/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
+            ocaml:
+              - 'adapters/ocaml/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
+            haskell:
+              - 'adapters/haskell/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
       # A component job runs only once its first task has created the
       # component; until then a workflow change must not fail on it.
       - name: Check which components exist
@@ -114,6 +144,11 @@ jobs:
           echo "pipeline=$([ -f pipeline/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "schema=$([ -f schema/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "odin=$([ -f adapters/odin/harness/runtime.odin ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "python=$([ -f adapters/python/harness/runtime.py ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "rust=$([ -f adapters/rust/harness/runtime.rs ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "cpp=$([ -f adapters/cpp/harness/runtime.hpp ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "ocaml=$([ -f adapters/ocaml/harness/whlah_runtime.ml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "haskell=$([ -f adapters/haskell/harness/WhlahRuntime.hs ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # Rust with cargo.
   cli:
@@ -209,13 +244,107 @@ jobs:
           workspaces: cli
       - name: Check generated files and run the reference solutions
         working-directory: cli
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue
+        # The Python, Rust, C++, Haskell and OCaml adapters' tests run in their own jobs.
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python --skip rust --skip cpp --skip haskell --skip ocaml
+
+  # The Python adapter: its starters, harness and the six Two Sum verdicts,
+  # with the runner's python3 and in the adapter's Docker image.
+  python:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python3 --version
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check the starters and run the variants
+        working-directory: cli
+        run: cargo test --all-targets python -- --ignored --skip sampled_catalogue --skip python_references_from_the_catalogue
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check the starters and run the variants
+        working-directory: cli
+        run: cargo test --all-targets rust -- --ignored --skip sampled_catalogue --skip rust_references_from_the_catalogue
+
+  # The C++ adapter: its starters, harness and the six Two Sum verdicts, with
+  # the runner's g++ and in the adapter's Docker image.
+  cpp:
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: c++ --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check the starters and run the variants
+        working-directory: cli
+        run: cargo test --all-targets cpp -- --ignored --skip sampled_catalogue --skip cpp_references_from_the_catalogue
+
+  # The OCaml adapter: its starters, harness and the six Two Sum verdicts, with
+  # OCaml 5.3 from setup-ocaml (plain ocamlopt, no ocamlfind: the fallback
+  # path) and in the adapter's Docker image (ocamlfind and flambda).
+  ocaml:
+    needs: changes
+    if: needs.changes.outputs.ocaml == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: '5.3'
+      - run: opam exec -- ocamlopt -version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check the starters and run the variants
+        working-directory: cli
+        run: opam exec -- cargo test --all-targets ocaml -- --ignored --skip sampled_catalogue --skip ocaml_references_from_the_catalogue
+
+  # The Haskell adapter: its starters, harness and the six Two Sum verdicts,
+  # with GHC 9.10 from haskell-actions/setup and in the adapter's Docker image.
+  haskell:
+    needs: changes
+    if: needs.changes.outputs.haskell == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.10'
+      - run: ghc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check the starters and run the variants
+        working-directory: cli
+        run: cargo test --all-targets haskell -- --ignored --skip sampled_catalogue --skip haskell_references_from_the_catalogue
 
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin]
+    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin, python, rust, cpp, ocaml, haskell]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped

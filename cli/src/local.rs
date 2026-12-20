@@ -15,9 +15,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::language::{self, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend, Compiled, End, Run,
+    build_language, compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend,
+    Compiled, End, Run,
 };
 
 /// Extra time given to a test beyond its limit, for the scheduler and the harness output.
@@ -29,7 +31,7 @@ const START_GRACE: Duration = Duration::from_secs(2);
 /// How often the resident memory of the program is sampled.
 const SAMPLE: Duration = Duration::from_millis(5);
 
-/// Compiles and runs answers with the `odin` compiler found on the PATH.
+/// Compiles and runs answers with the toolchain of their language found on the PATH.
 pub struct Local;
 
 /// Resident memory of a process in megabytes, or `None` once it is gone.
@@ -88,8 +90,13 @@ fn wait_with_peak(pid: u32) -> Result<(ExitStatus, u64), String> {
 
 impl Backend for Local {
     fn prepare(&self) -> Result<(), String> {
-        let found = Command::new("odin")
-            .arg("version")
+        self.prepare_for(language::default())
+    }
+
+    fn prepare_for(&self, language: &Language) -> Result<(), String> {
+        let adapter = language.adapter()?;
+        let found = Command::new(adapter.check[0])
+            .args(&adapter.check[1..])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -98,20 +105,24 @@ impl Backend for Local {
         if found {
             Ok(())
         } else {
-            Err("cannot run `odin`: install the Odin compiler or drop --local".into())
+            Err(format!(
+                "cannot run `{}`: install {} or drop --local",
+                adapter.check[0], adapter.toolchain
+            ))
         }
     }
 
     fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
+        let adapter = build_language(build)?.adapter()?;
         let src = build.join("src");
-        let mut cmd = Command::new("odin");
-        cmd.arg("build")
-            .arg(&src)
-            .arg(format!("-out:{}", build.join("out/harness").display()))
+        let command = (adapter.compile)(&src, &build.join("out"), false);
+        let mut cmd = Command::new(&command[0]);
+        cmd.args(&command[1..])
             // Its own process group, so the timeout also stops what the compiler started
             // (the linker, for one).
             .process_group(0);
-        let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `odin`: {e}"))?;
+        let child =
+            spawn_piped(&mut cmd).map_err(|e| format!("cannot run `{}`: {e}", command[0]))?;
         let group = child.id() as i32;
         let Some(out) = wait_bounded(child, timeout, |_| {
             // SAFETY: plain system call; a negative pid signals the whole group.
@@ -130,8 +141,10 @@ impl Backend for Local {
     }
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
-        let mut child = Command::new(build.join("out/harness"))
-            .arg(build.join("tests.json"))
+        let adapter = build_language(build)?.adapter()?;
+        let command = (adapter.run)(&build.join("out"), &build.join("tests.json"));
+        let mut child = Command::new(&command[0])
+            .args(&command[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

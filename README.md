@@ -2,7 +2,7 @@
 
 > A local LeetCode in the terminal: cleaned test data, Markdown problem sheets, ready-to-fill solution files and a sandboxed runner that judges correctness, time and memory.
 
-**Status: early development.** Every command in the usage table below works, with Odin as the only solution language. See the [roadmap](docs/roadmap.md).
+**Status: early development.** Every command in the usage table below works, in six solution languages: Odin, Python, Rust, C++, Haskell and OCaml. See the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -18,12 +18,12 @@ This project cleans those tests, stores every problem in one language-neutral fo
 | `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine. Problems that accept any valid answer are judged by a checker built into the CLI; those whose checker is not built in yet are hidden unless `--all` (`random` too); `whlah test` saves them and says "Not judged" |
 | `whlah random --difficulty easy` | Pick a random problem, with the same filters as `search` |
 | `whlah show <n>` | Open the problem sheet in your editor |
-| `whlah open <n>` | Create the Odin starter file (`0001-two-sum.odin`) in the current folder, with the procedure to fill in; if you saved an answer before, it is restored instead. An existing file is never overwritten; one that differs from your last save is kept with a warning |
-| `whlah close <n>` | Save your answer to `~/.whlah/solutions/odin/`, then remove it from the current folder. Every `close` also adds a dated copy to `~/.whlah/history/<n>/`, so no earlier version is ever overwritten |
-| `whlah test <n>` | Compile `0001-two-sum.odin` from the current folder and run every test in a Docker container (no network, bounded CPU and memory), then print the verdict: Accepted, Wrong Answer (with input, expected and got), Time Limit Exceeded, Memory Limit Exceeded, Runtime Error or Compile Error (a compiler still running after 60 seconds is stopped and gives a Compile Error that names the time limit). Needs Docker running; the first run builds the image. `whlah test <n> --local` skips the container and uses the `odin` compiler on your machine: no isolation, and the time and memory limits are approximate. Files go to `~/.whlah/build/<n>/`, never to your folder; exit status 0 only when Accepted. What your answer prints is not judged: it is shown only with a Runtime Error. Every run saves your code to `~/.whlah/solutions/odin/`, adds a dated copy with its verdict to `~/.whlah/history/<n>/` and one line to `~/.whlah/history/<n>/runs.jsonl` |
+| `whlah open <n> [--odin]` | Create the Odin starter file (`0001-two-sum.odin`) in the current folder, with the procedure to fill in; if you saved an answer before, it is restored instead. An existing file is never overwritten; one that differs from your last save is kept with a warning. `open`, `test` and `close` take a language flag: `--odin`, `--rust`, `--py` (`--python`), `--cpp`, `--hs` (`--haskell`) or `--ocaml`; Odin, Python (`adapters/python/README.md`), Rust (`adapters/rust/README.md`), C++ (`adapters/cpp/README.md`), Haskell (`adapters/haskell/README.md`) and OCaml (`adapters/ocaml/README.md`) are available: all six languages. Without a flag the language of the answer in the folder is used (for `open` with no answer there: that of your latest save, else Odin); answers to one problem in two languages in the same folder are an error that names the flags to choose from |
+| `whlah close <n>` | Save your answer to `~/.whlah/solutions/<language>/` (`odin/`), then remove it from the current folder. Every `close` also adds a dated copy to `~/.whlah/history/<n>/`, so no earlier version is ever overwritten |
+| `whlah test <n>` | Compile `0001-two-sum.odin` from the current folder and run every test in a Docker container (no network, bounded CPU and memory), then print the verdict: Accepted, Wrong Answer (with input, expected and got), Time Limit Exceeded, Memory Limit Exceeded, Runtime Error or Compile Error (a compiler still running after 60 seconds is stopped and gives a Compile Error that names the time limit). Needs Docker running; the first run builds the image. `whlah test <n> --local` skips the container and uses the toolchain of the language on your machine (`odin`, `python3` for Python answers, `rustc` for Rust answers, `c++` for C++ answers, `ghc` for Haskell answers, `ocamlopt` for OCaml answers): no isolation, and the time and memory limits are approximate. Files go to `~/.whlah/build/<n>/`, never to your folder; exit status 0 only when Accepted. What your answer prints is not judged: it is shown only with a Runtime Error. Every run saves your code to `~/.whlah/solutions/<language>/`, adds a dated copy with its verdict to `~/.whlah/history/<n>/` and one line naming the language to `~/.whlah/history/<n>/runs.jsonl`; the dated copies keep the extension of their language |
 | `whlah clean [--all]` | Empty build files and caches (with `--all`, also the problem data); your answers and history are kept |
 | `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes`. `clean` and `reset` refuse a folder that `whlah fetch` has not marked (`.whlah-home`) or that contains your own home folder; run `whlah fetch` once in an older home to mark it |
-| `whlah stats [<n>]` | Without a number: problems solved out of the catalogue by difficulty and category, attempted but unsolved problems, and the day streak (UTC days in a row, ending today or yesterday, with at least one `whlah test`). With a number: every attempt of that problem with its verdict, and for accepted runs the time and memory of the worst test with their percentage of the problem's limits. Memory is known only for runs in Docker. Reads `~/.whlah/history/` |
+| `whlah stats [<n>]` | Without a number: problems solved out of the catalogue by difficulty and category, the problems solved in each language, attempted but unsolved problems, and the day streak (UTC days in a row, ending today or yesterday, with at least one `whlah test`). With a number: every attempt of that problem with its verdict, and for accepted runs the time and memory of the worst test with their percentage of the problem's limits. For Odin, memory is known only for runs in Docker; Python measures it with `tracemalloc` everywhere, Rust with a counting allocator, C++ with a counting `operator new`, Haskell from the RTS statistics and OCaml from the `Gc` statistics, everywhere. Reads `~/.whlah/history/` |
 
 ## How it works
 
@@ -37,11 +37,24 @@ flowchart LR
   R --> C
 ```
 
-Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Odin is the first language. The format is defined by the JSON Schemas in `schema/` and described in [docs/architecture.md](docs/architecture.md).
+Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Six languages have one: see [Languages](#languages). The format is defined by the JSON Schemas in `schema/` and described in [docs/architecture.md](docs/architecture.md).
+
+## Languages
+
+| Language | Flag | Docker image pins | Toolchain for `--local` |
+|---|---|---|---|
+| Odin | `--odin` | Odin `dev-2026-09` on Debian bookworm | `odin` |
+| Python | `--py` (`--python`) | Python 3.13 | `python3` |
+| Rust | `--rust` | Rust 1.92 | `rustc` |
+| C++ | `--cpp` | GCC 14.3.0 (`-std=c++20 -O2`) | a C++20 compiler (`c++`) |
+| Haskell | `--hs` (`--haskell`) | GHC 9.10.3 | GHC 9.4 or later (`ghc`) |
+| OCaml | `--ocaml` | OCaml 5.3 with flambda | OCaml 5.2 or later (`ocamlopt`) |
+
+Each image is built on demand from the Dockerfile in `adapters/<language>/`, from a base image pinned by digest. `--local` needs only the toolchain of the language you test, not Docker. Each language's conventions are in `adapters/<language>/README.md`.
 
 ## Getting started
 
-Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
+Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker, and for `--local` the toolchain of each language you use (see [Languages](#languages)).
 
 `whlah fetch` runs the pipeline for you from any folder: from `cli/`, `cargo install --path .` then `whlah fetch`. It needs [uv](https://docs.astral.sh/uv/) and finds the pipeline in the checkout the binary was built from (`WHLAH_PIPELINE` points elsewhere). `WHLAH_HOME` moves `~/.whlah`. The pipeline also runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call (on the current dataset it reads all but 594 of its 9,376 lines: 6.3 % unread, or 4.6 % once the 169 lines that state a semantic guarantee no generic parser can check, such as "s is a valid expression", are set apart; `report.json` lists every unread line by kind), and those with several valid answers when the statement promises only one, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) and [walkccc/LeetCode](https://github.com/walkccc/LeetCode) (MIT; each downloaded once into `~/.whlah/cache/doocs/` and `~/.whlah/cache/walkccc/`, pinned by commit and checked against a SHA-256) on every test and removes the tests on which a trusted solution crashes or disagrees (a walkccc solution is used only where it adds no regression, see `docs/architecture.md`); `--no-differential` skips this step. Those solutions are code from the internet, so each run is confined as far as the platform allows. On both macOS and Linux: no network, a throwaway working folder, and limits on CPU time (150 s), size of each file (16 MB), memory (4 GB, polled from outside on macOS) and wall-clock time. Only on macOS: writes are denied outside that folder and forking is denied. On Linux a solution can still write or delete any file you own and fork up to 256 processes (a limit shared with all your processes); a run that cannot be isolated is refused. This is a guard against runaway or careless code on macOS (`sandbox-exec`) and Linux (`unshare`, which must be allowed to create namespaces), not a security boundary against a determined attacker: the pinned, checksummed download is what keeps the code trusted. Windows is not supported. The same runs calibrate the limits written to each `problem.json`: 3 times the slowest test of the fastest trusted Python solution for time (1 to 10 seconds), 4 times its peak memory plus room for the parsed tests for memory (256 MB to 1 GB); problems without a trusted solution get 1000 ms and 256 MB.
 
@@ -51,6 +64,11 @@ Prerequisites, once the first components land: Rust, Python with [uv](https://do
 cli/              the whlah CLI (Rust)
 pipeline/         data conversion and cleaning (Python)
 adapters/odin/    Odin stub, harness and Docker image
+adapters/python/  Python starter, harness and Docker image
+adapters/rust/    Rust starter, harness and Docker image
+adapters/cpp/     C++ starter, harness and Docker image
+adapters/haskell/ Haskell starter, harness and Docker image
+adapters/ocaml/   OCaml starter, harness and Docker image
 schema/           JSON Schemas of the normalized format
 docs/             architecture, roadmap, contributor rules
 ```
@@ -61,7 +79,7 @@ Problem data comes from LeetCodeDataset (Apache-2.0) and is built on your machin
 
 ## Roadmap
 
-See [docs/roadmap.md](docs/roadmap.md). Next after the first version: editor integrations (VS Code, Neovim) and more solution languages.
+See [docs/roadmap.md](docs/roadmap.md). Next after the first version: editor integrations (VS Code, Neovim) and more solution languages beyond the six above.
 
 ## License
 

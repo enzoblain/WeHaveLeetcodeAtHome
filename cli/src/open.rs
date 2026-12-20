@@ -1,4 +1,5 @@
-//! `whlah open <n>`: writing the Odin starter file of a problem into the current folder.
+//! `whlah open <n>` and `whlah close <n>`: the answer file of a problem in the current
+//! folder, in the language chosen by a flag or found there.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -6,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::home;
 use crate::index;
+use crate::language::{self, Language};
+#[cfg(test)]
 use crate::odin;
 use crate::problem;
 use crate::saves;
@@ -23,9 +26,10 @@ pub enum Opened {
     KeptDiffering(PathBuf),
 }
 
-/// Name of the answer file of a problem: its folder name with `.odin` (`0001-two-sum.odin`).
+/// Name of the Odin answer file of a problem (`0001-two-sum.odin`).
+#[cfg(test)]
 pub fn file_name(folder: &str) -> String {
-    format!("{folder}.odin")
+    language::default().file_name(folder)
 }
 
 /// Folder name of problem `n` in the catalogue under `home`.
@@ -51,16 +55,35 @@ fn create_new(path: &Path, text: &[u8]) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Puts the answer file of problem `n` into `dir`: the latest saved version under `home`,
-/// else the starter file generated from the data.
-///
-/// An existing file is never overwritten. Errors when the problem is unknown, its
-/// signature cannot be translated, or the file cannot be written.
+/// Puts the answer file of problem `n` into `dir`, in the language of the answer already
+/// there, else of the latest save, else Odin; see [`open_with`].
+#[cfg(test)]
 pub fn open_in(home: &Path, dir: &Path, n: u32) -> Result<Opened, String> {
+    open_with(home, dir, n, None)
+}
+
+/// Puts the answer file of problem `n` into `dir` in the `chosen` language (when `None`:
+/// that of the answer already there, else of the latest save, else Odin): the latest
+/// saved version under `home`, else the starter file generated from the data.
+///
+/// An existing file is never overwritten. Errors when the problem is unknown, the language
+/// is not written yet or cannot be told, the signature cannot be translated, or the file
+/// cannot be written.
+pub fn open_with(
+    home: &Path,
+    dir: &Path,
+    n: u32,
+    chosen: Option<&'static Language>,
+) -> Result<Opened, String> {
     let data_dir = home.join("data");
     let folder = folder_of(home, n)?;
-    let path = dir.join(file_name(&folder));
-    let saved = saves::latest_path(home, &file_name(&folder));
+    let language = language::resolve(chosen, dir, &folder, n, || {
+        language::latest_saved(home, &folder).unwrap_or_else(language::default)
+    })?;
+    let adapter = language.adapter()?;
+    let file = language.file_name(&folder);
+    let path = dir.join(&file);
+    let saved = saves::latest_path(home, language, &file);
     let saved_text = fs::read(&saved).ok();
     if let Ok(local) = fs::read(&path) {
         return Ok(match saved_text {
@@ -72,7 +95,7 @@ pub fn open_in(home: &Path, dir: &Path, n: u32) -> Result<Opened, String> {
         Some(text) => (text, true),
         None => {
             let problem = problem::load(&data_dir.join("problems").join(&folder))?;
-            let starter = odin::starter(&problem).map_err(|e| format!("problem {n}: {e}"))?;
+            let starter = (adapter.starter)(&problem).map_err(|e| format!("problem {n}: {e}"))?;
             (starter.into_bytes(), false)
         }
     };
@@ -86,23 +109,40 @@ pub fn open_in(home: &Path, dir: &Path, n: u32) -> Result<Opened, String> {
     })
 }
 
-/// Saves the answer of problem `n` found in `dir` as the latest version, then removes it
-/// from `dir`. Errors, removing nothing, when the file is missing or cannot be saved.
+/// Saves the answer of problem `n` found in `dir`, in the language of the answer there;
+/// see [`close_with`].
+#[cfg(test)]
 pub fn close_in(home: &Path, dir: &Path, n: u32) -> Result<PathBuf, String> {
+    close_with(home, dir, n, None)
+}
+
+/// Saves the answer of problem `n` found in `dir` in the `chosen` language (when `None`:
+/// that of the answer there) as the latest version, then removes it from `dir`. Errors,
+/// removing nothing, when the file is missing, the language is not written yet or cannot
+/// be told, or the file cannot be saved.
+pub fn close_with(
+    home: &Path,
+    dir: &Path,
+    n: u32,
+    chosen: Option<&'static Language>,
+) -> Result<PathBuf, String> {
     let folder = folder_of(home, n)?;
-    let path = dir.join(file_name(&folder));
+    let language = language::resolve(chosen, dir, &folder, n, language::default)?;
+    language.adapter()?;
+    let file = language.file_name(&folder);
+    let path = dir.join(&file);
     if !path.is_file() {
-        return Err(format!("no {} in this folder", file_name(&folder)));
+        return Err(format!("no {file} in this folder"));
     }
-    saves::close_save(home, n, &file_name(&folder), &path)?;
+    saves::close_save(home, n, language, &file, &path)?;
     fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
     Ok(path)
 }
 
 /// `whlah open <n>`: restores or creates the answer file in the current folder.
-pub fn run(n: u32) -> Result<(), String> {
+pub fn run(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
-    match open_in(&home::home()?, &cwd, n)? {
+    match open_with(&home::home()?, &cwd, n, chosen)? {
         Opened::Created(path) => println!("created {}", display_name(&path)),
         Opened::Restored(path) => println!("restored {} from your last save", display_name(&path)),
         Opened::Kept(path) => eprintln!(
@@ -118,9 +158,9 @@ pub fn run(n: u32) -> Result<(), String> {
 }
 
 /// `whlah close <n>`: saves the answer file of the current folder, then removes it.
-pub fn close(n: u32) -> Result<(), String> {
+pub fn close(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
-    let path = close_in(&home::home()?, &cwd, n)?;
+    let path = close_with(&home::home()?, &cwd, n, chosen)?;
     println!("saved and removed {}", display_name(&path));
     Ok(())
 }
@@ -328,6 +368,63 @@ mod tests {
         let work = temp("close-missing-work");
         assert!(close_in(&home, &work, 1).is_err());
         assert!(!home.join("solutions").exists());
+    }
+
+    #[test]
+    fn a_language_not_written_yet_is_a_clear_error() {
+        let data = example_data("unwritten");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("unwritten-work");
+        let unwritten = Some(&language::UNWRITTEN);
+        assert_eq!(
+            open_with(&home, &work, 1, unwritten),
+            Err("Cobol is not available yet".into())
+        );
+        assert!(listing(&work).is_empty());
+        let err = runner::test_with(&NoCompile, &home, &work, 1, unwritten).unwrap_err();
+        assert_eq!(err, "Cobol is not available yet");
+        fs::write(work.join("0001-two-sum.cob"), "STOP RUN.").unwrap();
+        assert_eq!(
+            close_with(&home, &work, 1, unwritten),
+            Err("Cobol is not available yet".into())
+        );
+        assert!(!home.join("solutions").exists());
+    }
+
+    #[test]
+    fn the_odin_flag_behaves_as_no_flag() {
+        let data = example_data("flag");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("flag-work");
+        let odin = language::by_id("odin");
+        let file = work.join("0001-two-sum.odin");
+        assert_eq!(
+            open_with(&home, &work, 1, odin),
+            Ok(Opened::Created(file.clone()))
+        );
+        let verdict = runner::test_with(&NoCompile, &home, &work, 1, odin).unwrap();
+        assert!(matches!(verdict, Verdict::CompileError { .. }));
+        let log = fs::read_to_string(home.join("history/1/runs.jsonl")).unwrap();
+        assert!(log.contains(r#""language":"odin""#));
+        assert_eq!(close_with(&home, &work, 1, odin).unwrap(), file);
+        // Without a flag nor a file, the language of the latest save is used.
+        assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file)));
+    }
+
+    #[test]
+    fn answers_in_two_languages_need_a_flag() {
+        let data = example_data("two");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("two-work");
+        fs::write(work.join("0001-two-sum.odin"), "odin code").unwrap();
+        fs::write(work.join("0001-two-sum.py"), "python code").unwrap();
+        let err = runner::test_in(&NoCompile, &home, &work, 1).unwrap_err();
+        assert!(err.contains("--odin") && err.contains("--py"), "{err}");
+        assert!(close_in(&home, &work, 1).unwrap_err().contains("--py"));
+        assert!(open_in(&home, &work, 1).unwrap_err().contains("--odin"));
+        // A flag picks one; the other file is left alone.
+        close_with(&home, &work, 1, language::by_id("odin")).unwrap();
+        assert_eq!(listing(&work), vec!["0001-two-sum.py"]);
     }
 
     #[test]

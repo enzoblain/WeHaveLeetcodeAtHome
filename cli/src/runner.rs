@@ -6,7 +6,11 @@
 //! ```text
 //! src/<answer>.odin  copy of the answer       src/runtime.odin, src/main.odin  harness
 //! out/harness        compiled program         tests.json                       the tests
+//! language           id of the language the folder was assembled for (`odin`)
 //! ```
+//!
+//! The file names above are Odin's; each [`Language`] gives its own harness files and
+//! compile and run commands.
 //!
 //! How the program is compiled and run is a [`Backend`] (Docker, or the local compiler with `--local`).
 
@@ -24,9 +28,8 @@ use crate::compare;
 use crate::docker::Docker;
 use crate::home;
 use crate::index;
+use crate::language::{self, Language};
 use crate::local::Local;
-use crate::odin;
-use crate::open;
 use crate::problem::{self, Comparison, Limits, Problem};
 use crate::saves;
 
@@ -76,8 +79,13 @@ pub struct Run {
 
 /// Compiles and runs the assembled build folder under the limits.
 pub trait Backend {
-    /// Checks that the backend can work (Docker running, image built).
+    /// Checks that the backend can work for the default language (Docker running, image built).
     fn prepare(&self) -> Result<(), String>;
+    /// Checks that the backend can work for `language`.
+    fn prepare_for(&self, language: &Language) -> Result<(), String> {
+        let _ = language;
+        self.prepare()
+    }
     /// Builds `<build>/src` into `<build>/out/harness`; a compiler still running after
     /// `timeout` is killed with everything it started, and that is a [`Compiled::Failed`].
     fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String>;
@@ -127,7 +135,20 @@ pub enum Verdict {
     },
 }
 
-/// Writes the harness, the tests and a copy of the answer into a fresh `build` folder.
+/// File of a build folder naming the language it was assembled for.
+const LANGUAGE_FILE: &str = "language";
+
+/// The language a build folder was assembled for by [`assemble`].
+pub fn build_language(build: &Path) -> Result<&'static Language, String> {
+    let path = build.join(LANGUAGE_FILE);
+    let id =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    language::by_id(id.trim())
+        .ok_or_else(|| format!("unknown language `{}` in {}", id.trim(), path.display()))
+}
+
+/// Writes the harness, the tests and a copy of the answer into a fresh `build` folder,
+/// for the language of the answer's extension.
 pub fn assemble(
     build: &Path,
     problem: &Problem,
@@ -142,13 +163,21 @@ pub fn assemble(
     fs::create_dir_all(&src).map_err(|e| fail("create the build folder", e))?;
     fs::create_dir_all(build.join("out")).map_err(|e| fail("create the build folder", e))?;
     let name = answer.file_name().ok_or("the answer has no file name")?;
+    let language = language::of_file(answer).ok_or_else(|| {
+        format!(
+            "{} is not the answer file of a known language",
+            answer.display()
+        )
+    })?;
+    let adapter = language.adapter()?;
     fs::copy(answer, src.join(name)).map_err(|e| fail("copy the answer", e))?;
-    fs::write(src.join("runtime.odin"), odin::RUNTIME).map_err(|e| fail("write the harness", e))?;
-    fs::write(
-        src.join("main.odin"),
-        odin::harness(problem).map_err(|e| format!("problem {}: {e}", problem.id))?,
-    )
-    .map_err(|e| fail("write the harness", e))?;
+    for (file, text) in
+        (adapter.harness)(problem).map_err(|e| format!("problem {}: {e}", problem.id))?
+    {
+        fs::write(src.join(file), text).map_err(|e| fail("write the harness", e))?;
+    }
+    fs::write(build.join(LANGUAGE_FILE), language.id)
+        .map_err(|e| fail("write the build folder", e))?;
     fs::copy(tests, build.join("tests.json")).map_err(|e| fail("copy the tests", e))?;
     Ok(())
 }
@@ -417,8 +446,25 @@ fn indent(text: &str) -> String {
         .join("\n")
 }
 
-/// Tests the answer of problem `n` found in `dir`, using `home` for data and build files.
+/// Tests the answer of problem `n` found in `dir`, using `home` for data and build files;
+/// the language is that of the answer in `dir`.
+#[cfg(test)]
 pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result<Verdict, String> {
+    test_with(backend, home, dir, n, None)
+}
+
+/// Tests the answer of problem `n` found in `dir` in the `chosen` language, or, without
+/// one, in the language of the answer found there (Odin when there is none).
+///
+/// Errors when the language is not written yet, or when no language was chosen and `dir`
+/// holds answers in several languages.
+pub fn test_with(
+    backend: &dyn Backend,
+    home: &Path,
+    dir: &Path,
+    n: u32,
+    chosen: Option<&'static Language>,
+) -> Result<Verdict, String> {
     let data = home.join("data");
     let index = index::load(&data)?;
     let entry = index
@@ -428,11 +474,14 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
         .ok_or_else(|| format!("no problem {n} in the catalogue"))?;
     let folder = data.join("problems").join(&entry.folder);
     let problem = problem::load(&folder)?;
-    let answer: PathBuf = dir.join(open::file_name(&entry.folder));
+    let language = language::resolve(chosen, dir, &entry.folder, n, language::default)?;
+    language.adapter()?;
+    let file = language.file_name(&entry.folder);
+    let answer: PathBuf = dir.join(&file);
     if !answer.is_file() {
+        let flag = chosen.map_or(String::new(), |l| format!(" {}", l.flag()));
         return Err(format!(
-            "no {} in this folder: run `whlah open {n}` first",
-            open::file_name(&entry.folder)
+            "no {file} in this folder: run `whlah open {n}{flag}` first"
         ));
     }
     let tests_path = folder.join("tests.json");
@@ -452,30 +501,23 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
             checker: checker.clone(),
         }
     } else {
-        backend.prepare()?;
+        backend.prepare_for(language)?;
         let build = home.join("build").join(n.to_string());
         assemble(&build, &problem, &answer, &tests_path)?;
         execute(backend, &build, &problem, &tests, limits)?
     };
-    saves::record(
-        home,
-        n,
-        &open::file_name(&entry.folder),
-        &answer,
-        &verdict,
-        limits,
-    )?;
+    saves::record(home, n, language, &file, &answer, &verdict, limits)?;
     Ok(verdict)
 }
 
 /// `whlah test <n>`: tests the answer in the current folder and prints the verdict.
 ///
-/// Uses the local Odin compiler instead of Docker when `local` is set. Returns whether the
-/// answer was accepted.
-pub fn run(n: u32, local: bool) -> Result<bool, String> {
+/// Uses the local toolchain of the language instead of Docker when `local` is set. Returns
+/// whether the answer was accepted.
+pub fn run(n: u32, local: bool, chosen: Option<&'static Language>) -> Result<bool, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
-    let verdict = test_in(backend, &home::home()?, &cwd, n)?;
+    let verdict = test_with(backend, &home::home()?, &cwd, n, chosen)?;
     println!("{}", render(&verdict));
     Ok(matches!(verdict, Verdict::Accepted { .. }))
 }
@@ -712,7 +754,7 @@ mod variants {
     }
 
     /// A home folder holding the Two Sum example as its only problem, and a user folder
-    /// holding the given variant as `0001-two-sum.odin`.
+    /// holding the given variant as `0001-two-sum.<its extension>`.
     fn setup(tag: &str, variant: &Path) -> (PathBuf, PathBuf) {
         // The two end-to-end tests run in parallel in one process: a counter keeps their
         // folders apart.
@@ -736,8 +778,23 @@ mod variants {
             r#"{"formatVersion":1,"problems":[{"id":1,"slug":"two-sum","title":"Two Sum","difficulty":"easy","tags":[],"categories":[],"folder":"0001-two-sum"}]}"#,
         )
         .unwrap();
-        fs::copy(variant, user.join("0001-two-sum.odin")).unwrap();
+        fs::copy(variant, user.join(answer_name(variant))).unwrap();
         (home, user)
+    }
+
+    /// The Two Sum answer file name in the language of `variant`.
+    fn answer_name(variant: &Path) -> String {
+        let extension = variant.extension().unwrap().to_str().unwrap();
+        format!("0001-two-sum.{extension}")
+    }
+
+    /// A Two Sum variant of the adapter in `adapters/<dir>` whose files end in `.<ext>`;
+    /// the accepted one is its reference.
+    fn adapter_variant(dir: &str, ext: &str, name: &str) -> PathBuf {
+        match name {
+            "accepted" => root().join(format!("adapters/{dir}/reference/0001-two-sum.{ext}")),
+            other => root().join(format!("adapters/{dir}/variants/{other}.{ext}")),
+        }
     }
 
     fn variant(name: &str) -> PathBuf {
@@ -786,13 +843,21 @@ mod variants {
 
     /// Asserts the verdict of a variant and that the user folder still holds only the answer.
     fn check(backend: &dyn Backend, name: &str, expected: impl FnOnce(Verdict)) {
-        let (home, user) = setup(name, &variant(name));
+        check_file(backend, name, &variant(name), expected)
+    }
+
+    fn check_file(backend: &dyn Backend, name: &str, file: &Path, expected: impl FnOnce(Verdict)) {
+        let (home, user) = setup(name, file);
         let verdict = test_in(backend, &home, &user, 1).unwrap();
         let held: Vec<_> = fs::read_dir(&user)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(held, ["0001-two-sum.odin"], "{name} left files behind");
+        assert_eq!(
+            held,
+            [answer_name(file).as_str()],
+            "{name} left files behind"
+        );
         assert!(home.join("build/1").is_dir());
         assert!(
             home.join("history/1/runs.jsonl").is_file(),
@@ -1048,5 +1113,273 @@ mod variants {
     #[ignore = "needs the odin compiler"]
     fn the_pipeline_gives_the_verdicts_without_a_container() {
         all_variants(&Local, true);
+    }
+
+    /// The reference Two Sum and the five wrong variants of an adapter give the six
+    /// verdicts; a debug print, even shaped like a result, changes nothing. `crash` and
+    /// `compile` are words the Runtime Error and Compile Error messages must hold.
+    fn adapter_variants(backend: &dyn Backend, dir: &str, ext: &str, crash: &str, compile: &str) {
+        let judge = |name: &str, expected: &dyn Fn(&Verdict) -> bool| {
+            check_file(
+                backend,
+                &format!("{ext}-{name}"),
+                &adapter_variant(dir, ext, name),
+                |v| assert!(expected(&v), "{name}: {v:?}"),
+            )
+        };
+        judge("accepted", &|v| {
+            matches!(
+                v,
+                Verdict::Accepted {
+                    tests: 4,
+                    peak_mb: Some(_),
+                    ..
+                }
+            )
+        });
+        judge("printing", &|v| {
+            matches!(v, Verdict::Accepted { tests: 4, .. })
+        });
+        judge("wrong", &|v| matches!(v, Verdict::WrongAnswer { .. }));
+        judge("slow", &|v| matches!(v, Verdict::TimeLimit { test: 1, .. }));
+        judge("hungry", &|v| {
+            matches!(v, Verdict::MemoryLimit { test: 1, .. })
+        });
+        judge(
+            "crashing",
+            &|v| matches!(v, Verdict::RuntimeError { test: 1, message, .. } if message.contains(crash)),
+        );
+        judge(
+            "broken",
+            &|v| matches!(v, Verdict::CompileError { message } if message.contains(compile)),
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_gives_the_six_verdicts_in_docker() {
+        adapter_variants(&Docker, "python", "py", "IndexError", "SyntaxError");
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(&Local, "python", "py", "IndexError", "SyntaxError");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn rust_gives_the_six_verdicts_in_docker() {
+        adapter_variants(
+            &Docker,
+            "rust",
+            "rs",
+            "index out of bounds",
+            "mismatched types",
+        );
+    }
+
+    #[test]
+    #[ignore = "needs rustc"]
+    fn rust_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(
+            &Local,
+            "rust",
+            "rs",
+            "index out of bounds",
+            "mismatched types",
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn cpp_gives_the_six_verdicts_in_docker() {
+        adapter_variants(&Docker, "cpp", "cpp", "out_of_range", "conversion");
+    }
+
+    #[test]
+    #[ignore = "needs c++"]
+    fn cpp_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(&Local, "cpp", "cpp", "out_of_range", "conversion");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn ocaml_gives_the_six_verdicts_in_docker() {
+        adapter_variants(&Docker, "ocaml", "ml", "index out of bounds", "has type");
+    }
+
+    #[test]
+    #[ignore = "needs ocamlopt"]
+    fn ocaml_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(&Local, "ocaml", "ml", "index out of bounds", "has type");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn haskell_gives_the_six_verdicts_in_docker() {
+        adapter_variants(
+            &Docker,
+            "haskell",
+            "hs",
+            "index too large",
+            "Couldn't match",
+        );
+    }
+
+    #[test]
+    #[ignore = "needs ghc"]
+    fn haskell_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(&Local, "haskell", "hs", "index too large", "Couldn't match");
+    }
+
+    /// `whlah open` writes the starters of problems 1 and 146 of the built data in the
+    /// adapter's language (each holding its `wanted` text), and the adapter's references
+    /// (Two Sum, lists, trees, in place, LRU Cache, integers above 2^53) are Accepted
+    /// within the calibrated limits; the first-in, first-out cache gets Wrong Answer.
+    fn adapter_references_pass(
+        backend: &dyn Backend,
+        id: &str,
+        dir: &str,
+        ext: &str,
+        wanted: [&str; 2],
+        tag: &str,
+    ) {
+        let real = home::home().unwrap().join("data");
+        let base =
+            std::env::temp_dir().join(format!("whlah-{ext}ref-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let language = language::by_id(id);
+        for (n, file, wanted) in [
+            (1, format!("0001-two-sum.{ext}"), wanted[0]),
+            (146, format!("0146-lru-cache.{ext}"), wanted[1]),
+        ] {
+            crate::open::open_with(&home, &user, n, language).unwrap();
+            let starter = fs::read_to_string(user.join(&file)).unwrap();
+            assert!(starter.contains(wanted), "{starter}");
+            fs::remove_file(user.join(&file)).unwrap();
+        }
+        let mut references: Vec<_> = fs::read_dir(root().join(format!("adapters/{dir}/reference")))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        references.sort();
+        let judge_file = |file: &Path, n: u32| {
+            for stale in fs::read_dir(&user).unwrap() {
+                fs::remove_file(stale.unwrap().path()).unwrap();
+            }
+            fs::copy(file, user.join(file.file_name().unwrap())).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            println!("{n}: {}", render(&verdict));
+            verdict
+        };
+        for reference in &references {
+            let n: u32 = reference.file_name().unwrap().to_str().unwrap()[..4]
+                .parse()
+                .unwrap();
+            let verdict = judge_file(reference, n);
+            assert!(
+                matches!(verdict, Verdict::Accepted { .. }),
+                "{n}: {verdict:?}"
+            );
+        }
+        assert_eq!(references.len(), 6);
+        let fifo = base.join(format!("0146-lru-cache.{ext}"));
+        fs::copy(adapter_variant(dir, ext, "lru-fifo"), &fifo).unwrap();
+        let verdict = judge_file(&fifo, 146);
+        assert!(
+            matches!(verdict, Verdict::WrongAnswer { .. }),
+            "{verdict:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    const PY_STARTERS: [&str; 2] = [
+        "def twoSum(self, nums: List[int], target: int) -> List[int]:",
+        "class LRUCache:",
+    ];
+
+    const RS_STARTERS: [&str; 2] = [
+        "pub fn two_sum(nums: Vec<i64>, target: i64) -> Vec<i64> {",
+        "struct LRUCache {",
+    ];
+
+    const CPP_STARTERS: [&str; 2] = [
+        "vector<long long> twoSum(vector<long long>& nums, long long target) {",
+        "class LRUCache {",
+    ];
+
+    const ML_STARTERS: [&str; 2] = [
+        "let two_sum (nums : int array) (target : int) : int array =",
+        "type lru_cache = {",
+    ];
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "python", "python", "py", PY_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs python3 and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "python", "python", "py", PY_STARTERS, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn rust_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "rust", "rust", "rs", RS_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs rustc and the data built by `whlah fetch`"]
+    fn rust_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "rust", "rust", "rs", RS_STARTERS, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "cpp", "cpp", "cpp", CPP_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs c++ and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "cpp", "cpp", "cpp", CPP_STARTERS, "local");
+    }
+
+    const HS_STARTERS: [&str; 2] = [
+        "twoSum :: [Int] -> Int -> [Int]",
+        "newLRUCache :: Int -> IO LRUCache",
+    ];
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn haskell_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "haskell", "haskell", "hs", HS_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs ghc and the data built by `whlah fetch`"]
+    fn haskell_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "haskell", "haskell", "hs", HS_STARTERS, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn ocaml_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "ocaml", "ocaml", "ml", ML_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs ocamlopt and the data built by `whlah fetch`"]
+    fn ocaml_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "ocaml", "ocaml", "ml", ML_STARTERS, "local");
     }
 }

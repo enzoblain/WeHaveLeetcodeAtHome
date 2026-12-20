@@ -2,7 +2,7 @@
 
 A local LeetCode in the terminal: cleaned tests, problem sheets, solution stubs and a Docker runner.
 
-Personal project built on a cleaned LeetCodeDataset. First solution language: Odin.
+Personal project built on a cleaned LeetCodeDataset. Solution languages: Odin, Python, Rust, C++, Haskell and OCaml.
 
 ## Project context
 
@@ -34,15 +34,20 @@ Personal project built on a cleaned LeetCodeDataset. First solution language: Od
 | `cli/` | the `whlah` CLI, output comparison | Rust (cargo) |
 | `pipeline/` | builds, cleans and categorizes the data | Python (uv) |
 | `adapters/odin/` | stub, JSON harness, Docker image | Odin |
+| `adapters/python/` | starter, JSON harness, Docker image | Python |
+| `adapters/rust/` | starter, JSON harness, Docker image | Rust |
+| `adapters/cpp/` | starter, JSON harness, Docker image | C++ |
+| `adapters/haskell/` | starter, JSON harness, Docker image | Haskell |
+| `adapters/ocaml/` | starter, JSON harness, Docker image | OCaml |
 | `schema/` | `problem.json` and `tests.json` schemas, the contract | JSON Schema |
 
-- **Normalized format**: one language-neutral signature and JSON tests per problem; outputs are compared only in the CLI. A new language is an adapter, never a data change. A `schema/` change updates pipeline and CLI in the same pull request.
+- **Normalized format**: one language-neutral signature and JSON tests per problem; outputs are compared only in the CLI. A new language is an adapter plus a `Language` description in `cli/src/language.rs`, never a data change. A `schema/` change updates pipeline and CLI in the same pull request.
 - **Never commit problem statements** (public repository): data lives in `~/.whlah/data/`, built locally by `whlah fetch`; builds in `~/.whlah/build/<n>/`.
-- Commit scope = the folder: `feat(cli): ...`, `fix(pipeline): ...`, `feat(odin): ...`, `feat(schema): ...`; `docs`, `ci`, `repo` for cross-cutting changes.
+- Commit scope = the folder: `feat(cli): ...`, `fix(pipeline): ...`, `feat(odin): ...` (likewise `python`, `rust`, `cpp`, `haskell`, `ocaml`), `feat(schema): ...`; `docs`, `ci`, `repo` for cross-cutting changes.
 
 ## Stack and commands
 
-Each component's first task creates it and writes its commands here. `cli/`: `cargo test`, `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`; `cargo test -- --ignored` also runs `odin check` on generated Odin files, builds and runs the Odin reference solutions (21 of them also run through Docker or the local compiler against the calibrated limits), runs the Two Sum variants through Docker, and judges a correct and a wrong LRU Cache of the catalogue (needs `odin`, Docker running and data built by `whlah fetch`; add `--skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue` to run without data); `doocs_solutions_pass_the_checkers` needs `uv run pipeline outputs` first. `pipeline/`: `uv run pytest`, `uv run pipeline outputs` (saves the doocs outputs of the checker problems for the CLI test), `uv run ruff check .`, `uv run ruff format --check .`. `schema/`: the same three uv commands, which check the schemas against `schema/examples/`.
+Each component's first task creates it and writes its commands here. `cli/`: `cargo test`, `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`; `cargo test -- --ignored` also runs `odin check` on generated Odin files, builds and runs the Odin reference solutions (21 of them also run through Docker or the local compiler against the calibrated limits), runs the Two Sum variants through Docker, judges a correct and a wrong LRU Cache of the catalogue, and does the same for the Python, Rust, C++, Haskell and OCaml adapters (needs `odin`, `python3`, `rustc`, `c++`, `ghc`, `ocamlopt`, Docker running and data built by `whlah fetch`; add `--skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python_references_from_the_catalogue --skip rust_references_from_the_catalogue --skip cpp_references_from_the_catalogue --skip haskell_references_from_the_catalogue --skip ocaml_references_from_the_catalogue` to run without data); `doocs_solutions_pass_the_checkers` needs `uv run pipeline outputs` first. Each adapter's tests are the ones of `cli/` filtered by its name, which is what its CI job runs: `cargo test --all-targets <lang> -- --ignored --skip sampled_catalogue --skip <lang>_references_from_the_catalogue` with `<lang>` one of `python`, `rust`, `cpp`, `haskell`, `ocaml` (the Odin ones are the other ignored tests); they need that language's toolchain and Docker (OCaml: run under `opam exec --`). `pipeline/`: `uv run pytest`, `uv run pipeline outputs` (saves the doocs outputs of the checker problems for the CLI test), `uv run ruff check .`, `uv run ruff format --check .`. `schema/`: the same three uv commands, which check the schemas against `schema/examples/`.
 
 ## Rules
 
