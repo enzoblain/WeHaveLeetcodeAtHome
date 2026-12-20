@@ -61,6 +61,12 @@ def main(argv: list[str] | None = None) -> int:
         f"{len(report.differential_removed)} problems; "
         f"{len(report.few_solutions)} problems without enough solutions"
     )
+    rejected = sum(p["count"] for p in report.constraints_rejected)
+    print(
+        f"{report.with_validator} problems have a constraint validator; {rejected} tests broke "
+        f"the constraints in {len(report.constraints_rejected)} problems; "
+        f"{len(report.constraints_unread)} problems have constraints the parser could not read"
+    )
     modes = ", ".join(f"{count} {mode}" for mode, count in sorted(report.modes.items()))
     print(f"comparison modes: {modes or 'none'}")
     print(

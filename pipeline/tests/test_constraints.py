@@ -1,0 +1,227 @@
+"""Tests of the constraint validators, on hand-written statements."""
+
+import json
+import socket
+from pathlib import Path
+
+import pytest
+
+from whlah_pipeline.build import build
+from whlah_pipeline.constraints import apply, build_validator
+from whlah_pipeline.signature import parse_signature
+
+
+def signature(params: str, returns: str = "int"):
+    starter = f"class Solution:\n    def f(self, {params}) -> {returns}:\n        "
+    return parse_signature(starter, "Solution().f")
+
+
+def statement(*lines: str) -> str:
+    return "Some text.\n\nConstraints:\n\n" + "\n".join(lines) + "\n\nFollow-up: faster?\n"
+
+
+def official(**inputs) -> dict:
+    return {"input": inputs, "output": 0, "official": True}
+
+
+def rejects(parsed, **inputs) -> bool:
+    return parsed.validator.rejection(inputs) is not None
+
+
+def test_chains_restore_lost_exponents_and_split_commas():
+    sig = signature("nums: List[int], k: int")
+    parsed = build_validator(
+        statement("1 <= nums.length <= 104", "-109 <= nums[i] <= 109", "1 <= k, nums.length <= 5"),
+        sig,
+        [official(nums=[1, 2], k=1)],
+    )
+    assert parsed.unreadable is None and parsed.unread_lines == 0
+    assert not rejects(parsed, nums=[10**9, -(10**9)], k=5)
+    assert rejects(parsed, nums=[10**9 + 1], k=1)
+    assert rejects(parsed, nums=[], k=1)
+    assert rejects(parsed, nums=[1], k=6)
+    assert rejects(parsed, nums=[1] * 6, k=1)
+
+
+def test_powers_of_two_and_defined_names():
+    sig = signature("grid: List[List[int]]")
+    parsed = build_validator(
+        statement(
+            "m == grid.length",
+            "n == grid[i].length",
+            "1 <= m, n <= 3",
+            "-231 <= grid[i][j] <= 231 - 1",
+        ),
+        sig,
+        [official(grid=[[1, 2], [3, 4]])],
+    )
+    assert not rejects(parsed, grid=[[2**31 - 1, -(2**31)]])
+    assert rejects(parsed, grid=[[2**31]])
+    assert rejects(parsed, grid=[[1, 2, 3, 4]])
+    assert rejects(parsed, grid=[[1], [1], [1], [1]])
+
+
+def test_element_definitions_share_their_index():
+    sig = signature("n: int, edges: List[List[int]]")
+    parsed = build_validator(
+        statement("2 <= n <= 10", "edges[i] = [ai, bi]", "0 <= ai, bi < n", "ai != bi"),
+        sig,
+        [official(n=3, edges=[[0, 1], [1, 2]])],
+    )
+    assert not rejects(parsed, n=2, edges=[[1, 0]])
+    assert rejects(parsed, n=2, edges=[[0, 2]])
+    assert rejects(parsed, n=3, edges=[[1, 1]])
+
+
+def test_node_counts_and_values():
+    sig = signature("root: Optional[TreeNode]")
+    parsed = build_validator(
+        statement("The number of nodes in the tree is in the range [1, 3].", "-5 <= Node.val <= 5"),
+        sig,
+        [official(root=[1, None, 2])],
+    )
+    assert not rejects(parsed, root=[5, None, -5])
+    assert rejects(parsed, root=[1, 2, 3, 4])
+    assert rejects(parsed, root=[6])
+    assert rejects(parsed, root=[])
+
+
+def test_node_count_names_a_variable():
+    sig = signature("head: Optional[ListNode]")
+    parsed = build_validator(
+        statement("The number of nodes in the list is n.", "1 <= n <= 4", "0 <= Node.val < n"),
+        sig,
+        [official(head=[0, 1, 2])],
+    )
+    assert not rejects(parsed, head=[3, 0, 1, 2])
+    assert rejects(parsed, head=[0, 1, 2, 3, 4])
+    assert rejects(parsed, head=[0, 2])
+
+
+@pytest.mark.parametrize(
+    ("line", "good", "bad"),
+    [
+        ("s consists of lowercase English letters.", "abc", "aBc"),
+        ("s consists only of digits and uppercase English letters.", "A1", "a1"),
+        ("s contains only 'L', 'R', and '_'.", "L_R", "l"),
+        ("s[i] is either '0' or '1'.", "0110", "012"),
+    ],
+)
+def test_characters_of_strings(line, good, bad):
+    parsed = build_validator(statement(line), signature("s: str"), [official(s=good)])
+    assert not rejects(parsed, s=good)
+    assert rejects(parsed, s=bad)
+
+
+def test_sentences_about_order_uniqueness_parity_and_sums():
+    sig = signature("nums: List[int], groups: List[List[int]], n: int")
+    parsed = build_validator(
+        statement(
+            "nums is sorted in non-decreasing order.",
+            "All the values of nums are unique.",
+            "All the values of groups[i] are unique.",
+            "n is even.",
+            "1 <= sum(groups[i].length) <= 3",
+            "groups[i][j] is either 0 or 1.",
+        ),
+        sig,
+        [official(nums=[1, 2], groups=[[0], [0, 1]], n=2)],
+    )
+    assert not rejects(parsed, nums=[1, 5], groups=[[1]], n=4)
+    assert rejects(parsed, nums=[2, 1], groups=[[1]], n=4)
+    assert rejects(parsed, nums=[1, 1], groups=[[1]], n=4)
+    assert rejects(parsed, nums=[1], groups=[[1]], n=3)
+    assert rejects(parsed, nums=[1], groups=[[1, 1], [1, 1]], n=2)
+    assert rejects(parsed, nums=[1], groups=[[2]], n=2)
+    assert rejects(parsed, nums=[1], groups=[[1, 1]], n=2)
+
+
+def test_clauses_breaking_an_official_example_are_discarded():
+    sig = signature("nums: List[int]")
+    examples = [official(nums=[300])]
+    # The statement means 2^8, but its superscript is lost: the example shows the bound is wrong.
+    parsed = build_validator(
+        statement("1 <= nums[i] <= 28", "1 <= nums.length <= 3"), sig, examples
+    )
+    assert parsed.discarded == ["1 <= nums[i] <= 28"]
+    assert [c.text for c in parsed.validator.clauses] == ["1 <= nums.length <= 3"]
+    assert all(parsed.validator.rejection(e["input"]) is None for e in examples)
+
+
+@pytest.mark.parametrize(
+    ("text", "examples", "reason"),
+    [
+        ("No constraints here.", [official(x=1)], "no Constraints section"),
+        (statement("1 <= x <= 5"), [], "no official example to check the constraints against"),
+        (statement("x is a nice number."), [official(x=1)], "no constraint line could be read"),
+    ],
+)
+def test_problems_without_a_validator_say_why(text, examples, reason):
+    parsed = build_validator(text, signature("x: int"), examples)
+    assert parsed.validator is None
+    assert parsed.unreadable == reason
+
+
+def test_apply_keeps_official_examples_and_drops_broken_tests():
+    sig = signature("x: int")
+    examples = [official(x=1)]
+    parsed = build_validator(statement("1 <= x <= 5"), sig, examples)
+    tests = [*examples, {"input": {"x": 9}, "output": 0}, {"input": {"x": 2}, "output": 0}]
+    kept, rejected = apply(parsed.validator, tests)
+    assert [t["input"]["x"] for t in kept] == [1, 2]
+    assert rejected == ["1 <= x <= 5"]
+
+
+def test_malformed_inputs_are_not_rejected_by_an_unevaluable_clause():
+    sig = signature("pairs: List[List[int]]")
+    parsed = build_validator(statement("0 <= pairs[i][1] <= 5"), sig, [official(pairs=[[0, 1]])])
+    assert not rejects(parsed, pairs=[[0]])
+
+
+def test_validators_need_no_network(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("network call")
+
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    parsed = build_validator(statement("1 <= x <= 5"), signature("x: int"), [official(x=1)])
+    assert parsed.validator is not None
+
+
+def test_build_drops_tests_breaking_the_constraints(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    record = {
+        "task_id": "small",
+        "question_id": 7,
+        "difficulty": "Easy",
+        "tags": ["Math"],
+        "starter_code": "class Solution:\n    def f(self, x: int) -> int:\n        ",
+        "entry_point": "Solution().f",
+        "test": "def check(candidate):\n"
+        "    assert candidate(x = 2) == 2\n"
+        "    assert candidate(x = 99) == 99\n",
+        "problem_description": "Return x.\n\nExample 1:\n\nInput: x = 1\nOutput: 1\n\n"
+        + statement("1 <= x <= 10"),
+    }
+    (source / "LeetCodeDataset-train.jsonl").write_text(json.dumps(record) + "\n")
+    (source / "LeetCodeDataset-test.jsonl").write_text("")
+    out = tmp_path / "out"
+    report = build(source, out)
+    tests = json.loads((out / "problems/0007-small/tests.json").read_text())["tests"]
+    assert [t["input"]["x"] for t in tests] == [1, 2]
+    written = json.loads((out / "report.json").read_text())
+    assert written["withValidator"] == 1
+    assert written["constraintsRejected"] == [
+        {"id": 7, "slug": "small", "count": 1, "of": 3, "first": "1 <= x <= 10"}
+    ]
+    assert report.constraints_unread == []
+
+
+def test_unique_elements_are_compared_whole():
+    sig = signature("points: List[List[int]]")
+    parsed = build_validator(
+        statement("All the points[i] are unique."), sig, [official(points=[[1, 1], [1, 2]])]
+    )
+    assert not rejects(parsed, points=[[2, 2], [3, 3]])
+    assert rejects(parsed, points=[[2, 2], [2, 2]])
