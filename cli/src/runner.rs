@@ -1215,6 +1215,24 @@ mod variants {
         adapter_variants(&Local, "ocaml", "ml", "index out of bounds", "has type");
     }
 
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn haskell_gives_the_six_verdicts_in_docker() {
+        adapter_variants(
+            &Docker,
+            "haskell",
+            "hs",
+            "index too large",
+            "Couldn't match",
+        );
+    }
+
+    #[test]
+    #[ignore = "needs ghc"]
+    fn haskell_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(&Local, "haskell", "hs", "index too large", "Couldn't match");
+    }
+
     /// `whlah open` writes the starters of problems 1 and 146 of the built data in the
     /// adapter's language (each holding its `wanted` text), and the adapter's references
     /// (Two Sum, lists, trees, in place, LRU Cache, integers above 2^53) are Accepted
@@ -1334,6 +1352,23 @@ mod variants {
     #[ignore = "needs c++ and the data built by `whlah fetch`"]
     fn cpp_references_from_the_catalogue_without_a_container() {
         adapter_references_pass(&Local, "cpp", "cpp", "cpp", CPP_STARTERS, "local");
+    }
+
+    const HS_STARTERS: [&str; 2] = [
+        "twoSum :: [Int] -> Int -> [Int]",
+        "newLRUCache :: Int -> IO LRUCache",
+    ];
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn haskell_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "haskell", "haskell", "hs", HS_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs ghc and the data built by `whlah fetch`"]
+    fn haskell_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "haskell", "haskell", "hs", HS_STARTERS, "local");
     }
 
     #[test]
