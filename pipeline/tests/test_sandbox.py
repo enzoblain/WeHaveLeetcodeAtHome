@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from whlah_pipeline import differential, doocs, sandbox
+from whlah_pipeline import archive, differential, doocs, sandbox, walkccc
 from whlah_pipeline.differential import run_solution
 from whlah_pipeline.signature import Signature
 
@@ -110,12 +110,13 @@ def test_without_isolation_nothing_runs(monkeypatch):
         sandbox.run([sys.executable, "-c", "pass"], "", 5)
 
 
-def _archive(readme: bytes) -> bytes:
+def _archive(files: dict[str, bytes]) -> bytes:
     buffer = BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        info = tarfile.TarInfo("leetcode-x/solution/0000-0099/0001.Two-Sum/README_EN.md")
-        info.size = len(readme)
-        tar.addfile(info, BytesIO(readme))
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, BytesIO(data))
     return buffer.getvalue()
 
 
@@ -128,8 +129,8 @@ class _Response(BytesIO):
 
 
 def test_the_download_must_match_its_checksum(monkeypatch, tmp_path: Path):
-    data = _archive(b"# two sum")
-    monkeypatch.setattr(doocs.urllib.request, "urlopen", lambda *a, **k: _Response(data))
+    data = _archive({"leetcode-x/solution/0000-0099/0001.Two-Sum/README_EN.md": b"# two sum"})
+    monkeypatch.setattr(archive.urllib.request, "urlopen", lambda *a, **k: _Response(data))
     with pytest.raises(OSError, match="checksum"):
         doocs.download(tmp_path / "bad")
     assert not (tmp_path / "bad" / ".complete").exists()
@@ -137,3 +138,24 @@ def test_the_download_must_match_its_checksum(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(doocs, "ARCHIVE_SHA256", hashlib.sha256(data).hexdigest())
     doocs.download(tmp_path / "good")
     assert (tmp_path / "good" / "1.md").read_bytes() == b"# two sum"
+
+
+def test_walkccc_keeps_every_python_solution_and_checks_its_checksum(monkeypatch, tmp_path: Path):
+    data = _archive(
+        {
+            "LeetCode-x/solutions/1. Two Sum/1.py": b"first",
+            "LeetCode-x/solutions/1. Two Sum/1-2.py": b"second",
+            "LeetCode-x/solutions/1. Two Sum/1.cpp": b"not python",
+            "LeetCode-x/solutions/10. Regular Expression Matching/10.py": b"ten",
+            "LeetCode-x/README.py": b"not a solution",
+        }
+    )
+    monkeypatch.setattr(archive.urllib.request, "urlopen", lambda *a, **k: _Response(data))
+    with pytest.raises(OSError, match="walkccc archive checksum"):
+        walkccc.download(tmp_path / "bad")
+    assert not (tmp_path / "bad").exists()
+    monkeypatch.setattr(walkccc, "ARCHIVE_SHA256", hashlib.sha256(data).hexdigest())
+    walkccc.download(tmp_path / "good")
+    assert walkccc.load_solutions(tmp_path / "good", 1) == ["first", "second"]
+    assert walkccc.load_solutions(tmp_path / "good", 10) == ["ten"]
+    assert walkccc.load_solutions(tmp_path / "good", 2) == []
