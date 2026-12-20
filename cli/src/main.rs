@@ -3,6 +3,7 @@
 mod checkers;
 mod clean;
 mod compare;
+mod cpp;
 mod docker;
 mod fetch;
 mod home;

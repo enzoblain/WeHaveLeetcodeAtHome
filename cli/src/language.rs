@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::cpp;
 use crate::odin;
 use crate::problem::Problem;
 use crate::python;
@@ -99,6 +100,13 @@ fn rust_harness(problem: &Problem) -> Result<HarnessFiles, String> {
     ])
 }
 
+fn cpp_harness(problem: &Problem) -> Result<HarnessFiles, String> {
+    Ok(vec![
+        (cpp::RUNTIME_FILE, cpp::RUNTIME.to_string()),
+        (cpp::MAIN_FILE, cpp::harness(problem)?),
+    ])
+}
+
 fn compiled_program(out: &Path, tests: &Path) -> Vec<String> {
     vec![
         out.join("harness").display().to_string(),
@@ -158,7 +166,15 @@ pub static LANGUAGES: [Language; 6] = [
         id: "cpp",
         flags: &["cpp"],
         extension: "cpp",
-        adapter: None,
+        adapter: Some(Adapter {
+            starter: cpp::starter,
+            harness: cpp_harness,
+            dockerfile: include_str!("../../adapters/cpp/Dockerfile"),
+            compile: cpp::compile,
+            run: compiled_program,
+            check: &["c++", "--version"],
+            toolchain: "a C++20 compiler (`c++`)",
+        }),
     },
     Language {
         name: "Haskell",
@@ -271,10 +287,10 @@ mod tests {
 
     #[test]
     fn a_language_not_written_yet_says_so() {
-        let cpp = by_id("cpp").unwrap();
+        let haskell = by_id("haskell").unwrap();
         assert_eq!(
-            cpp.adapter().err().as_deref(),
-            Some("C++ is not available yet")
+            haskell.adapter().err().as_deref(),
+            Some("Haskell is not available yet")
         );
         assert!(default().adapter().is_ok());
     }

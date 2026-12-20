@@ -1191,6 +1191,18 @@ mod variants {
         );
     }
 
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn cpp_gives_the_six_verdicts_in_docker() {
+        adapter_variants(&Docker, "cpp", "cpp", "out_of_range", "conversion");
+    }
+
+    #[test]
+    #[ignore = "needs c++"]
+    fn cpp_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(&Local, "cpp", "cpp", "out_of_range", "conversion");
+    }
+
     /// `whlah open` writes the starters of problems 1 and 146 of the built data in the
     /// adapter's language (each holding its `wanted` text), and the adapter's references
     /// (Two Sum, lists, trees, in place, LRU Cache, integers above 2^53) are Accepted
@@ -1266,6 +1278,11 @@ mod variants {
         "struct LRUCache {",
     ];
 
+    const CPP_STARTERS: [&str; 2] = [
+        "vector<long long> twoSum(vector<long long>& nums, long long target) {",
+        "class LRUCache {",
+    ];
+
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_in_docker() {
@@ -1288,5 +1305,17 @@ mod variants {
     #[ignore = "needs rustc and the data built by `whlah fetch`"]
     fn rust_references_from_the_catalogue_without_a_container() {
         adapter_references_pass(&Local, "rust", "rust", "rs", RS_STARTERS, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "cpp", "cpp", "cpp", CPP_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs c++ and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "cpp", "cpp", "cpp", CPP_STARTERS, "local");
     }
 }
