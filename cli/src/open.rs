@@ -94,7 +94,7 @@ pub fn close_in(home: &Path, dir: &Path, n: u32) -> Result<PathBuf, String> {
     if !path.is_file() {
         return Err(format!("no {} in this folder", file_name(&folder)));
     }
-    saves::save_latest(home, &file_name(&folder), &path)?;
+    saves::close_save(home, n, &file_name(&folder), &path)?;
     fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
     Ok(path)
 }
@@ -258,6 +258,49 @@ mod tests {
         assert!(listing(&work).is_empty());
         assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file.clone())));
         assert_eq!(fs::read_to_string(&file).unwrap(), "edited");
+    }
+
+    #[test]
+    fn a_repeated_close_keeps_every_version() {
+        let data = example_data("history");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("history-work");
+        let file = work.join("0001-two-sum.odin");
+        assert!(matches!(open_in(&home, &work, 1), Ok(Opened::Created(_))));
+        fs::write(&file, "first").unwrap();
+        close_in(&home, &work, 1).unwrap();
+        assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file.clone())));
+        fs::write(&file, "second").unwrap();
+        close_in(&home, &work, 1).unwrap();
+        let history = home.join("history/1");
+        let mut texts: Vec<String> = listing(&history)
+            .iter()
+            .map(|f| fs::read_to_string(history.join(f)).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, vec!["first", "second"]);
+        assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file.clone())));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "second");
+    }
+
+    #[test]
+    fn close_backs_up_a_previous_save_that_has_no_copy() {
+        let data = example_data("backup");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("backup-work");
+        let saved = home.join("solutions/odin/0001-two-sum.odin");
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, "old").unwrap();
+        fs::write(work.join("0001-two-sum.odin"), "new").unwrap();
+        close_in(&home, &work, 1).unwrap();
+        let history = home.join("history/1");
+        let mut texts: Vec<String> = listing(&history)
+            .iter()
+            .map(|f| fs::read_to_string(history.join(f)).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, vec!["new", "old"]);
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "new");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! ```text
 //! <home>/solutions/odin/<folder>.odin           latest code of each problem
 //! <home>/history/<n>/<stamp>-<verdict>.odin     one dated copy per `whlah test`
+//! <home>/history/<n>/<stamp>-closed.odin        one dated copy per `whlah close`
 //! <home>/history/<n>/runs.jsonl                 one JSON line per `whlah test`
 //! ```
 
@@ -32,6 +33,49 @@ pub fn save_latest(home: &Path, file: &str, answer: &Path) -> Result<(), String>
     fs::copy(answer, &target)
         .map_err(|e| format!("cannot save {}: {e}", target.display()))
         .map(|_| ())
+}
+
+/// Writes `bytes` as a new dated copy `<stamp>-<tag>.odin` in `history/<n>/`; never replaces
+/// an existing copy.
+fn dated_copy(home: &Path, n: u32, tag: &str, bytes: &[u8]) -> Result<(), String> {
+    let dir = home.join("history").join(n.to_string());
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| format!("clock before 1970: {e}"))?
+        .as_millis();
+    let mut copy = dir.join(format!("{}-{tag}.{LANGUAGE}", stamp(millis)));
+    let mut extra = 1;
+    while copy.exists() {
+        copy = dir.join(format!("{}-{extra}-{tag}.{LANGUAGE}", stamp(millis)));
+        extra += 1;
+    }
+    fs::write(&copy, bytes).map_err(|e| format!("cannot save {}: {e}", copy.display()))
+}
+
+/// Saves the answer at `answer` as the latest version for `whlah close`, keeping every
+/// version: the previous save gets a dated copy when no history copy holds it yet, and the
+/// new answer gets one too, so nothing is overwritten without a copy.
+pub fn close_save(home: &Path, n: u32, file: &str, answer: &Path) -> Result<(), String> {
+    let new = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
+    if let Ok(old) = fs::read(latest_path(home, file)) {
+        if old != new && !in_history(home, n, &old) {
+            dated_copy(home, n, "previous", &old)?;
+        }
+    }
+    dated_copy(home, n, "closed", &new)?;
+    save_latest(home, file, answer)
+}
+
+/// Whether a dated copy in `history/<n>/` already holds exactly `bytes`.
+fn in_history(home: &Path, n: u32, bytes: &[u8]) -> bool {
+    let dir = home.join("history").join(n.to_string());
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.path().extension().is_some_and(|x| x == LANGUAGE)
+                && fs::read(e.path()).is_ok_and(|b| b == bytes)
+        })
+    })
 }
 
 /// Short name of a verdict, used in file names and `runs.jsonl`.
