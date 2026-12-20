@@ -45,7 +45,11 @@ def _split_inputs(text: str, names: list[str]) -> dict[str, str]:
     marks = []
     position = 0
     for name in names:
-        found = re.compile(rf"(?:^|(?<=[\s,])){re.escape(name)}\s*=\s*").search(text, position)
+        # The signature lowercases a name's first letter (`A` becomes `a`): match both.
+        first = f"[{re.escape(name[0])}{re.escape(name[0].upper())}]"
+        found = re.compile(rf"(?:^|(?<=[\s,])){first}{re.escape(name[1:])}\s*=\s*").search(
+            text, position
+        )
         if not found:
             raise ValueError(f"parameter {name} not found in the example")
         marks.append(found)
@@ -95,5 +99,12 @@ def parse_examples(statement: str, signature: Signature, problem_id: int = 0) ->
 def merge_examples(tests: list[dict], examples: list[dict]) -> list[dict]:
     """Put the official examples first; a dataset test equal to one is absorbed, not repeated."""
     keys = {json.dumps([e["input"], e["output"]]) for e in examples}
-    rest = [t for t in tests if json.dumps([t["input"], t["output"]]) not in keys]
+    # An in-place test has no output yet: an example with its input absorbs it.
+    inputs = {json.dumps(e["input"]) for e in examples}
+    rest = [
+        t
+        for t in tests
+        if json.dumps([t["input"], t.get("output")]) not in keys
+        and ("output" in t or json.dumps(t["input"]) not in inputs)
+    ]
     return examples + rest

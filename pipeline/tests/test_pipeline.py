@@ -12,9 +12,13 @@ from whlah_pipeline.comparison import detect, lenient, matches
 from whlah_pipeline.differential import clean, run_solution
 from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
+from whlah_pipeline.inplace import fill_outputs
 from whlah_pipeline.limits import DEFAULT, Limits, calibrate
-from whlah_pipeline.signature import Unconvertible, parse_signature
+from whlah_pipeline.signature import Signature, Unconvertible, parse_signature
 from whlah_pipeline.unencodable import constant_output
+from whlah_pipeline.values import normalize, parse_tests
+
+INPLACE_UNTRUSTED = "in-place problem: no trusted solution gives the mutated parameter"
 
 TWO_SUM = (
     "class Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        "
@@ -41,7 +45,7 @@ RECORDS = [
         "def check(candidate):\n"
         "    assert candidate(nums = [3, 3],target = 6) == [0, 1]\n"
         "    assert candidate(nums = [1, 2],target = 9) == None\n"
-        "    assert candidate(nums = [1, 2],target = 3) == (0, 1)\n",
+        "    assert candidate(nums = [1, 2],target = 3) == 'x'\n",
         "Solution().twoSum",
     )
     | {
@@ -527,3 +531,86 @@ def test_varied_or_single_outputs_are_not_constant():
     assert constant_output(problem, [{"input": {}, "output": [1]}]) is None
     varied = [{"input": {}, "output": [1, 2]}, {"input": {}, "output": [2, 1]}]
     assert constant_output(problem, varied) is None
+
+
+ROTATE = (
+    "class Solution:\n    def rotate(self, nums):\n"
+    "        nums.reverse()\n"
+    "        return 'ignored: the mutated parameter is the answer'\n"
+)
+
+
+def test_in_place_signature_names_the_mutated_parameter():
+    starter = (
+        "class Solution:\n"
+        "    def merge(self, nums1: List[int], m: int, nums2: List[int], n: int) -> None:\n        "
+    )
+    sig = parse_signature(starter, "Solution().merge")
+    assert (sig.returns, sig.mutates) == ("list<int>", "nums1")
+    assert sig.to_json()["returns"] == "void"
+    assert sig.to_json()["mutates"] == "nums1"
+    assert Signature.from_json(sig.to_json()) == sig
+
+
+def test_uppercase_parameters_get_a_lowercase_name():
+    starter = "class Solution:\n    def f(self, A: List[int], B: int) -> int:\n        "
+    sig = parse_signature(starter, "Solution().f")
+    assert sig.params == [("a", "list<int>"), ("b", "int")]
+    tests, dropped = parse_tests(
+        "def check(candidate):\n    assert candidate(A = [1],B = 2) == 3\n", sig
+    )
+    assert (tests, dropped) == ([{"input": {"a": [1], "b": 2}, "output": 3}], [])
+    example = "Example 1:\n\nInput: A = [1,3], B = 2\nOutput: 5\n"
+    assert parse_examples(example, sig)[0]["input"] == {"a": [1, 3], "b": 2}
+
+
+@pytest.mark.parametrize(
+    ("value", "type_", "expected"),
+    [
+        ([(1, 2), (3,)], "list<list<int>>", [[1, 2], [3]]),
+        (("a", "b"), "list<string>", ["a", "b"]),
+        (32.0, "int", 32),
+        ("176472328", "int", 176472328),
+        ("-5", "int", -5),
+    ],
+)
+def test_dataset_spellings_of_values_are_normalized(value, type_, expected):
+    assert normalize(value, type_) == expected
+
+
+@pytest.mark.parametrize(("value", "type_"), [(32.5, "int"), ("12a", "int"), (2.0**60, "int")])
+def test_values_that_are_not_integers_stay_rejected(value, type_):
+    with pytest.raises(ValueError):
+        normalize(value, type_)
+
+
+def test_in_place_outputs_come_from_a_trusted_solution(source: Path, tmp_path: Path):
+    out = tmp_path / "out"
+    report = build(source, out, solutions=lambda i: {1: [GOOD], 3: [ROTATE]}.get(i, []))
+    assert "rotate" not in [u["slug"] for u in report.unconvertible]
+    problem = json.loads((out / "problems/0003-rotate/problem.json").read_text())
+    assert problem["signature"]["returns"] == "void"
+    assert problem["signature"]["mutates"] == "nums"
+    tests = json.loads((out / "problems/0003-rotate/tests.json").read_text())["tests"]
+    assert tests == [{"input": {"nums": [1]}, "output": [1]}]
+
+
+def test_in_place_tests_without_a_trusted_solution_are_dropped(source: Path, tmp_path: Path):
+    broken = "class Solution:\n    def rotate(self, nums):\n        raise ValueError\n"
+    report = build(source, tmp_path / "out", solutions=lambda i: [broken] if i == 3 else [])
+    assert {"id": 3, "slug": "rotate", "reason": INPLACE_UNTRUSTED} in report.unconvertible
+
+
+def test_fill_outputs_trusts_only_solutions_matching_the_examples():
+    sig = Signature("rotate", [("nums", "list<int>")], "list<int>", "nums")
+    tests = [
+        {"input": {"nums": [1, 2]}, "output": [2, 1], "official": True},
+        {"input": {"nums": [1, 2, 3]}},
+    ]
+    sort = "class Solution:\n    def rotate(self, nums):\n        nums.sort()\n"
+    filled = fill_outputs(sig, tests, [sort, ROTATE], "rotate")
+    assert filled.tests[1] == {"input": {"nums": [1, 2, 3]}, "output": [3, 2, 1]}
+    assert filled.dropped == []
+    assert fill_outputs(sig, tests, [sort], "rotate").dropped == [
+        "no trusted solution gives the mutated parameter"
+    ]

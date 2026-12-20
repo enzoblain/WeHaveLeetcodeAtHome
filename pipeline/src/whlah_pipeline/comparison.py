@@ -32,6 +32,8 @@ _SEVERAL_ANSWERS = re.compile(
 # Problems with several valid answers that the wording above misses, by slug, and why. With
 # a single trusted solution the split between valid answers cannot be seen in the runs.
 IMPLIED_CHECKERS: dict[str, str] = {
+    "wiggle-sort": "any order with nums[0] <= nums[1] >= nums[2] <= ... is accepted",
+    "wiggle-sort-ii": "any order with nums[0] < nums[1] > nums[2] < ... is accepted",
     "longest-palindromic-substring": "several substrings can share the longest length",
     "subarray-with-elements-greater-than-varying-threshold": (
         "the size of any subarray whose elements exceed threshold / size is accepted"

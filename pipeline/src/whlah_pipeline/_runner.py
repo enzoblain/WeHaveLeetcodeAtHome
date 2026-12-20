@@ -1,9 +1,10 @@
 """Runs one Python solution on a list of tests. Executed in its own process by differential.py.
 
-Reads one JSON job on stdin ({code, method, params, returns, tests, limit}) and writes one JSON
-result on stdout: {"loadError": str} or {"results": [per test: ok/crash/timeout], "peakKb": int}.
-An ok result carries "ms", the time of the call; "peakKb" is the memory the solution added to the
-process at its peak.
+Reads one JSON job on stdin ({code, method, params, returns, mutates, tests, limit}) and writes
+one JSON result on stdout: {"loadError": str} or {"results": [per test], "peakKb": int}, each
+result ok, crash or timeout. An ok result carries "ms", the time of the call, and "output": the
+return value, or for an in-place problem the parameter at index "mutates" after the call;
+"peakKb" is the memory the solution added to the process at its peak.
 """
 
 import json
@@ -153,7 +154,10 @@ def main() -> None:
             results.append(
                 {
                     "status": "ok",
-                    "output": encode(got, job["returns"]),
+                    "output": encode(
+                        got if job.get("mutates") is None else args[job["mutates"]],
+                        job["returns"],
+                    ),
                     "ms": elapsed * 1000,
                 }
             )

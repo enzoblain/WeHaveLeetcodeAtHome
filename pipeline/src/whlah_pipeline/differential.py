@@ -59,6 +59,9 @@ def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
         "method": signature.name,
         "params": signature.params,
         "returns": signature.returns,
+        "mutates": [n for n, _ in signature.params].index(signature.mutates)
+        if signature.mutates
+        else None,
         "tests": tests,
         "limit": TEST_LIMIT_SECONDS,
     }
