@@ -62,7 +62,7 @@ def _limits() -> None:
 
 @functools.cache
 def _check_unshare(unshare: str) -> None:
-    """Fail loudly, with the reason, where namespaces are forbidden (containers, hardened kernels)."""
+    """Fail with the reason where namespaces are forbidden (containers, hardened kernels)."""
     probe = subprocess.run(
         [unshare, "--net", "--map-root-user", "true"], capture_output=True, text=True
     )
