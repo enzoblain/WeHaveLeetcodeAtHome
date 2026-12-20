@@ -15,6 +15,7 @@ from .constraints import build_validator
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
+from .limits import DEFAULT
 from .manual import manual_validator
 from .sheet import render_sheet
 from .signature import Unconvertible, parse_signature
@@ -233,7 +234,9 @@ def build(
                 continue
             tests["tests"] = cleaning.tests
             problem["comparison"] = cleaning.comparison
+            problem["limits"] = cleaning.limits.to_json()
             _record_cleaning(report, problem, cleaning)
+        problem.setdefault("limits", DEFAULT.to_json())
         mode = problem["comparison"]["mode"]
         report.modes[mode] = report.modes.get(mode, 0) + 1
         if mode == "checker":

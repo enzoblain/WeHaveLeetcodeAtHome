@@ -1,13 +1,17 @@
 """Runs one Python solution on a list of tests. Executed in its own process by differential.py.
 
 Reads one JSON job on stdin ({code, method, params, returns, tests, limit}) and writes one JSON
-result on stdout: {"loadError": str} or {"results": [per test: ok/crash/timeout]}.
+result on stdout: {"loadError": str} or {"results": [per test: ok/crash/timeout], "peakKb": int}.
+An ok result carries "ms", the time of the call; "peakKb" is the memory the solution added to the
+process at its peak.
 """
 
 import json
 import os
+import resource
 import signal
 import sys
+import time
 
 # The names LeetCode's Python environment provides, so accepted solutions run unchanged.
 PRELUDE = """
@@ -108,6 +112,12 @@ def encode(value, type_):
     raise ValueError(f"result {str(value)[:40]!r} is not a {type_}")
 
 
+def _peak_kb() -> int:
+    """Peak resident memory of this process in kilobytes (macOS reports bytes, Linux kilobytes)."""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak // 1024 if sys.platform == "darwin" else peak
+
+
 def main() -> None:
     job = json.load(sys.stdin)
     real_out = sys.stdout
@@ -116,6 +126,7 @@ def main() -> None:
     ns: dict = {"__name__": "solution"}
     try:
         exec(PRELUDE, ns)
+        baseline = _peak_kb()
         exec(job["code"], ns)
         method = getattr(ns["Solution"](), job["method"])
     except BaseException as error:  # a broken solution must not break the run
@@ -127,16 +138,25 @@ def main() -> None:
         try:
             args = {n: decode(test["input"][n], t, ns) for n, t in job["params"]}
             signal.setitimer(signal.ITIMER_REAL, job["limit"])
+            started = time.perf_counter()
             try:
                 got = method(**args)
             finally:
+                elapsed = time.perf_counter() - started
                 signal.setitimer(signal.ITIMER_REAL, 0)
-            results.append({"status": "ok", "output": encode(got, job["returns"])})
+            results.append(
+                {
+                    "status": "ok",
+                    "output": encode(got, job["returns"]),
+                    "ms": elapsed * 1000,
+                }
+            )
         except _Timeout:
             results.append({"status": "timeout"})
         except BaseException as error:
             results.append({"status": "crash", "error": f"{type(error).__name__}: {error}"[:200]})
-    print(json.dumps({"results": results}), file=real_out)
+    peak = max(_peak_kb() - baseline, 0)
+    print(json.dumps({"results": results, "peakKb": peak}), file=real_out)
 
 
 main()

@@ -81,6 +81,7 @@ jobs:
       cli: ${{ steps.filter.outputs.cli == 'true' && steps.exists.outputs.cli == 'true' }}
       pipeline: ${{ steps.filter.outputs.pipeline == 'true' && steps.exists.outputs.pipeline == 'true' }}
       schema: ${{ steps.filter.outputs.schema == 'true' && steps.exists.outputs.schema == 'true' }}
+      odin: ${{ steps.filter.outputs.odin == 'true' && steps.exists.outputs.odin == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -99,6 +100,11 @@ jobs:
             schema:
               - 'schema/**'
               - '.github/workflows/**'
+            odin:
+              - 'adapters/odin/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
       # A component job runs only once its first task has created the
       # component; until then a workflow change must not fail on it.
       - name: Check which components exist
@@ -107,6 +113,7 @@ jobs:
           echo "cli=$([ -f cli/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "pipeline=$([ -f pipeline/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "schema=$([ -f schema/pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "odin=$([ -f adapters/odin/harness/runtime.odin ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # Rust with cargo.
   cli:
@@ -166,13 +173,46 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pytest
 
-  # The Odin adapter job is added by the first task that creates adapters/odin/.
+  # The Odin adapter: the generated starter and harness files compile with the
+  # Odin compiler, and the reference solutions produce the expected outputs on
+  # the schema examples. The sampled-catalogue and calibrated-limits tests
+  # need data built by `whlah fetch`, so they are skipped here.
+  odin:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
+    runs-on: ubuntu-latest
+    env:
+      ODIN_VERSION: dev-2026-09
+      # SHA-256 of the linux-amd64 archive, from the release's asset digest
+      # when the version was pinned. Update both values together.
+      ODIN_SHA256: 167c3e1d7056419dad2e04bb3bd98715b7ff286d4c125f3c5a5ee337c6254283
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang, the linker Odin calls
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Install Odin
+        run: |
+          archive="odin-linux-amd64-${ODIN_VERSION}.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/$archive"
+          echo "$ODIN_SHA256  $archive" | sha256sum --check --strict
+          mkdir odin
+          tar -xzf "$archive" -C odin --strip-components=1
+          echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
+      - run: odin version
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check generated files and run the reference solutions
+        working-directory: cli
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass
 
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, pipeline, schema]
+    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped

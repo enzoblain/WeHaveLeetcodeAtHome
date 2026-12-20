@@ -1,11 +1,20 @@
 //! The `whlah` command line.
 
 mod clean;
+mod compare;
+mod docker;
 mod fetch;
 mod home;
 mod index;
+mod local;
+mod odin;
+mod open;
+mod problem;
+mod runner;
+mod saves;
 mod search;
 mod show;
+mod stats;
 
 use std::process::ExitCode;
 
@@ -63,6 +72,29 @@ enum Command {
         /// Problem number
         n: u32,
     },
+    /// Restore the latest saved answer of a problem, or create its Odin starter file, in the current folder
+    Open {
+        /// Problem number
+        n: u32,
+    },
+    /// Save the answer of a problem, then remove its file from the current folder
+    Close {
+        /// Problem number
+        n: u32,
+    },
+    /// Compile and run the answer of a problem in the current folder, and print the verdict
+    Test {
+        /// Problem number
+        n: u32,
+        /// Run without a container: no isolation, approximate time and memory limits
+        #[arg(long)]
+        local: bool,
+    },
+    /// Show progress by difficulty and category, or the attempt history of one problem
+    Stats {
+        /// Problem number: show its attempts instead of the overall progress
+        n: Option<u32>,
+    },
     /// Remove build files and caches (keeps data, solutions and history)
     Clean {
         /// Also remove the problem data in `data/`
@@ -80,10 +112,24 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Test { n, local } => {
+            return match runner::run(n, local) {
+                Ok(true) => ExitCode::SUCCESS,
+                // A verdict other than Accepted is not an error of whlah, but scripts can tell.
+                Ok(false) => ExitCode::FAILURE,
+                Err(message) => {
+                    eprintln!("whlah: {message}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Command::Fetch { limit } => fetch::run(limit),
         Command::Search(f) => search::search(&f.into()),
         Command::Random(f) => search::random(&f.into()),
         Command::Show { n } => show::run(n),
+        Command::Open { n } => open::run(n),
+        Command::Close { n } => open::close(n),
+        Command::Stats { n } => stats::run(n),
         Command::Clean { all } => clean::clean(all),
         Command::Reset { yes } => clean::reset(yes),
     };
