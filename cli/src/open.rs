@@ -190,7 +190,7 @@ mod tests {
         fn prepare(&self) -> Result<(), String> {
             Ok(())
         }
-        fn compile(&self, _: &Path) -> Result<Compiled, String> {
+        fn compile(&self, _: &Path, _: std::time::Duration) -> Result<Compiled, String> {
             Ok(Compiled::Failed("nope".into()))
         }
         fn run(&self, _: &Path, _: problem::Limits) -> Result<Run, String> {
