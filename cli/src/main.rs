@@ -252,3 +252,66 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("whlah").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn list_takes_a_positional_query_and_ls_is_its_alias() {
+        for name in ["list", "ls"] {
+            let cli = parse(&[name, "two", "sum"]).unwrap();
+            let Command::List { query, .. } = cli.command else {
+                panic!("not a list");
+            };
+            assert_eq!(query, ["two", "sum"]);
+        }
+    }
+
+    #[test]
+    fn list_short_flags() {
+        let cli = parse(&[
+            "ls", "-d", "hard", "-t", "dp", "-c", "graph", "-a", "-n", "5",
+        ])
+        .unwrap();
+        let Command::List { filters, limit, .. } = cli.command else {
+            panic!("not a list");
+        };
+        assert_eq!(filters.difficulty.map(Difficulty::name), Some("hard"));
+        assert_eq!(filters.tag.as_deref(), Some("dp"));
+        assert_eq!(filters.category.as_deref(), Some("graph"));
+        assert!(filters.all);
+        assert_eq!(limit, Some(5));
+    }
+
+    #[test]
+    fn an_unknown_difficulty_lists_the_valid_values() {
+        let err = parse(&["list", "-d", "extreme"]).err().unwrap().to_string();
+        assert!(err.contains("easy") && err.contains("medium") && err.contains("hard"));
+    }
+
+    #[test]
+    fn search_is_gone() {
+        assert!(parse(&["search"]).is_err());
+    }
+
+    #[test]
+    fn random_opens_with_a_language_flag() {
+        let cli = parse(&["random", "-d", "easy", "--open", "--py"]).unwrap();
+        let Command::Random {
+            filters,
+            open,
+            language,
+        } = cli.command
+        else {
+            panic!("not a random");
+        };
+        assert_eq!(filters.difficulty.map(Difficulty::name), Some("easy"));
+        assert!(open);
+        assert_eq!(language.chosen().map(|l| l.id), Some("python"));
+    }
+}

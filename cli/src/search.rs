@@ -130,10 +130,11 @@ fn check_category(problems: &[Entry], filters: &Filters) -> Result<(), String> {
         .collect();
     valid.sort_unstable();
     valid.dedup();
-    if valid.iter().any(|v| normalize(v) == normalize(wanted)) {
+    let wanted_name = alias(wanted);
+    if valid.iter().any(|v| normalize(v) == wanted_name) {
         return Ok(());
     }
-    let hint = closest(wanted, &valid)
+    let hint = closest(&wanted_name, &valid)
         .map(|c| format!("; did you mean `{c}`?"))
         .unwrap_or_default();
     Err(format!(
@@ -144,7 +145,10 @@ fn check_category(problems: &[Entry], filters: &Filters) -> Result<(), String> {
 
 /// Writes the lines to stdout; a closed pipe (`whlah list | head`) ends quietly instead of panicking.
 fn print_lines(lines: impl Iterator<Item = String>) -> Result<(), String> {
-    let mut out = io::stdout().lock();
+    write_lines(&mut io::stdout().lock(), lines)
+}
+
+fn write_lines(out: &mut impl Write, lines: impl Iterator<Item = String>) -> Result<(), String> {
     for text in lines {
         match writeln!(out, "{text}") {
             Ok(()) => {}
@@ -184,12 +188,17 @@ pub fn list(filters: &Filters, limit: Option<usize>) -> Result<(), String> {
     let (found, total) = matching(filters)?;
     let shown = limit.map_or(total, |l| l.min(total));
     print_lines(found.iter().take(shown).map(line))?;
-    if shown < total {
-        eprintln!("{shown} of {total} problem(s)");
-    } else {
-        eprintln!("{total} problem(s)");
-    }
+    eprintln!("{}", count_line(shown, total));
     Ok(())
+}
+
+/// The line that ends a listing, on stderr.
+fn count_line(shown: usize, total: usize) -> String {
+    if shown < total {
+        format!("{shown} of {total} problem(s)")
+    } else {
+        format!("{total} problem(s)")
+    }
 }
 
 /// Picks an index below `len` from a seed; `len` must be positive.
@@ -379,6 +388,38 @@ mod tests {
             ..Default::default()
         };
         assert!(check_category(&problems, &ok).is_ok());
+    }
+
+    #[test]
+    fn category_check_accepts_the_dp_alias() {
+        let f = Filters {
+            category: some("dp"),
+            ..Default::default()
+        };
+        assert!(check_category(&sample(), &f).is_ok());
+    }
+
+    #[test]
+    fn count_line_tells_when_the_limit_cut_the_list() {
+        assert_eq!(count_line(5, 270), "5 of 270 problem(s)");
+        assert_eq!(count_line(6, 6), "6 problem(s)");
+    }
+
+    struct ClosedPipe;
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_closed_pipe_ends_quietly() {
+        let lines = ["a", "b"].map(String::from);
+        assert!(write_lines(&mut ClosedPipe, lines.into_iter()).is_ok());
     }
 
     #[test]
