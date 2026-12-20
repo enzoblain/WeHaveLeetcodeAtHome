@@ -2,7 +2,7 @@
 
 > A local LeetCode in the terminal: cleaned test data, Markdown problem sheets, ready-to-fill solution files and a sandboxed runner that judges correctness, time and memory.
 
-**Status: early development.** Nothing below works yet; see the [roadmap](docs/roadmap.md).
+**Status: early development.** The data pipeline and the catalogue commands (`fetch`, `search`, `random`, `show`, `clean`, `reset`) work; solving and judging (`open`, `close`, `test`, `stats`) are still planned. See the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -12,7 +12,7 @@ This project cleans those tests, stores every problem in one language-neutral fo
 
 ## Usage
 
-Planned commands:
+Commands marked *planned* do not exist yet.
 
 | Command | What it does |
 |---|---|
@@ -20,13 +20,13 @@ Planned commands:
 | `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine |
 | `whlah random --difficulty easy` | Pick a random problem, with the same filters as `search` |
 | `whlah show <n>` | Open the problem sheet in your editor |
-| `whlah open <n>` | Bring back your saved answer, or create a starter file with the right signature |
-| `whlah close <n>` | Save your answer and remove it from the current folder |
-| `whlah test <n>` | Run every test in a Docker sandbox, report the verdict and save your code |
-| `whlah test <n> --local` | Same, without a container |
+| `whlah open <n>` | *Planned.* Bring back your saved answer, or create a starter file with the right signature |
+| `whlah close <n>` | *Planned.* Save your answer and remove it from the current folder |
+| `whlah test <n>` | *Planned.* Run every test in a Docker sandbox, report the verdict and save your code |
+| `whlah test <n> --local` | *Planned.* Same, without a container |
 | `whlah clean [--all]` | Empty build files and caches (with `--all`, also the problem data); your answers and history are kept |
 | `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes` |
-| `whlah stats [<n>]` | Progress by difficulty and category, or one problem's attempts against its limits |
+| `whlah stats [<n>]` | *Planned.* Progress by difficulty and category, or one problem's attempts against its limits |
 
 ## How it works
 
