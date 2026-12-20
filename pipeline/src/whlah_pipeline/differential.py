@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .comparison import detect, lenient, matches
+from .limits import DEFAULT, Limits, calibrate
 from .signature import Signature
 
 # Without a trusted solution nothing can tell a bad test from a good one: tests stay unchanged.
@@ -30,6 +31,7 @@ _RUNNER = Path(__file__).with_name("_runner.py")
 class Cleaning:
     """Outcome of the differential cleaning of one problem.
 
+    `limits` are calibrated on the trusted solutions (see limits.py).
     `failing` counts the loaded solutions that still fail a kept test under `comparison`
     (timeouts aside); `reason` says why a checker is needed when `comparison` is one.
     """
@@ -41,6 +43,7 @@ class Cleaning:
     comparison: dict = field(default_factory=lambda: {"mode": "exact"})
     reason: str | None = None
     failing: int = 0
+    limits: Limits = DEFAULT
 
 
 def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
@@ -105,7 +108,10 @@ def clean(
         runs = list(pool.map(lambda code: run_solution(code, signature, tests), solutions))
     loose = lenient(signature.returns)
     loaded = [run["results"] for run in runs if "results" in run]
-    trusted = [results for results in loaded if _trusted(results, tests, loose)]
+    trusted_runs = [
+        run for run in runs if "results" in run and _trusted(run["results"], tests, loose)
+    ]
+    trusted = [run["results"] for run in trusted_runs]
     sane = sum(_sane(results, tests) for results in loaded) - len(trusted)
     detection = detect(slug, signature.returns, statement, tests, trusted, sane)
     comparison = detection.comparison
@@ -127,6 +133,8 @@ def clean(
         else:
             keep.append(i)
     cleaning.tests, cleaning.removed = [tests[i] for i in keep], removed
+    size = len(json.dumps(cleaning.tests))
+    cleaning.limits = calibrate(trusted_runs, keep, size)
     cleaning.failing = _failing([[r[i] for i in keep] for r in loaded], cleaning.tests, comparison)
     return cleaning
 

@@ -176,7 +176,7 @@
       ]
     },
     "limits": {
-      "description": "Resource limits; absent until calibrated from the reference solution.",
+      "description": "Resource limits, calibrated by the pipeline from the trusted reference solutions.",
       "type": "object",
       "additionalProperties": false,
       "required": ["timeMs", "memoryMb"],

@@ -12,6 +12,7 @@ from whlah_pipeline.comparison import detect, lenient, matches
 from whlah_pipeline.differential import clean, run_solution
 from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
+from whlah_pipeline.limits import DEFAULT, Limits, calibrate
 from whlah_pipeline.signature import Unconvertible, parse_signature
 
 TWO_SUM = (
@@ -331,7 +332,7 @@ def test_solutions_get_the_names_leetcode_provides():
         "        s = SortedList(nums)\n        return [xor(0, 0), s.index(s[-1]) - len(s) + 2]\n"
     )
     result = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])
-    assert result == {"results": [{"status": "ok", "output": [0, 1]}]}
+    assert result["results"][0]["output"] == [0, 1]
 
 
 def test_categories_keep_techniques_and_drop_weak_ones():
@@ -402,3 +403,33 @@ def test_build_writes_a_sheet_with_header_statement_examples_and_constraints(
         assert part in sheet
     for folder in (out / "problems").iterdir():
         assert (folder / "README.md").is_file()
+
+
+def test_every_problem_has_limits_and_trusted_solutions_calibrate_them(
+    source: Path, tmp_path: Path
+):
+    out = tmp_path / "out"
+    build(source, out, solutions=lambda i: [GOOD] if i == 1 else [])
+    for folder in (out / "problems").iterdir():
+        limits = json.loads((folder / "problem.json").read_text())["limits"]
+        assert limits["timeMs"] >= 1000
+        assert limits["memoryMb"] >= 256
+
+
+def test_calibrate_gives_headroom_over_the_best_reference_and_ignores_failing_runs():
+    def run(ms, peak_kb, status="ok"):
+        return {"results": [{"status": status, "ms": ms}], "peakKb": peak_kb}
+
+    slow, fast = run(2000, 120_000), run(500, 100_000)
+    assert calibrate([slow, fast], [0], 1000) == Limits(1500, 448)
+    assert calibrate([run(1, 1, "timeout")], [0], 1000) == DEFAULT
+    assert calibrate([], [0], 1000) == DEFAULT
+    assert calibrate([run(60_000, 1)], [0], 1000).time_ms == 10_000
+    assert calibrate([run(1, 10_000_000)], [0], 1000).memory_mb == 1024
+
+
+def test_the_runner_measures_time_and_memory():
+    code = "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]\n"
+    result = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])
+    assert result["results"][0]["ms"] >= 0
+    assert result["peakKb"] >= 0
