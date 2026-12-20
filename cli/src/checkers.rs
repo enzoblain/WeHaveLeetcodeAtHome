@@ -396,7 +396,7 @@ fn flower_planting(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
             && colors.iter().all(|c| (1..=4).contains(c))
             && paths
                 .iter()
-                .all(|p| p.len() == 2 && color(p[0]).is_some() && color(p[0]) != color(p[1])),
+                .all(|p| p.len() == 2 && color(p[0]).zip(color(p[1])).is_some_and(|(a, b)| a != b)),
     )
 }
 
@@ -437,6 +437,7 @@ fn split_parentheses(input: &Value, expected: &Value, actual: &Value) -> Option<
     Some(
         owners.len() == seq.len()
             && owners.iter().all(|o| (0..=1).contains(o))
+            && split_depth(seq, &owners).is_some()
             && split_depth(seq, &owners) == split_depth(seq, &ints(expected)?),
     )
 }
@@ -926,6 +927,8 @@ mod tests {
         assert!(ok(name, input.clone(), json!([1, 2, 3]), json!([4, 2, 1])));
         assert!(!ok(name, input.clone(), json!([1, 2, 3]), json!([1, 2, 1])));
         assert!(!ok(name, input, json!([1, 2, 3]), json!([1, 2, 5])));
+        let path_out = json!({"n": 2, "paths": [[1, 3]]});
+        assert!(!ok(name, path_out, json!([1, 2]), json!([1, 2])));
     }
 
     #[test]
@@ -955,6 +958,9 @@ mod tests {
             json!([0, 0, 0, 0, 0, 0])
         ));
         assert!(!ok(name, input, expected, json!([0, 1, 0, 1, 1, 0])));
+        // An invalid split is wrong even when the expected one is invalid too.
+        let bad = json!([0, 0, 0, 0, 0, 1]);
+        assert!(!ok(name, json!({"seq": "(()())"}), bad.clone(), bad));
     }
 
     #[test]
