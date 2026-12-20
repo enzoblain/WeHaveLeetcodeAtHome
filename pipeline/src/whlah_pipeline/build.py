@@ -16,8 +16,8 @@ from .constraints import GUARANTEE, Validator, build_validator
 from .constraints import apply as apply_constraints
 from .constraints import kind as constraint_kind
 from .dataset import records
+from .design import TITLE, is_design
 from .design import convert as convert_design
-from .design import is_design
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .doocs import python_solutions
 from .examples import merge_examples, parse_examples
@@ -73,6 +73,8 @@ class Report:
     uniqueness_unchecked: list[dict] = field(default_factory=list)
     constant_output: list[dict] = field(default_factory=list)
     design: list[dict] = field(default_factory=list)
+    titles_from_doocs: int = 0
+    titles_from_slug: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -110,6 +112,11 @@ class Report:
                 "unchecked": self.uniqueness_unchecked,
             },
             "constantOutput": self.constant_output,
+            "titles": {
+                "fromDoocs": self.titles_from_doocs,
+                "fromSlug": len(self.titles_from_slug),
+                "rebuiltFromSlug": self.titles_from_slug,
+            },
             "design": {
                 "converted": len(self.design),
                 "generatedTests": sum(p["generated"] for p in self.design),
@@ -169,6 +176,25 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
         },
         dropped,
     )
+
+
+def doocs_titles(readmes: list[tuple[int, str]]) -> dict[int, str]:
+    """The title of each problem as its doocs README heading writes it, by id."""
+    titles = {}
+    for number, text in readmes:
+        heading = TITLE.search(text)
+        if heading and int(heading.group(1)) == number:
+            titles[number] = heading.group(2).strip()
+    return titles
+
+
+def _set_title(report: Report, problem: dict, titles: dict[int, str]) -> None:
+    """Prefer the doocs title; keep the one rebuilt from the slug and report it otherwise."""
+    if problem["id"] in titles:
+        problem["title"] = titles[problem["id"]]
+        report.titles_from_doocs += 1
+    else:
+        report.titles_from_slug.append({"id": problem["id"], "slug": problem["slug"]})
 
 
 def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
@@ -347,6 +373,7 @@ def _add_designs(
             )
             continue
         problem, tests = outcome.problem, outcome.tests
+        report.titles_from_doocs += 1
         problem_validator.validate(problem)
         tests_validator.validate(tests)
         entry = {"id": problem["id"], "slug": problem["slug"]}
@@ -395,6 +422,7 @@ def build(
     """
     problem_validator, tests_validator = _validators()
     report = Report()
+    titles = doocs_titles(readmes or [])
     index = []
     shutil.rmtree(out / "problems", ignore_errors=True)
     (out / "problems").mkdir(parents=True)
@@ -460,6 +488,7 @@ def build(
             )
         if constant := constant_output(problem, tests["tests"]):
             report.constant_output.append(constant)
+        _set_title(report, problem, titles)
         problem_validator.validate(problem)
         tests_validator.validate(tests)
         folder = _write(out, problem, tests, record.get("problem_description", ""))
