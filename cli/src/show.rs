@@ -5,8 +5,12 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde_json::{json, Value};
+
 use crate::home;
 use crate::index::{self, Entry};
+use crate::problem::{self, Limits};
+use crate::search;
 
 /// Path of the sheet of one problem.
 fn sheet_path(data_dir: &Path, entry: &Entry) -> PathBuf {
@@ -80,8 +84,21 @@ fn edit(path: &Path, command: &str) -> Result<(), String> {
     }
 }
 
+/// The JSON of `whlah show --json`: the catalogue entry, the limits and the Markdown sheet.
+fn sheet_json(entry: &Entry, limits: Option<Limits>, statement: &str) -> Value {
+    let mut out = search::entry_json(entry);
+    out["limits"] = limits.map_or(
+        Value::Null,
+        |l| json!({ "timeMs": l.time_ms, "memoryMb": l.memory_mb }),
+    );
+    out["statement"] = json!(statement);
+    out
+}
+
 /// `whlah show <problem>`: prints the sheet of problem `n`, or opens it in the editor with `edit_it`.
-pub fn run(n: u32, edit_it: bool) -> Result<(), String> {
+///
+/// With `json`, prints one object (metadata and statement) instead of the sheet.
+pub fn run(n: u32, edit_it: bool, json: bool) -> Result<(), String> {
     let data_dir = home::data_dir()?;
     let index = index::load(&data_dir)?;
     let entry = index
@@ -103,6 +120,12 @@ pub fn run(n: u32, edit_it: bool) -> Result<(), String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let stdout = io::stdout();
+    if json {
+        let folder = data_dir.join("problems").join(&entry.folder);
+        let limits = problem::load(&folder)?.limits;
+        let text = sheet_json(entry, limits, &text).to_string() + "\n";
+        return write_sheet(&mut stdout.lock(), &text);
+    }
     if stdout.is_terminal() && page(&pager(std::env::var_os("PAGER")), &text) {
         return Ok(());
     }
@@ -208,5 +231,28 @@ mod tests {
             sheet_path(Path::new("/h/data"), &entry),
             PathBuf::from("/h/data/problems/0001-two-sum/README.md")
         );
+    }
+
+    #[test]
+    fn the_json_sheet_has_the_metadata_the_limits_and_the_statement() {
+        let entry = Entry {
+            id: 1,
+            slug: "two-sum".into(),
+            title: "Two Sum".into(),
+            difficulty: "easy".into(),
+            tags: vec!["Array".into()],
+            categories: vec!["hashing".into()],
+            folder: "0001-two-sum".into(),
+        };
+        let limits = Some(Limits {
+            time_ms: 1000,
+            memory_mb: 256,
+        });
+        let v = sheet_json(&entry, limits, "# 1. Two Sum\n");
+        assert_eq!(v["title"], "Two Sum");
+        assert_eq!(v["difficulty"], "easy");
+        assert_eq!(v["limits"], json!({"timeMs": 1000, "memoryMb": 256}));
+        assert_eq!(v["statement"], "# 1. Two Sum\n");
+        assert!(sheet_json(&entry, None, "")["limits"].is_null());
     }
 }

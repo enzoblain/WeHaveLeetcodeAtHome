@@ -185,6 +185,9 @@ enum Command {
         /// Show at most this many problems
         #[arg(short = 'n', long)]
         limit: Option<usize>,
+        /// Print the problems as one JSON object, for editors
+        #[arg(long)]
+        json: bool,
     },
     /// Pick one random problem among those matching the filters
     #[command(
@@ -196,6 +199,9 @@ enum Command {
         /// Open the picked problem at once, like `whlah open`
         #[arg(long)]
         open: bool,
+        /// Print the problem as one JSON object, for editors
+        #[arg(long, conflicts_with = "open")]
+        json: bool,
         #[command(flatten)]
         language: LanguageArgs,
     },
@@ -207,6 +213,9 @@ enum Command {
         /// Open the statement in $VISUAL or $EDITOR instead
         #[arg(short, long)]
         edit: bool,
+        /// Print the metadata and the statement as one JSON object, for editors
+        #[arg(long, conflicts_with = "edit")]
+        json: bool,
     },
     /// Restore the latest saved answer of a problem, or create its starter file, in the current folder
     #[command(after_help = "Examples:\n  whlah open 1 --py\n  whlah open two-sum --lang rust")]
@@ -240,18 +249,31 @@ enum Command {
         /// Run without a container: no isolation, approximate time and memory limits
         #[arg(long)]
         local: bool,
+        /// Run only the official examples of the statement, and record nothing
+        #[arg(long)]
+        examples: bool,
+        /// Print the verdict as one JSON object, for editors
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         language: LanguageArgs,
     },
     /// Show the overall progress by difficulty and category
-    #[command(after_help = "Examples:\n  whlah stats")]
-    Stats,
+    #[command(after_help = "Examples:\n  whlah stats\n  whlah stats --json")]
+    Stats {
+        /// Print the progress as one JSON object, for editors
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the attempts of one problem
     #[command(after_help = "Examples:\n  whlah history 1\n  whlah log two-sum")]
     #[command(visible_alias = "log")]
     History {
         /// Problem number or slug
         problem: ProblemRef,
+        /// Print the attempts as one JSON object, for editors
+        #[arg(long)]
+        json: bool,
     },
     /// Remove build files and caches (keeps data, solutions and history)
     #[command(after_help = "Examples:\n  whlah clean\n  whlah clean --data")]
@@ -304,10 +326,12 @@ fn main() -> ExitCode {
         Command::Test {
             problem,
             local,
+            examples,
+            json,
             language,
         } => {
             return match index::resolve(&problem)
-                .and_then(|n| runner::run(n, local, language.chosen()))
+                .and_then(|n| runner::run(n, local, language.chosen(), examples, json))
             {
                 Ok(true) => ExitCode::SUCCESS,
                 // A verdict other than Accepted is not an error of whlah, but scripts can tell.
@@ -323,27 +347,31 @@ fn main() -> ExitCode {
             query,
             filters,
             limit,
+            json,
         } => {
             let mut filters: search::Filters = filters.into();
             if !query.is_empty() {
                 filters.text = Some(query.join(" "));
             }
-            search::list(&filters, limit)
+            search::list(&filters, limit, json)
         }
         Command::Random {
             filters,
             open,
+            json,
             language,
-        } => search::random(&filters.into()).and_then(|n| {
+        } => search::random(&filters.into(), json).and_then(|n| {
             if open {
                 open::run(n, language.chosen())
             } else {
                 Ok(())
             }
         }),
-        Command::Show { problem, edit } => {
-            index::resolve(&problem).and_then(|n| show::run(n, edit))
-        }
+        Command::Show {
+            problem,
+            edit,
+            json,
+        } => index::resolve(&problem).and_then(|n| show::run(n, edit, json)),
         Command::Open { problem, language } => {
             index::resolve(&problem).and_then(|n| open::run(n, language.chosen()))
         }
@@ -353,8 +381,10 @@ fn main() -> ExitCode {
         Command::Save { problem, language } => {
             index::resolve(&problem).and_then(|n| open::save(n, language.chosen()))
         }
-        Command::Stats => stats::run(None),
-        Command::History { problem } => index::resolve(&problem).and_then(|n| stats::run(Some(n))),
+        Command::Stats { json } => stats::run(None, json),
+        Command::History { problem, json } => {
+            index::resolve(&problem).and_then(|n| stats::run(Some(n), json))
+        }
         Command::Clean { data } => clean::clean(data),
         Command::Reset { yes } => clean::reset(yes),
         Command::Completions { shell } => {
@@ -423,7 +453,7 @@ mod tests {
             assert!(parse(&args).is_ok());
         }
         let cli = parse(&["show", "-e", "two-sum"]).unwrap();
-        let Command::Show { problem, edit } = cli.command else {
+        let Command::Show { problem, edit, .. } = cli.command else {
             panic!("not a show");
         };
         assert_eq!(problem, ProblemRef::Slug("two-sum".into()));
@@ -476,6 +506,7 @@ mod tests {
             filters,
             open,
             language,
+            ..
         } = cli.command
         else {
             panic!("not a random");
@@ -526,5 +557,23 @@ mod tests {
             parse(&["reset", "-y"]).unwrap().command,
             Command::Reset { yes: true }
         ));
+    }
+
+    #[test]
+    fn json_is_a_flag_of_the_commands_an_editor_calls() {
+        for args in [
+            &["list", "--json"][..],
+            &["random", "--json"],
+            &["show", "1", "--json"],
+            &["test", "1", "--json", "--examples"],
+            &["history", "1", "--json"],
+            &["stats", "--json"],
+        ] {
+            assert!(parse(args).is_ok(), "{args:?}");
+        }
+        // Printing JSON and opening files or an editor are not meant to mix.
+        assert!(parse(&["random", "--json", "--open"]).is_err());
+        assert!(parse(&["show", "1", "--json", "--edit"]).is_err());
+        assert!(parse(&["open", "1", "--json"]).is_err());
     }
 }

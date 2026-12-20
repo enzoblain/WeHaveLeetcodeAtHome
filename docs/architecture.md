@@ -27,6 +27,26 @@ flowchart LR
 
 The data never changes with the language: tests are JSON, and outputs are compared in the CLI. A harness only reads the inputs, calls the answer and reports each test's output, time and peak memory (measured in the language: a counting allocator in Rust and C++, `tracemalloc` in Python, RTS statistics in Haskell, `Gc` statistics in OCaml). Limits are shared by all languages. Answers, history and `runs.jsonl` are kept per language, and `stats` counts solved problems per language. Each Docker image is built on demand from its Dockerfile, without a build context, from a base image pinned by digest (the Odin image pins a release checked by SHA-256).
 
+## JSON output for editors
+
+`--json` on `list`, `random`, `show`, `test`, `history` and `stats` prints one JSON object on one line to stdout, for the Neovim plugin and other editors; nothing else goes to stdout (the count line of `list` is dropped). Keys are camelCase. A failure is not JSON: the message goes to stderr and the exit status is 2, as without the flag. `test --json` keeps the exit status (0 only when Accepted). `random --json` cannot be combined with `--open`, nor `show --json` with `--edit`. A value that does not apply is absent (verdict fields) or `null` (listed below).
+
+- **Problem** (the base of `random`, `show` and `history`, and the items of `list`): `id`, `slug`, `title`, `difficulty` (`easy`, `medium`, `hard`), `tags` and `categories` (arrays of strings).
+- **`list`**: `{ "total", "problems": [Problem] }`; `total` counts all matches, `problems` holds at most `--limit` of them.
+- **`random`**: a Problem.
+- **`show`**: a Problem with `limits` (`{ "timeMs", "memoryMb" }`, `null` before calibration) and `statement`, the Markdown sheet.
+- **`test`**: `problem`, `language` (id: `odin`, `rust`, `python`, `cpp`, `haskell`, `ocaml`), `file` (the answer file name), `examples` (`true` with `--examples`), `verdict`, `text` (the plain text `whlah test` prints) and, by verdict:
+  - `accepted`: `tests`, `maxMs`, `peakMb` (`null` when the backend cannot measure it);
+  - `wrong-answer`: `test` (the failing test, from 1), `tests`, `input` (an object by parameter name), `expected` and `got` (the JSON values, whole, unlike `text`, which cuts them);
+  - `time-limit`: `test`, `tests`, `limitMs`; `memory-limit`: `test`, `tests`, `limitMb`;
+  - `runtime-error`: `test`, `tests`, `message`;
+  - `compile-error`: `message` (the compiler's output, paths relative to the sources) and `location`, `{ "file", "line", "column" }` or `null` when the message names no position in the answer. `line` is a line of the answer file (the harness files have other names and are never reported); `column` is 1-based, `null` when the compiler gives none (Python);
+  - `not-judged`: `checker`.
+- **`history`**: a Problem with `limits` (from the latest attempt that has them) and `attempts`, oldest first, each `{ "at" (Unix seconds), "verdict", "language", "maxMs", "peakMb", "limitMs", "limitMb" }`; `null` where the run did not produce a value (old runs have no `language`).
+- **`stats`**: `solved`, `total`, `byDifficulty` (`easy`, `medium`, `hard`) and `byCategory`, arrays of `{ "name", "solved", "total" }`; `byLanguage`, `{ "id", "name", "solved" }` for the languages with a solved problem; `attemptedNotSolved`, `{ "id", "title", "attempts" }`; `perDay`, one `{ "date" (`YYYY-MM-DD`, UTC), "solved" (problems first solved that day), "attempts" }` per day with an attempt, oldest first; `streak` (as in the text, ending today or yesterday) and `longestStreak`, in days.
+
+`test --examples` runs only the tests marked `official` in `tests.json` (the examples of the statement), through the same build and backend; it saves nothing and adds nothing to the history, so a few examples never count as solving the problem. A problem without an official example is an error.
+
 ## Data layout
 
 Everything is built locally into `~/.whlah` (`WHLAH_HOME` moves it); problem statements are never committed.

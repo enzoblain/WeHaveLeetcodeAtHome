@@ -95,7 +95,7 @@ fn in_history(home: &Path, n: u32, extension: &str, bytes: &[u8]) -> bool {
 }
 
 /// Short name of a verdict, used in file names and `runs.jsonl`.
-fn verdict_name(verdict: &Verdict) -> &'static str {
+pub fn verdict_name(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Accepted { .. } => "accepted",
         Verdict::WrongAnswer { .. } => "wrong-answer",
