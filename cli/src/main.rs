@@ -10,6 +10,7 @@ mod home;
 mod index;
 mod language;
 mod local;
+mod ocaml;
 mod odin;
 mod open;
 mod problem;

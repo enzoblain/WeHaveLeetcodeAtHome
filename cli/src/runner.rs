@@ -1203,6 +1203,18 @@ mod variants {
         adapter_variants(&Local, "cpp", "cpp", "out_of_range", "conversion");
     }
 
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn ocaml_gives_the_six_verdicts_in_docker() {
+        adapter_variants(&Docker, "ocaml", "ml", "index out of bounds", "has type");
+    }
+
+    #[test]
+    #[ignore = "needs ocamlopt"]
+    fn ocaml_gives_the_six_verdicts_without_a_container() {
+        adapter_variants(&Local, "ocaml", "ml", "index out of bounds", "has type");
+    }
+
     /// `whlah open` writes the starters of problems 1 and 146 of the built data in the
     /// adapter's language (each holding its `wanted` text), and the adapter's references
     /// (Two Sum, lists, trees, in place, LRU Cache, integers above 2^53) are Accepted
@@ -1283,6 +1295,11 @@ mod variants {
         "class LRUCache {",
     ];
 
+    const ML_STARTERS: [&str; 2] = [
+        "let two_sum (nums : int array) (target : int) : int array =",
+        "type lru_cache = {",
+    ];
+
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_in_docker() {
@@ -1317,5 +1334,17 @@ mod variants {
     #[ignore = "needs c++ and the data built by `whlah fetch`"]
     fn cpp_references_from_the_catalogue_without_a_container() {
         adapter_references_pass(&Local, "cpp", "cpp", "cpp", CPP_STARTERS, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn ocaml_references_from_the_catalogue_in_docker() {
+        adapter_references_pass(&Docker, "ocaml", "ocaml", "ml", ML_STARTERS, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs ocamlopt and the data built by `whlah fetch`"]
+    fn ocaml_references_from_the_catalogue_without_a_container() {
+        adapter_references_pass(&Local, "ocaml", "ocaml", "ml", ML_STARTERS, "local");
     }
 }
