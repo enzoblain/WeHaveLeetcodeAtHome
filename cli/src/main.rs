@@ -22,16 +22,32 @@ mod saves;
 mod search;
 mod show;
 mod stats;
+mod style;
 
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
 
 use index::ProblemRef;
 
 #[derive(Parser)]
-#[command(name = "whlah", version, about = "A local LeetCode in the terminal")]
+#[command(
+    name = "whlah",
+    version,
+    about = "A local LeetCode in the terminal",
+    after_help = "Exit codes:\n  0  success, or the answer is Accepted\n  1  any other verdict\n  2  usage or system error\n\nExamples:\n  whlah fetch\n  whlah list two sum\n  whlah open two-sum --py\n  whlah test 1 --py\n  whlah completions zsh > ~/.zfunc/_whlah"
+)]
 struct Cli {
+    /// When to color verdicts and errors (`NO_COLOR` is respected in auto mode)
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value = "auto",
+        value_name = "WHEN"
+    )]
+    color: style::ColorChoice,
     #[command(subcommand)]
     command: Command,
 }
@@ -152,12 +168,14 @@ impl LanguageArgs {
 #[derive(Subcommand)]
 enum Command {
     /// Build the local problem data into the home folder
+    #[command(after_help = "Examples:\n  whlah fetch\n  whlah fetch --limit 50")]
     Fetch {
         /// Stop after this many converted problems
         #[arg(long)]
         limit: Option<u32>,
     },
     /// List the problems matching the filters and the words of QUERY (title, slug or number)
+    #[command(after_help = "Examples:\n  whlah list two sum\n  whlah ls -d medium -t dp -n 10")]
     #[command(visible_alias = "ls")]
     List {
         /// Words to look for in the title, slug or number
@@ -169,6 +187,9 @@ enum Command {
         limit: Option<usize>,
     },
     /// Pick one random problem among those matching the filters
+    #[command(
+        after_help = "Examples:\n  whlah random -d easy\n  whlah random -t graph --open --py"
+    )]
     Random {
         #[command(flatten)]
         filters: FilterArgs,
@@ -179,6 +200,7 @@ enum Command {
         language: LanguageArgs,
     },
     /// Print a problem statement, through $PAGER on a terminal
+    #[command(after_help = "Examples:\n  whlah show 1\n  whlah show two-sum --edit")]
     Show {
         /// Problem number or slug
         problem: ProblemRef,
@@ -187,6 +209,7 @@ enum Command {
         edit: bool,
     },
     /// Restore the latest saved answer of a problem, or create its starter file, in the current folder
+    #[command(after_help = "Examples:\n  whlah open 1 --py\n  whlah open two-sum --lang rust")]
     Open {
         /// Problem number or slug
         problem: ProblemRef,
@@ -194,6 +217,7 @@ enum Command {
         language: LanguageArgs,
     },
     /// Save the answer of a problem and keep its file in the current folder
+    #[command(after_help = "Examples:\n  whlah save 1\n  whlah save two-sum --py")]
     Save {
         /// Problem number or slug
         problem: ProblemRef,
@@ -201,6 +225,7 @@ enum Command {
         language: LanguageArgs,
     },
     /// Save the answer of a problem, then remove its file from the current folder
+    #[command(after_help = "Examples:\n  whlah close 1\n  whlah close two-sum --cpp")]
     Close {
         /// Problem number or slug
         problem: ProblemRef,
@@ -208,6 +233,7 @@ enum Command {
         language: LanguageArgs,
     },
     /// Compile and run the answer of a problem in the current folder, and print the verdict
+    #[command(after_help = "Examples:\n  whlah test 1\n  whlah test two-sum --py --local")]
     Test {
         /// Problem number or slug
         problem: ProblemRef,
@@ -218,20 +244,33 @@ enum Command {
         language: LanguageArgs,
     },
     /// Show the overall progress by difficulty and category
+    #[command(after_help = "Examples:\n  whlah stats")]
     Stats,
     /// Show the attempts of one problem
+    #[command(after_help = "Examples:\n  whlah history 1\n  whlah log two-sum")]
     #[command(visible_alias = "log")]
     History {
         /// Problem number or slug
         problem: ProblemRef,
     },
     /// Remove build files and caches (keeps data, solutions and history)
+    #[command(after_help = "Examples:\n  whlah clean\n  whlah clean --data")]
     Clean {
         /// Also remove the problem data in `data/`
         #[arg(long)]
         data: bool,
     },
+    /// Print a shell completion script (bash, zsh or fish) on stdout
+    #[command(
+        after_help = "Examples:\n  whlah completions zsh > ~/.zfunc/_whlah\n  whlah completions bash > /etc/bash_completion.d/whlah\n  whlah completions fish > ~/.config/fish/completions/whlah.fish"
+    )]
+    Completions {
+        /// The shell to generate the script for
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
     /// Delete everything in the home folder, saved code and history included
+    #[command(after_help = "Examples:\n  whlah reset\n  whlah reset -y")]
     Reset {
         /// Skip the confirmation prompt
         #[arg(short = 'y', long)]
@@ -239,8 +278,28 @@ enum Command {
     },
 }
 
+/// The shells whose completion scripts `whlah completions` can print.
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "lower")]
+enum CompletionShell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl From<CompletionShell> for Shell {
+    fn from(s: CompletionShell) -> Self {
+        match s {
+            CompletionShell::Bash => Shell::Bash,
+            CompletionShell::Zsh => Shell::Zsh,
+            CompletionShell::Fish => Shell::Fish,
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    style::init(cli.color);
     let result = match cli.command {
         Command::Test {
             problem,
@@ -254,7 +313,7 @@ fn main() -> ExitCode {
                 // A verdict other than Accepted is not an error of whlah, but scripts can tell.
                 Ok(false) => ExitCode::FAILURE,
                 Err(message) => {
-                    eprintln!("whlah: {message}");
+                    eprintln!("{}", style::error_line(&message));
                     ExitCode::from(2)
                 }
             };
@@ -298,12 +357,21 @@ fn main() -> ExitCode {
         Command::History { problem } => index::resolve(&problem).and_then(|n| stats::run(Some(n))),
         Command::Clean { data } => clean::clean(data),
         Command::Reset { yes } => clean::reset(yes),
+        Command::Completions { shell } => {
+            clap_complete::generate(
+                Shell::from(shell),
+                &mut Cli::command(),
+                "whlah",
+                &mut std::io::stdout(),
+            );
+            Ok(())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("whlah: {message}");
-            ExitCode::FAILURE
+            eprintln!("{}", style::error_line(&message));
+            ExitCode::from(2)
         }
     }
 }
@@ -361,6 +429,39 @@ mod tests {
         assert_eq!(problem, ProblemRef::Slug("two-sum".into()));
         assert!(edit);
         assert!(parse(&["test", "two sum!"]).is_err());
+    }
+
+    #[test]
+    fn completions_list_every_command_and_every_help_has_examples() {
+        let mut script = Vec::new();
+        clap_complete::generate(Shell::Zsh, &mut Cli::command(), "whlah", &mut script);
+        let script = String::from_utf8(script).unwrap();
+        let root = Cli::command();
+        for sub in root.get_subcommands().filter(|c| c.get_name() != "help") {
+            assert!(script.contains(sub.get_name()), "{}", sub.get_name());
+            let help = sub.clone().render_long_help().to_string();
+            assert!(help.contains("Examples:"), "{}", sub.get_name());
+            assert!(help
+                .trim_end()
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with("  whlah"));
+        }
+        assert!(root
+            .clone()
+            .render_long_help()
+            .to_string()
+            .contains("Exit codes:"));
+        assert!(parse(&["completions", "zsh"]).is_ok());
+        assert!(parse(&["completions", "powershell"]).is_err());
+    }
+
+    #[test]
+    fn color_flag_is_global() {
+        assert!(parse(&["--color", "never", "stats"]).is_ok());
+        assert!(parse(&["stats", "--color", "always"]).is_ok());
+        assert!(parse(&["stats", "--color", "rainbow"]).is_err());
     }
 
     #[test]
