@@ -61,6 +61,12 @@ def main(argv: list[str] | None = None) -> int:
         f"{len(report.differential_removed)} problems; "
         f"{len(report.few_solutions)} problems without enough solutions"
     )
+    modes = ", ".join(f"{count} {mode}" for mode, count in sorted(report.modes.items()))
+    print(f"comparison modes: {modes or 'none'}")
+    print(
+        f"{len(report.needs_checker)} problems need a custom checker; "
+        f"{len(report.failing_solutions)} problems keep failing doocs solutions"
+    )
     print(f"details in {out / 'report.json'}")
     return 0
 
