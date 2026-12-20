@@ -76,11 +76,32 @@ lru_cache_put :: proc(this: ^LRUCache, key: int, value: int) {
 
 The harness calls the constructor for the first operation of a test, then the method procedures in the order of the operations.
 
+## The harness
+
+Two files, both in `package solution`, are assembled with the answer file:
+
+- `harness/runtime.odin` (static, `odin::RUNTIME` in the CLI): converts JSON to Odin values and back (`int`, `f64`, `bool`, `string`, slices, list and tree nodes; trees are level-order arrays with `null` gaps) and reads the tests file. It never names `ListNode` or `TreeNode`.
+- `main.odin` (generated per problem by `odin::harness`): calls the procedures described above.
+
+The built program takes the path of `tests.json` as its only argument and prints one JSON line per test, in order, as soon as the test finishes:
+
+```json
+{"test":0,"output":[0,1],"ns":1200}
+```
+
+`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
+
+`reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache). They are the answer file in the tests below and are never shown to users.
+
 ## Checking the signatures
 
-The harness entry file pins each procedure it calls to the exact type it expects (`whlah_p0: proc(_: []int, _: int) -> []int = two_sum`), so an answer whose signature changed fails to compile with a clear error. Two ignored tests in `cli/` assemble starter files with it and run `odin check -vet` (they need `odin` on the `PATH`):
+The generated `main` pins each procedure it calls to the exact type it expects (`whlah_p0: proc(_: []int, _: int) -> []int = two_sum`), so an answer whose signature changed fails to compile with a clear error. Two ignored tests in `cli/` assemble starter files with it and run `odin check -vet` (they need `odin` on the `PATH`):
 
 ```
 cargo test examples_pass_odin_check -- --ignored        # the schema examples, LRU Cache included
 cargo test sampled_catalogue_passes_odin_check -- --ignored   # 100+ problems of ~/.whlah/data, list and tree ones included
+cargo test reference_solutions_produce_the_expected_outputs -- --ignored   # builds and runs the reference solutions on the example tests
+cargo test trees_and_in_place_parameters_round_trip -- --ignored   # tree and in-place conversions
 ```
+
+The `odin` CI job installs a pinned Odin release and runs every ignored test except the sampled catalogue, which needs data built by `whlah fetch`.

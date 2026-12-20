@@ -353,17 +353,139 @@ pub fn starter(problem: &Problem) -> Result<String, String> {
     Ok(out)
 }
 
-/// The harness entry file assembled with the answer file in the build folder.
+/// The harness runtime shared by every problem: JSON conversion helpers that the
+/// generated `main` relies on. It goes next to the answer file and `main.odin`.
+// Only the tests use it until `whlah test` (task 3.3) assembles the build folder.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const RUNTIME: &str = include_str!("../../adapters/odin/harness/runtime.odin");
+
+/// `whlah_a<i> := whlah_decode(<json>, T)` lines for the parameters, read by name
+/// from `whlah_input` (functions) or by position from `whlah_args` (design calls).
+fn decode_params(params: &[Param], by_name: bool, indent: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for (i, p) in params.iter().enumerate() {
+        let ty = odin_type(&p.ty)?;
+        let value = if by_name {
+            format!("whlah_input[{:?}]", p.name)
+        } else {
+            format!("whlah_args[{i}]")
+        };
+        out.push_str(&format!(
+            "{indent}whlah_a{i} := whlah_decode({value}, {ty})\n"
+        ));
+    }
+    Ok(out)
+}
+
+/// The argument list `whlah_a0, whlah_a1, ...`, after `first` when given.
+fn call_args(first: Option<&str>, count: usize) -> String {
+    first
+        .map(String::from)
+        .into_iter()
+        .chain((0..count).map(|i| format!("whlah_a{i}")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The body of the test loop: decode the inputs, call the solution, emit the output.
+fn test_body(signature: &Signature) -> Result<String, String> {
+    let mut out = String::new();
+    match signature {
+        Signature::Function {
+            name,
+            params,
+            returns,
+            mutates,
+        } => {
+            out.push_str("\t\twhlah_input := whlah_test.(json.Object)[\"input\"].(json.Object)\n");
+            out.push_str(&decode_params(params, true, "\t\t")?);
+            let call = format!("{}({})", identifier(name), call_args(None, params.len()));
+            out.push_str("\t\twhlah_start := time.now()\n");
+            let shown = match mutates {
+                Some(param) => {
+                    let i = params
+                        .iter()
+                        .position(|p| &p.name == param)
+                        .ok_or_else(|| format!("`mutates` names an unknown parameter `{param}`"))?;
+                    out.push_str(&format!("\t\t{call}\n"));
+                    format!("whlah_a{i}")
+                }
+                None if returns == "void" => {
+                    return Err("a void function must name the parameter it mutates".into());
+                }
+                None => {
+                    out.push_str(&format!("\t\twhlah_result := {call}\n"));
+                    "whlah_result".to_string()
+                }
+            };
+            out.push_str("\t\twhlah_elapsed := time.since(whlah_start)\n");
+            out.push_str(&format!(
+                "\t\twhlah_emit(whlah_i, whlah_encode({shown}), whlah_elapsed)\n"
+            ));
+        }
+        Signature::Design {
+            class_name,
+            constructor,
+            methods,
+        } => {
+            out.push_str("\t\twhlah_input := whlah_test.(json.Object)[\"input\"].(json.Object)\n");
+            out.push_str("\t\twhlah_ops := whlah_input[\"operations\"].(json.Array)\n");
+            out.push_str("\t\twhlah_all_args := whlah_input[\"arguments\"].(json.Array)\n");
+            out.push_str("\t\twhlah_outputs := make(json.Array, len(whlah_ops))\n");
+            out.push_str(&format!("\t\twhlah_object: ^{class_name}\n"));
+            out.push_str("\t\twhlah_start := time.now()\n");
+            out.push_str("\t\tfor whlah_op, whlah_k in whlah_ops {\n");
+            out.push_str("\t\t\twhlah_args := whlah_all_args[whlah_k].(json.Array)\n");
+            out.push_str("\t\t\t_ = whlah_args\n");
+            out.push_str("\t\t\tswitch whlah_op.(json.String) {\n");
+            out.push_str(&format!("\t\t\tcase {class_name:?}:\n"));
+            out.push_str(&decode_params(&constructor.params, false, "\t\t\t\t")?);
+            out.push_str(&format!(
+                "\t\t\t\twhlah_object = {}({})\n\t\t\t\twhlah_outputs[whlah_k] = json.Null{{}}\n",
+                constructor_name(class_name),
+                call_args(None, constructor.params.len())
+            ));
+            for m in methods {
+                let proc_name = format!("{}_{}", snake_case(class_name), snake_case(&m.name));
+                out.push_str(&format!("\t\t\tcase {:?}:\n", m.name));
+                out.push_str(&decode_params(&m.params, false, "\t\t\t\t")?);
+                let call = format!(
+                    "{proc_name}({})",
+                    call_args(Some("whlah_object"), m.params.len())
+                );
+                if m.returns == "void" {
+                    out.push_str(&format!(
+                        "\t\t\t\t{call}\n\t\t\t\twhlah_outputs[whlah_k] = json.Null{{}}\n"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "\t\t\t\twhlah_outputs[whlah_k] = whlah_encode({call})\n"
+                    ));
+                }
+            }
+            out.push_str(
+                "\t\t\tcase:\n\t\t\t\twhlah_unknown_operation(whlah_op)\n\t\t\t}\n\t\t}\n",
+            );
+            out.push_str("\t\twhlah_elapsed := time.since(whlah_start)\n");
+            out.push_str("\t\twhlah_emit(whlah_i, whlah_outputs, whlah_elapsed)\n");
+        }
+    }
+    Ok(out)
+}
+
+/// The harness entry file assembled with the answer file and `RUNTIME` in the
+/// build folder.
 ///
-/// For now it pins every procedure the harness will call to the exact type it
-/// expects, so an answer whose signature drifted fails to compile with a clear
-/// error; reading the tests and calling the solution come with the harness itself.
+/// Its `main` reads the tests file given as first argument, calls the solution on
+/// every test and prints one JSON line per test (`{"test":0,"output":...,"ns":...}`).
+/// It first pins every procedure it calls to the exact type it expects, so an answer
+/// whose signature drifted fails to compile with a clear error.
 // Only the tests call it until `whlah test` (task 3.3) assembles the build folder.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn harness(problem: &Problem) -> Result<String, String> {
     let (_, procs) = procedures(&problem.signature)?;
     let mut out = format!(
-        "package {PACKAGE}\n\n// Generated by whlah for problem {}.\n\nmain :: proc() {{\n",
+        "package {PACKAGE}\n\n// Generated by whlah for problem {}.\n\nimport \"core:encoding/json\"\nimport \"core:time\"\n\nmain :: proc() {{\n",
         problem.id
     );
     let vars: Vec<String> = (0..procs.len()).map(|i| format!("whlah_p{i}")).collect();
@@ -371,7 +493,10 @@ pub fn harness(problem: &Problem) -> Result<String, String> {
         out.push_str(&format!("\t{var}: {} = {}\n", p.pinned, p.name));
     }
     let blanks = vec!["_"; vars.len()].join(", ");
-    out.push_str(&format!("\t{blanks} = {}\n}}\n", vars.join(", ")));
+    out.push_str(&format!("\t{blanks} = {}\n\n", vars.join(", ")));
+    out.push_str("\twhlah_tests := whlah_load()\n\tfor whlah_test, whlah_i in whlah_tests {\n");
+    out.push_str(&test_body(&problem.signature)?);
+    out.push_str("\t}\n}\n");
     Ok(out)
 }
 
@@ -511,6 +636,165 @@ mod tests {
         assert!(text.contains("whlah_p0: proc(_: int) -> ^LRUCache = lru_cache_create\n"));
         assert!(text.contains("whlah_p1: proc(_: ^LRUCache, _: int) -> int = lru_cache_get\n"));
         assert!(text.contains("main :: proc()"));
+    }
+
+    /// Builds the reference solution of a schema example with the runtime and the
+    /// generated harness, runs it on the example's tests and returns its output lines.
+    fn run_reference(folder: &str) -> Vec<serde_json::Value> {
+        use std::process::Command;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let examples = root.join("schema/examples").join(folder);
+        let problem = crate::problem::load(&examples).unwrap();
+        let build =
+            std::env::temp_dir().join(format!("whlah-harness-{}-{folder}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&build);
+        std::fs::create_dir_all(&build).unwrap();
+        let reference = root
+            .join("adapters/odin/reference")
+            .join(format!("{folder}.odin"));
+        std::fs::copy(reference, build.join("answer.odin")).unwrap();
+        std::fs::write(build.join("runtime.odin"), RUNTIME).unwrap();
+        std::fs::write(build.join("main.odin"), harness(&problem).unwrap()).unwrap();
+        let binary = build.join("harness");
+        let compiled = Command::new("odin")
+            .arg("build")
+            .arg(&build)
+            .arg("-vet")
+            .arg(format!("-out:{}", binary.display()))
+            .output()
+            .unwrap();
+        assert!(
+            compiled.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&compiled.stdout),
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let run = Command::new(&binary)
+            .arg(examples.join("tests.json"))
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&build);
+        String::from_utf8(run.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// The expected outputs of the tests of a schema example.
+    fn expected(folder: &str) -> Vec<serde_json::Value> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../schema/examples")
+            .join(folder)
+            .join("tests.json");
+        let tests: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        tests["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["output"].clone())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler"]
+    fn reference_solutions_produce_the_expected_outputs() {
+        for folder in ["0146-lru-cache", "0206-reverse-linked-list"] {
+            let got: Vec<_> = run_reference(folder)
+                .into_iter()
+                .map(|l| l["output"].clone())
+                .collect();
+            assert_eq!(got, expected(folder), "{folder}");
+        }
+        // Two Sum accepts the indices in any order (`comparison.mode` is `unordered`).
+        let sorted = |v: &serde_json::Value| {
+            let mut a = v.as_array().unwrap().clone();
+            a.sort_by_key(|n| n.as_i64());
+            a
+        };
+        let got: Vec<_> = run_reference("0001-two-sum")
+            .into_iter()
+            .map(|l| sorted(&l["output"]))
+            .collect();
+        let want: Vec<_> = expected("0001-two-sum").iter().map(sorted).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler"]
+    fn trees_and_in_place_parameters_round_trip() {
+        use std::process::Command;
+        let mut in_place = function("zero", vec![param("nums", "list<int>")], "void");
+        if let Signature::Function { mutates, .. } = &mut in_place.signature {
+            *mutates = Some("nums".into());
+        }
+        let cases = [
+            (
+                function("same", vec![param("root", "TreeNode")], "TreeNode"),
+                "same :: proc(root: ^TreeNode) -> ^TreeNode {\n\treturn root\n}\n",
+                r#"{"root": [3, 9, 20, null, null, 15, 7]}"#,
+                "[3,9,20,null,null,15,7]",
+            ),
+            (
+                function("same", vec![param("root", "TreeNode")], "TreeNode"),
+                "same :: proc(root: ^TreeNode) -> ^TreeNode {\n\treturn root\n}\n",
+                r#"{"root": [1, null, 2, 3]}"#,
+                "[1,null,2,3]",
+            ),
+            (
+                in_place,
+                "zero :: proc(nums: []int) {\n\tfor &n in nums {\n\t\tn = 0\n\t}\n}\n",
+                r#"{"nums": [4, 5, 6]}"#,
+                "[0,0,0]",
+            ),
+        ];
+        for (k, (problem, answer, input, want)) in cases.iter().enumerate() {
+            let build =
+                std::env::temp_dir().join(format!("whlah-trees-{}-{k}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&build);
+            std::fs::create_dir_all(&build).unwrap();
+            let node = if answer.contains("TreeNode") {
+                TREE_NODE
+            } else {
+                ""
+            };
+            std::fs::write(
+                build.join("answer.odin"),
+                format!("package solution\n\n{node}\n{answer}"),
+            )
+            .unwrap();
+            std::fs::write(build.join("runtime.odin"), RUNTIME).unwrap();
+            std::fs::write(build.join("main.odin"), harness(problem).unwrap()).unwrap();
+            let tests = format!(r#"{{"tests": [{{"input": {input}, "output": null}}]}}"#);
+            std::fs::write(build.join("tests.json"), tests).unwrap();
+            let binary = build.join("harness");
+            let compiled = Command::new("odin")
+                .arg("build")
+                .arg(&build)
+                .arg("-vet")
+                .arg(format!("-out:{}", binary.display()))
+                .output()
+                .unwrap();
+            assert!(
+                compiled.status.success(),
+                "{}",
+                String::from_utf8_lossy(&compiled.stderr)
+            );
+            let run = Command::new(&binary)
+                .arg(build.join("tests.json"))
+                .output()
+                .unwrap();
+            let line: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            let want: serde_json::Value = serde_json::from_str(want).unwrap();
+            assert_eq!(line["output"], want);
+            let _ = std::fs::remove_dir_all(&build);
+        }
     }
 
     #[test]
