@@ -24,6 +24,8 @@ const CHECKERS: &[(&str, Check)] = &[
     ("advantage-shuffle", advantage_shuffle),
     ("fair-candy-swap", fair_candy_swap),
     ("sort-array-by-parity", sort_array_by_parity),
+    ("wiggle-sort", wiggle_sort),
+    ("wiggle-sort-ii", wiggle_sort_ii),
     ("sort-array-by-parity-ii", sort_array_by_parity_ii),
     ("beautiful-array", beautiful_array),
     ("di-string-match", di_string_match),
@@ -386,6 +388,38 @@ fn sort_array_by_parity(input: &Value, _: &Value, actual: &Value) -> Option<bool
     let out = ints(actual)?;
     let odd_from = out.iter().position(|x| x % 2 != 0).unwrap_or(out.len());
     Some(same_multiset(&out, &ints(&input["nums"])?) && out[odd_from..].iter().all(|x| x % 2 != 0))
+}
+
+/// In place: `nums` reordered so that nums[0] <= nums[1] >= nums[2] <= ...
+fn wiggle_sort(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let out = ints(actual)?;
+    Some(
+        same_multiset(&out, &ints(&input["nums"])?)
+            && out.windows(2).enumerate().all(|(i, w)| {
+                if i % 2 == 0 {
+                    w[0] <= w[1]
+                } else {
+                    w[0] >= w[1]
+                }
+            }),
+    )
+}
+
+/// In place: `nums` reordered so that nums[0] < nums[1] > nums[2] < ...
+fn wiggle_sort_ii(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let out = ints(actual)?;
+    Some(
+        same_multiset(&out, &ints(&input["nums"])?)
+            && out.windows(2).enumerate().all(
+                |(i, w)| {
+                    if i % 2 == 0 {
+                        w[0] < w[1]
+                    } else {
+                        w[0] > w[1]
+                    }
+                },
+            ),
+    )
 }
 
 fn sort_array_by_parity_ii(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
@@ -2017,6 +2051,52 @@ mod tests {
             json!([2, 7, 4, 5])
         ));
         assert!(!ok(name, input, json!([4, 5, 2, 7]), json!([5, 4, 7, 2])));
+    }
+
+    #[test]
+    fn wiggle_sort() {
+        let name = "wiggle-sort";
+        let input = json!({"nums": [3, 5, 2, 1, 6, 4]});
+        let expected = json!([3, 5, 1, 6, 2, 4]);
+        assert!(ok(
+            name,
+            input.clone(),
+            expected.clone(),
+            json!([1, 6, 2, 5, 3, 4])
+        ));
+        assert!(ok(
+            name,
+            json!({"nums": [6, 6, 5, 6, 3, 8]}),
+            json!([6, 6, 5, 6, 3, 8]),
+            json!([6, 6, 5, 6, 3, 8])
+        ));
+        assert!(!ok(
+            name,
+            input.clone(),
+            expected.clone(),
+            json!([1, 2, 3, 4, 5, 6])
+        ));
+        assert!(!ok(name, input, expected, json!([1, 6, 2, 5, 3, 3])));
+    }
+
+    #[test]
+    fn wiggle_sort_ii() {
+        let name = "wiggle-sort-ii";
+        let input = json!({"nums": [1, 5, 1, 1, 6, 4]});
+        let expected = json!([1, 6, 1, 5, 1, 4]);
+        assert!(ok(
+            name,
+            input.clone(),
+            expected.clone(),
+            json!([1, 4, 1, 5, 1, 6])
+        ));
+        assert!(!ok(
+            name,
+            json!({"nums": [1, 1, 2, 2]}),
+            json!([1, 2, 1, 2]),
+            json!([1, 2, 2, 1])
+        ));
+        assert!(!ok(name, input, expected, json!([1, 1, 5, 1, 6, 4])));
     }
 
     #[test]
