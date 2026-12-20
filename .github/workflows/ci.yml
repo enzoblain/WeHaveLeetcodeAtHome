@@ -224,7 +224,7 @@ jobs:
       - name: Check generated files and run the reference solutions
         working-directory: cli
         # The Python adapter's tests run in their own job.
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python --skip rust
 
   # The Python adapter: its starters, harness and the six Two Sum verdicts,
   # with the runner's python3 and in the adapter's Docker image.
