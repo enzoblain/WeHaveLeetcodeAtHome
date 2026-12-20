@@ -62,7 +62,8 @@ def _convert(node: ast.expr) -> str:
         outer = node.value.id
         if outer == "Optional" and isinstance(node.slice, ast.Name) and node.slice.id in _NODES:
             return node.slice.id
-        if outer == "List":
+        # Solutions written for recent Python spell it `list[int]`.
+        if outer in ("List", "list"):
             result = f"list<{_convert(node.slice)}>"
             if result.count("list<") > _MAX_DEPTH:
                 raise Unconvertible("lists nested deeper than three levels")

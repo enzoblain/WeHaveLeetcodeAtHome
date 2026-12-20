@@ -1,6 +1,8 @@
-"""Runs one Python solution on a list of tests. Executed in its own process by differential.py.
+"""Runs Python solutions on tests. Executed in its own process by differential.py and design.py.
 
-Reads one JSON job on stdin ({code, method, params, returns, mutates, tests, limit}) and writes
+A job of kind "design" is handled by `design_main` (see its docstring). Any other job runs one
+function solution: it reads one JSON job on stdin ({code, method, params, returns, mutates,
+tests, limit}) and writes
 one JSON result on stdout: {"loadError": str} or {"results": [per test], "peakKb": int}, each
 result ok, crash or timeout. An ok result carries "ms", the time of the call, and "output": the
 return value, or for an in-place problem the parameter at index "mutates" after the call;
@@ -126,6 +128,9 @@ def _peak_kb() -> int:
 
 def main() -> None:
     job = json.load(sys.stdin)
+    if job.get("kind") == "design":
+        design_main(job)
+        return
     real_out = sys.stdout
     sys.stdout = open(os.devnull, "w")  # noqa: SIM115
     sys.setrecursionlimit(5000)
@@ -167,6 +172,183 @@ def main() -> None:
             results.append({"status": "crash", "error": f"{type(error).__name__}: {error}"[:200]})
     peak = max(_peak_kb() - baseline, 0)
     print(json.dumps({"results": results, "peakKb": peak}), file=real_out)
+
+
+class _Invalid(Exception):
+    """The solutions crash, time out or disagree on an operation: the call is not valid."""
+
+
+def _same(a, b, tolerance) -> bool:
+    """Equal outputs, floats within `tolerance` (absolute or relative) when it is set."""
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y, tolerance) for x, y in zip(a, b, strict=True))
+    if tolerance is not None and isinstance(a, float) and isinstance(b, float):
+        return abs(a - b) <= tolerance * max(1.0, abs(b))
+    return type(a) is type(b) and a == b
+
+
+class _Design:
+    """One loaded design solution: its namespace and the class it defines."""
+
+    def __init__(self, code: str, job: dict) -> None:
+        self.ns: dict = {"__name__": "solution"}
+        exec(PRELUDE, self.ns)
+        exec(code, self.ns)
+        self.cls = self.ns[job["className"]]
+        self.job = job
+
+    def call(self, obj, op: str, args: list, limit: float):
+        """Make one call (`obj` is None for the constructor); returns (object, encoded output)."""
+        spec = self.job["methods"][op] if obj is not None else self.job["constructor"]
+        if len(args) != len(spec["params"]):
+            raise _Invalid(f"{op} takes {len(spec['params'])} arguments")
+        values = [decode(v, t, self.ns) for v, t in zip(args, spec["params"], strict=True)]
+        signal.setitimer(signal.ITIMER_REAL, limit)
+        try:
+            if obj is None:
+                return self.cls(*values), None
+            got = getattr(obj, op)(*values)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        return obj, None if spec["returns"] == "void" else encode(got, spec["returns"])
+
+    def play(self, operations: list, arguments: list, limit: float) -> list:
+        """Every output of one sequence; raises on the first call that fails."""
+        obj, outputs = None, []
+        for op, args in zip(operations, arguments, strict=True):
+            obj, out = self.call(obj, op, args, limit)
+            outputs.append(out)
+        return outputs
+
+
+def _agreed(solutions: list, operations: list, arguments: list, job: dict) -> dict | None:
+    """The longest sequence of valid calls taken from a candidate, with its outputs.
+
+    Calls are made one by one on every solution; a call on which one crashes, times out or
+    disagrees with the others is left out (the objects are rebuilt from the calls kept), so the
+    sequence keeps only calls whose output every solution agrees on. None when the constructor
+    itself is not valid or no method call is left.
+    """
+    limit, tolerance = job["limit"], job.get("tolerance")
+    deadline = time.monotonic() + job["candidateSeconds"]
+    kept_ops, kept_args, outputs = [operations[0]], [arguments[0]], [None]
+
+    def build():
+        objects = []
+        for solution in solutions:
+            obj = None
+            for op, args in zip(kept_ops, kept_args, strict=True):
+                obj, _ = solution.call(obj, op, args, limit)
+            objects.append(obj)
+        return objects
+
+    try:
+        objects = build()
+    except BaseException:
+        return None
+    for op, args in zip(operations[1:], arguments[1:], strict=True):
+        if time.monotonic() > deadline:
+            break
+        try:
+            results = []
+            for solution, obj in zip(solutions, objects, strict=True):
+                try:
+                    results.append(solution.call(obj, op, args, limit)[1])
+                except BaseException as error:
+                    raise _Invalid from error
+            if any(not _same(r, results[0], tolerance) for r in results[1:]):
+                raise _Invalid
+        except _Invalid:
+            try:
+                objects = build()
+            except BaseException:
+                break
+            continue
+        kept_ops.append(op)
+        kept_args.append(args)
+        outputs.append(results[0])
+    if len(kept_ops) < 2:
+        return None
+    return {"operations": kept_ops, "arguments": kept_args, "output": outputs}
+
+
+def design_main(job: dict) -> None:
+    """Run the design solutions of one problem and keep the generated tests they agree on.
+
+    Job: {kind: "design", solutions: [code], className, constructor: {params, returns},
+    methods: {name: {params, returns}}, official: [test], candidates: [{operations,
+    arguments}], tolerance, limit (seconds per call), candidateSeconds}.
+    Writes {loadErrors: {index: reason}, trusted: [index], tests: [generated test kept],
+    runs: [{results: [{status, ms}], peakKb}]}: a solution is trusted when it reproduces every
+    official example; `runs` times each trusted solution on the official tests, then the kept
+    ones.
+    """
+    real_out = sys.stdout
+    sys.stdout = open(os.devnull, "w")  # noqa: SIM115
+    sys.setrecursionlimit(5000)
+    signal.signal(signal.SIGALRM, _alarm)
+    limit, tolerance = job["limit"], job.get("tolerance")
+    baseline = _peak_kb()
+    loaded, errors = [], {}
+    for index, code in enumerate(job["solutions"]):
+        try:
+            loaded.append((index, _Design(code, job)))
+        except BaseException as error:  # a broken solution must not break the run
+            errors[index] = f"{type(error).__name__}: {error}"[:200]
+    trusted = []
+    for index, solution in loaded:
+        try:
+            if all(
+                _same(
+                    solution.play(t["input"]["operations"], t["input"]["arguments"], limit),
+                    t["output"],
+                    tolerance,
+                )
+                for t in job["official"]
+            ):
+                trusted.append((index, solution))
+        except BaseException as error:
+            errors[index] = f"official example: {type(error).__name__}: {error}"[:200]
+    kept = []
+    if trusted:
+        for candidate in job["candidates"]:
+            test = _agreed(
+                [s for _, s in trusted], candidate["operations"], candidate["arguments"], job
+            )
+            if test is not None:
+                kept.append(test)
+    tests = [
+        t | {"operations": t["input"]["operations"], "arguments": t["input"]["arguments"]}
+        for t in job["official"]
+    ] + kept
+    runs = []
+    for _, solution in trusted:
+        results = []
+        for test in tests:
+            started = time.perf_counter()
+            try:
+                solution.play(test["operations"], test["arguments"], limit)
+                results.append({"status": "ok", "ms": (time.perf_counter() - started) * 1000})
+            except _Timeout:
+                results.append({"status": "timeout"})
+            except BaseException as error:
+                results.append({"status": "crash", "error": f"{type(error).__name__}"})
+        runs.append({"results": results})
+    # All solutions share the process: each gets the whole peak, which can only raise the limit.
+    peak = max(_peak_kb() - baseline, 0)
+    for run in runs:
+        run["peakKb"] = peak
+    print(
+        json.dumps(
+            {
+                "loadErrors": errors,
+                "trusted": [index for index, _ in trusted],
+                "tests": kept,
+                "runs": runs,
+            }
+        ),
+        file=real_out,
+    )
 
 
 main()

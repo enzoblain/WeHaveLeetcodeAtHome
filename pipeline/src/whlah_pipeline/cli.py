@@ -9,7 +9,7 @@ from pathlib import Path
 from .build import build
 from .dataset import download
 from .doocs import download as download_doocs
-from .doocs import load_solutions
+from .doocs import load_solutions, readmes
 from .outputs import checker_outputs
 
 
@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or _home() / "data"
     download(source)
     solutions = None
+    pages = None
     if not args.no_differential:
         doocs = args.doocs or source / "doocs"
         download_doocs(doocs)
@@ -60,7 +61,9 @@ def main(argv: list[str] | None = None) -> int:
         def solutions(problem_id: int) -> list[str]:
             return load_solutions(doocs, problem_id)
 
-    report = build(source, out, args.limit, solutions)
+        pages = readmes(doocs)
+
+    report = build(source, out, args.limit, solutions, pages)
     print(f"{report.converted} problems written to {out}")
     share = 100 * report.with_examples / report.converted if report.converted else 0
     print(
@@ -88,6 +91,10 @@ def main(argv: list[str] | None = None) -> int:
         f"{sum(p['count'] for p in report.uniqueness_dropped)} tests broke the uniqueness "
         f"their statement promises in {len(report.uniqueness_dropped)} problems; "
         f"{len(report.uniqueness_unchecked)} promises are not checked"
+    )
+    print(
+        f"{len(report.design)} design problems from doocs, "
+        f"{sum(p['generated'] for p in report.design)} generated tests"
     )
     modes = ", ".join(f"{count} {mode}" for mode, count in sorted(report.modes.items()))
     print(f"comparison modes: {modes or 'none'}")
