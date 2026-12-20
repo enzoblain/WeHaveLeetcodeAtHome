@@ -6,6 +6,7 @@ mod compare;
 mod cpp;
 mod docker;
 mod fetch;
+mod haskell;
 mod home;
 mod index;
 mod language;

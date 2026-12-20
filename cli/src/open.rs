@@ -372,21 +372,21 @@ mod tests {
 
     #[test]
     fn a_language_not_written_yet_is_a_clear_error() {
-        let data = example_data("haskell");
+        let data = example_data("unwritten");
         let home = data.parent().unwrap().to_path_buf();
-        let work = temp("haskell-work");
-        let haskell = language::by_id("haskell");
+        let work = temp("unwritten-work");
+        let unwritten = Some(&language::UNWRITTEN);
         assert_eq!(
-            open_with(&home, &work, 1, haskell),
-            Err("Haskell is not available yet".into())
+            open_with(&home, &work, 1, unwritten),
+            Err("Cobol is not available yet".into())
         );
         assert!(listing(&work).is_empty());
-        let err = runner::test_with(&NoCompile, &home, &work, 1, haskell).unwrap_err();
-        assert_eq!(err, "Haskell is not available yet");
-        fs::write(work.join("0001-two-sum.hs"), "main = pure ()").unwrap();
+        let err = runner::test_with(&NoCompile, &home, &work, 1, unwritten).unwrap_err();
+        assert_eq!(err, "Cobol is not available yet");
+        fs::write(work.join("0001-two-sum.cob"), "STOP RUN.").unwrap();
         assert_eq!(
-            close_in(&home, &work, 1),
-            Err("Haskell is not available yet".into())
+            close_with(&home, &work, 1, unwritten),
+            Err("Cobol is not available yet".into())
         );
         assert!(!home.join("solutions").exists());
     }

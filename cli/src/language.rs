@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::cpp;
+use crate::haskell;
 use crate::ocaml;
 use crate::odin;
 use crate::problem::Problem;
@@ -108,6 +109,15 @@ fn cpp_harness(problem: &Problem) -> Result<HarnessFiles, String> {
     ])
 }
 
+fn haskell_harness(problem: &Problem) -> Result<HarnessFiles, String> {
+    let mut files: HarnessFiles = haskell::STATIC_FILES
+        .iter()
+        .map(|(name, text)| (*name, text.to_string()))
+        .collect();
+    files.push((haskell::MAIN_FILE, haskell::harness(problem)?));
+    Ok(files)
+}
+
 fn ocaml_harness(problem: &Problem) -> Result<HarnessFiles, String> {
     let mut files: HarnessFiles = ocaml::STATIC_FILES
         .iter()
@@ -123,6 +133,16 @@ fn compiled_program(out: &Path, tests: &Path) -> Vec<String> {
         tests.display().to_string(),
     ]
 }
+
+/// A language without an adapter, for the tests of that case: every real one is written.
+#[cfg(test)]
+pub static UNWRITTEN: Language = Language {
+    name: "Cobol",
+    id: "cobol",
+    flags: &["cobol"],
+    extension: "cob",
+    adapter: None,
+};
 
 /// Every language, Odin first: it is the default when nothing else decides.
 pub static LANGUAGES: [Language; 6] = [
@@ -191,7 +211,15 @@ pub static LANGUAGES: [Language; 6] = [
         id: "haskell",
         flags: &["hs", "haskell"],
         extension: "hs",
-        adapter: None,
+        adapter: Some(Adapter {
+            starter: haskell::starter,
+            harness: haskell_harness,
+            dockerfile: include_str!("../../adapters/haskell/Dockerfile"),
+            compile: haskell::compile,
+            run: compiled_program,
+            check: &["ghc", "--version"],
+            toolchain: "GHC 9.4 or later (`ghc`)",
+        }),
     },
     Language {
         name: "OCaml",
@@ -305,12 +333,12 @@ mod tests {
 
     #[test]
     fn a_language_not_written_yet_says_so() {
-        let haskell = by_id("haskell").unwrap();
         assert_eq!(
-            haskell.adapter().err().as_deref(),
-            Some("Haskell is not available yet")
+            UNWRITTEN.adapter().err().as_deref(),
+            Some("Cobol is not available yet")
         );
         assert!(default().adapter().is_ok());
+        assert!(LANGUAGES.iter().all(|l| l.adapter().is_ok()));
     }
 
     #[test]
