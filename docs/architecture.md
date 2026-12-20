@@ -18,7 +18,7 @@ flowchart LR
 
 - `pipeline/` (Python) converts and cleans the dataset into the normalized format.
 - `cli/` (Rust) reads it, compares outputs and prints verdicts.
-- `adapters/<language>/` turns a neutral signature into a starter file, and provides a harness that reads JSON inputs, calls the solution and writes JSON outputs.
+- `adapters/<language>/` turns a neutral signature into a starter file, and provides a harness that reads JSON inputs, calls the solution and writes JSON outputs. For Odin, the translation lives in the CLI (`cli/src/odin.rs`, used by `whlah open`) and its conventions in [`adapters/odin/README.md`](../adapters/odin/README.md): one answer file in `package solution`, snake_case procedures, node structs in the starter file, and a struct with `<class>_create` and `<class>_<method>` procedures for design problems.
 - `schema/` holds the JSON Schemas of the format, the contract between the others. A change to it updates the pipeline and the CLI in the same pull request.
 
 ## Data layout

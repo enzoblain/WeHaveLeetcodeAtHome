@@ -2,7 +2,7 @@
 
 > A local LeetCode in the terminal: cleaned test data, Markdown problem sheets, ready-to-fill solution files and a sandboxed runner that judges correctness, time and memory.
 
-**Status: early development.** The data pipeline and the catalogue commands (`fetch`, `search`, `random`, `show`, `clean`, `reset`) work; solving and judging (`open`, `close`, `test`, `stats`) are still planned. See the [roadmap](docs/roadmap.md).
+**Status: early development.** The data pipeline and the catalogue commands (`fetch`, `search`, `random`, `show`, `clean`, `reset`) work, and `open` creates Odin starter files; saving and judging (`close`, `test`, `stats`) are still planned. See the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -20,7 +20,7 @@ Commands marked *planned* do not exist yet.
 | `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine |
 | `whlah random --difficulty easy` | Pick a random problem, with the same filters as `search` |
 | `whlah show <n>` | Open the problem sheet in your editor |
-| `whlah open <n>` | *Planned.* Bring back your saved answer, or create a starter file with the right signature |
+| `whlah open <n>` | Create the Odin starter file (`0001-two-sum.odin`) in the current folder, with the procedure to fill in; an existing file is left unchanged. Restoring your saved answer is *planned* |
 | `whlah close <n>` | *Planned.* Save your answer and remove it from the current folder |
 | `whlah test <n>` | *Planned.* Run every test in a Docker sandbox, report the verdict and save your code |
 | `whlah test <n> --local` | *Planned.* Same, without a container |
