@@ -796,7 +796,7 @@ mod variants {
         all_variants(&Docker, true);
     }
 
-    /// The reference solutions of `adapters/odin/reference/` (20 problems) are accepted within
+    /// The reference solutions of `adapters/odin/reference/` (21 problems) are accepted within
     /// the calibrated limits of the data built by `whlah fetch`.
     fn references_pass(backend: &dyn Backend) {
         let real = home::home().unwrap().join("data");

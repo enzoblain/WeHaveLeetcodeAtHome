@@ -80,7 +80,7 @@ The harness calls the constructor for the first operation of a test, then the me
 
 Two files, both in `package solution`, are assembled with the answer file:
 
-- `harness/runtime.odin` (static, `odin::RUNTIME` in the CLI): converts JSON to Odin values and back (`int`, `f64`, `bool`, `string`, slices, list and tree nodes; trees are level-order arrays with `null` gaps) and reads the tests file. It never names `ListNode` or `TreeNode`.
+- `harness/runtime.odin` (static, `odin::RUNTIME` in the CLI): converts JSON to Odin values and back (`int`, `f64`, `bool`, `string`, slices, list and tree nodes; trees are level-order arrays with `null` gaps) and reads the tests file, parsing integers as `i64` so values above 2^53 stay exact. It never names `ListNode` or `TreeNode`.
 - `main.odin` (generated per problem by `odin::harness`): calls the procedures described above.
 
 The built program takes the path of `tests.json` as its only argument and prints one JSON line per test on its standard output, in order, as soon as the test finishes:
@@ -93,7 +93,7 @@ The built program takes the path of `tests.json` as its only argument and prints
 
 The answer may print for debugging. Before the first test, `whlah_load` keeps a copy of the standard output for the result lines and points file descriptor 1 at stderr, so whatever the answer prints (`fmt.println`, libc `printf`) goes to stderr and never mixes with the results. The CLI keeps the last 64 KB of stderr and shows it only with a Runtime Error, where it comes before the crash message; with any other verdict it is dropped.
 
-`reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache) and for 17 other problems of the catalogue. They are the answer file in the tests below and are never shown to users.
+`reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache) and for 18 other problems of the catalogue. They are the answer file in the tests below and are never shown to users.
 
 ## Running in Docker
 
@@ -135,6 +135,6 @@ cargo test reference_solutions_produce_the_expected_outputs -- --ignored   # bui
 cargo test trees_and_in_place_parameters_round_trip -- --ignored   # tree and in-place conversions
 ```
 
-`cargo test reference_solutions_pass -- --ignored` runs the 20 catalogue references against the calibrated limits of the data built by `whlah fetch` (in Docker, and with the local compiler for the time limit); `cargo test docker_gives_the_six_verdicts -- --ignored` runs the six variants through Docker (it needs Docker running); `the_pipeline_gives_the_verdicts_without_a_container` runs the same variants with the local compiler, without the memory case.
+`cargo test reference_solutions_pass -- --ignored` runs the 21 catalogue references against the calibrated limits of the data built by `whlah fetch` (in Docker, and with the local compiler for the time limit); `cargo test docker_gives_the_six_verdicts -- --ignored` runs the six variants through Docker (it needs Docker running); `the_pipeline_gives_the_verdicts_without_a_container` runs the same variants with the local compiler, without the memory case.
 
 The `odin` CI job installs a pinned Odin release and runs every ignored test except the ones that need data built by `whlah fetch` (the sampled catalogue and the reference solutions against the calibrated limits).
