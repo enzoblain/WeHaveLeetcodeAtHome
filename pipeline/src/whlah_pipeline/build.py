@@ -103,7 +103,9 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
         raise Unconvertible(str(error)) from error
     if not tests:
         raise Unconvertible(f"no test converts, first reason: {dropped[0] if dropped else 'none'}")
-    examples = parse_examples(record.get("problem_description", ""), signature)
+    examples = parse_examples(
+        record.get("problem_description", ""), signature, record["question_id"]
+    )
     tests = merge_examples(tests, examples)
     slug = record["task_id"]
     problem = {

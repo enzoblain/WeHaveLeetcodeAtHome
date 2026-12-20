@@ -737,6 +737,52 @@ def _grid_layout(n: int, edges: list) -> bool:
     return touching == {frozenset(e) for e in edges}
 
 
+def _complete(level_order: list | None) -> bool:
+    """Whether a level-order tree is complete: every level full but the last, filled from the
+    left, so no node follows a missing one in breadth-first order."""
+    tree = _tree(level_order)
+    if tree is None:
+        return False
+    _, left, right = tree
+    slots = [child is not None for pair in zip(left, right, strict=True) for child in pair]
+    while slots and not slots[-1]:
+        slots.pop()
+    return all(slots)
+
+
+def _set_mismatch(nums: list) -> bool:
+    """1..n with one value repeated in place of one missing value."""
+    counts = Counter(nums)
+    return _ints(nums, 1, len(nums)) and sorted(counts.values()) == [1] * (len(nums) - 2) + [2]
+
+
+def _n_repeated(nums: list) -> bool:
+    """2n values: n + 1 distinct ones, one of them n times."""
+    counts = Counter(nums)
+    half = len(nums) // 2
+    return len(nums) % 2 == 0 and len(counts) == half + 1 and max(counts.values()) == half
+
+
+def _progression_minus_one(arr: list) -> bool:
+    """An arithmetic progression with one value, neither the first nor the last, removed."""
+    total = arr[-1] - arr[0] if len(arr) >= 3 else None
+    if total is None or total % len(arr):
+        return False
+    step = total // len(arr)
+    gaps = [b - a for a, b in zip(arr, arr[1:], strict=False)]
+    if step == 0:
+        return not any(gaps)
+    return sorted(gaps) == sorted([step] * (len(gaps) - 1) + [2 * step])
+
+
+def _goal_command(text: str) -> bool:
+    return re.fullmatch(r"(?:G|\(\)|\(al\))+", text) is not None
+
+
+def _nested_parentheses(text: str) -> bool:
+    return re.fullmatch(r"[a-z()]*", text) is not None and _balanced(text)
+
+
 # Guarantees a statement gives on top of its bounds, often that a valid answer exists. A
 # checker relies on them, so they apply whether or not the Constraints section was parsed.
 PROMISES: dict[int, list[Clause]] = {
@@ -795,6 +841,35 @@ PROMISES: dict[int, list[Clause]] = {
     2097: [("a valid arrangement exists", lambda i: _euler_path(i["pairs"]))],
     2122: [("a valid original array exists", lambda i: _recoverable(i["nums"]))],
     3311: [("the edges form a grid", lambda i: _grid_layout(i["n"], i["edges"]))],
+    # Promises that make the answer unique: tests breaking them split the doocs solutions.
+    151: [
+        ("s has letters, digits and spaces", lambda i: re.fullmatch(r"[A-Za-z0-9 ]+", i["s"])),
+        ("s has at least one word", lambda i: i["s"].strip()),
+    ],
+    222: [("the tree is complete", lambda i: _complete(i["root"]))],
+    742: [
+        (
+            "root is a tree of unique values holding k",
+            lambda i: (
+                _tree(i["root"]) is not None
+                and len(set(_nodes(i["root"]))) == len(_nodes(i["root"]))
+                and i["k"] in _nodes(i["root"])
+            ),
+        )
+    ],
+    645: [("nums is 1..n with one value repeated", lambda i: _set_mismatch(i["nums"]))],
+    779: [
+        ("1 <= n <= 30", lambda i: _between(i["n"], 1, 30)),
+        ("1 <= k <= 2**(n - 1)", lambda i: _between(i["k"], 1, 2 ** (i["n"] - 1))),
+    ],
+    961: [("n + 1 values, one of them n times", lambda i: _n_repeated(i["nums"]))],
+    1190: [
+        ("s has lowercase letters and balanced parentheses", lambda i: _nested_parentheses(i["s"]))
+    ],
+    1228: [
+        ("arr is a progression missing one inner value", lambda i: _progression_minus_one(i["arr"]))
+    ],
+    1678: [("command is made of G, () and (al)", lambda i: _goal_command(i["command"]))],
 }
 
 
