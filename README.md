@@ -17,8 +17,8 @@ Planned commands:
 | Command | What it does |
 |---|---|
 | `whlah fetch [--limit N]` | Build the local problem data into `~/.whlah/data/` (runs the pipeline; `--limit` converts only N problems) |
-| `whlah search --tag dp --difficulty medium` | Find problems by tag, category, difficulty or text |
-| `whlah random --difficulty easy` | Pick a problem |
+| `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine |
+| `whlah random --difficulty easy` | Pick a random problem, with the same filters as `search` |
 | `whlah show <n>` | Open the problem sheet in your editor |
 | `whlah open <n>` | Bring back your saved answer, or create a starter file with the right signature |
 | `whlah close <n>` | Save your answer and remove it from the current folder |

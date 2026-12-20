@@ -3,16 +3,45 @@
 mod fetch;
 mod home;
 mod index;
+mod search;
 
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = "whlah", version, about = "A local LeetCode in the terminal")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// Filters shared by `search` and `random`.
+#[derive(Args)]
+struct FilterArgs {
+    /// Keep problems with this tag (`dp` means dynamic-programming)
+    #[arg(long)]
+    tag: Option<String>,
+    /// Keep problems in this category
+    #[arg(long)]
+    category: Option<String>,
+    /// Keep problems of this difficulty: easy, medium or hard
+    #[arg(long)]
+    difficulty: Option<String>,
+    /// Keep problems whose title, slug or number contains this text
+    #[arg(long)]
+    text: Option<String>,
+}
+
+impl From<FilterArgs> for search::Filters {
+    fn from(a: FilterArgs) -> Self {
+        Self {
+            tag: a.tag,
+            category: a.category,
+            difficulty: a.difficulty,
+            text: a.text,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -23,12 +52,18 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
     },
+    /// List the problems matching the filters
+    Search(FilterArgs),
+    /// Print one random problem among those matching the filters
+    Random(FilterArgs),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Fetch { limit } => fetch::run(limit),
+        Command::Search(f) => search::search(&f.into()),
+        Command::Random(f) => search::random(&f.into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
