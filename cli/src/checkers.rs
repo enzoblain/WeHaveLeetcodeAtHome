@@ -152,6 +152,23 @@ const CHECKERS: &[(&str, Check)] = &[
         unequal_groups_ii,
     ),
     ("construct-2d-grid-matching-graph-layout", grid_layout),
+    (
+        "convert-sorted-array-to-binary-search-tree",
+        sorted_array_to_bst,
+    ),
+    (
+        "convert-sorted-list-to-binary-search-tree",
+        sorted_list_to_bst,
+    ),
+    ("closest-leaf-in-a-binary-tree", closest_leaf),
+    ("stamping-the-sequence", stamping_the_sequence),
+    ("reformat-the-string", reformat_the_string),
+    (
+        "find-valid-matrix-given-row-and-column-sums",
+        matrix_from_sums,
+    ),
+    ("maximum-split-of-positive-even-integers", even_split),
+    ("linked-list-frequency", linked_list_frequency),
 ];
 
 /// Whether a checker with this name is built in.
@@ -1635,6 +1652,135 @@ fn grid_layout(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
     Some(touching == edges)
 }
 
+/// A height-balanced binary search tree holding exactly the given sorted values.
+fn balanced_bst_of(values: &[i64], actual: &Value) -> Option<bool> {
+    let tree = Tree::decode(actual)?;
+    Some(tree.balanced() && tree.inorder() == values)
+}
+
+fn sorted_array_to_bst(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    balanced_bst_of(&ints(&input["nums"])?, actual)
+}
+
+fn sorted_list_to_bst(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    balanced_bst_of(&ints(&input["head"])?, actual)
+}
+
+/// Edges from the node valued `from` to every node, or `None` when no node has that value.
+fn distances_from(tree: &Tree, from: i64) -> Option<Vec<Option<usize>>> {
+    let start = tree.val.iter().position(|&v| v == from)?;
+    let mut links = vec![Vec::new(); tree.val.len()];
+    for node in 0..tree.val.len() {
+        for child in [tree.left[node], tree.right[node]].into_iter().flatten() {
+            links[node].push(child);
+            links[child].push(node);
+        }
+    }
+    let mut distance = vec![None; tree.val.len()];
+    distance[start] = Some(0);
+    let mut queue = std::collections::VecDeque::from([start]);
+    while let Some(node) = queue.pop_front() {
+        for &next in &links[node] {
+            if distance[next].is_none() {
+                distance[next] = Some(distance[node]? + 1);
+                queue.push_back(next);
+            }
+        }
+    }
+    Some(distance)
+}
+
+/// A leaf as close to node `k` as the expected one (values are unique, so a value is a node).
+fn closest_leaf(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
+    let tree = Tree::decode(&input["root"])?;
+    let distance = distances_from(&tree, int(&input["k"])?)?;
+    let leaf_distance = |value: i64| {
+        let node = tree.val.iter().position(|&v| v == value)?;
+        let leaf = tree.left[node].is_none() && tree.right[node].is_none();
+        leaf.then_some(distance[node]?)
+    };
+    let best = leaf_distance(int(expected)?)?;
+    Some(leaf_distance(int(actual)?) == Some(best))
+}
+
+/// Stamps, in order, that turn a blank string into the target within 10 * target.length moves.
+fn stamping_the_sequence(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
+    if let Some(same) = no_answer(expected, actual) {
+        return Some(same);
+    }
+    let stamp = text(&input["stamp"])?.as_bytes();
+    let target = text(&input["target"])?.as_bytes();
+    let moves = ints(actual)?;
+    if moves.len() > 10 * target.len() || stamp.len() > target.len() {
+        return Some(false);
+    }
+    let mut built = vec![None; target.len()];
+    for at in moves {
+        let Some(at) = usize::try_from(at)
+            .ok()
+            .filter(|&a| a + stamp.len() <= target.len())
+        else {
+            return Some(false);
+        };
+        for (slot, &c) in built[at..].iter_mut().zip(stamp) {
+            *slot = Some(c);
+        }
+    }
+    Some(built.iter().zip(target).all(|(b, &t)| *b == Some(t)))
+}
+
+/// The input's characters with letters and digits alternating, or "" when none exists.
+fn reformat_the_string(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
+    if let Some(same) = no_answer(expected, actual) {
+        return Some(same);
+    }
+    let got = text(actual)?;
+    let digits: Vec<bool> = got.chars().map(|c| c.is_ascii_digit()).collect();
+    Some(same_letters(text(&input["s"])?, got) && digits.windows(2).all(|w| w[0] != w[1]))
+}
+
+/// A matrix of non-negative integers with the given row and column sums.
+fn matrix_from_sums(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let (rows, cols) = (ints(&input["rowSum"])?, ints(&input["colSum"])?);
+    let grid = int_rows(actual)?;
+    if grid.len() != rows.len() || grid.iter().any(|r| r.len() != cols.len()) {
+        return Some(false);
+    }
+    let col_sum = |c: usize| grid.iter().map(|r| r[c]).sum::<i64>();
+    Some(
+        grid.iter().flatten().all(|&v| v >= 0)
+            && grid
+                .iter()
+                .zip(&rows)
+                .all(|(r, &s)| r.iter().sum::<i64>() == s)
+            && cols.iter().enumerate().all(|(c, &s)| col_sum(c) == s),
+    )
+}
+
+/// As many distinct positive even integers as the expected split, summing to finalSum.
+fn even_split(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
+    if let Some(same) = no_answer(expected, actual) {
+        return Some(same);
+    }
+    let parts = ints(actual)?;
+    Some(
+        parts.len() == ints(expected)?.len()
+            && parts.iter().all(|&p| p > 0 && p % 2 == 0)
+            && parts.iter().collect::<HashSet<_>>().len() == parts.len()
+            && parts.iter().sum::<i64>() == int(&input["finalSum"])?,
+    )
+}
+
+/// The frequency of each distinct value of the list, in any order.
+fn linked_list_frequency(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let mut counts: HashMap<i64, i64> = HashMap::new();
+    for v in ints(&input["head"])? {
+        *counts.entry(v).or_default() += 1;
+    }
+    let frequencies: Vec<i64> = counts.into_values().collect();
+    Some(same_multiset(&ints(actual)?, &frequencies))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3106,5 +3252,225 @@ mod tests {
             "checkers without a problem: {missing:?}"
         );
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn sorted_array_and_list_to_bst() {
+        let nums = json!({"nums": [-10, -3, 0, 5, 9]});
+        let expected = json!([0, -3, 9, -10, null, 5]);
+        for actual in [expected.clone(), json!([0, -10, 5, null, -3, null, 9])] {
+            assert!(ok(
+                "convert-sorted-array-to-binary-search-tree",
+                nums.clone(),
+                expected.clone(),
+                actual
+            ));
+        }
+        // Not balanced, then not the same values.
+        assert!(!ok(
+            "convert-sorted-array-to-binary-search-tree",
+            nums.clone(),
+            expected.clone(),
+            json!([-10, null, -3, null, 0, null, 5, null, 9])
+        ));
+        assert!(!ok(
+            "convert-sorted-array-to-binary-search-tree",
+            nums,
+            expected.clone(),
+            json!([0, -3, 9, -10, null, 6])
+        ));
+        let head = json!({"head": [1, 3]});
+        assert!(ok(
+            "convert-sorted-list-to-binary-search-tree",
+            head.clone(),
+            json!([3, 1]),
+            json!([1, null, 3])
+        ));
+        assert!(!ok(
+            "convert-sorted-list-to-binary-search-tree",
+            head,
+            json!([3, 1]),
+            json!([1, 3])
+        ));
+    }
+
+    #[test]
+    fn closest_leaf() {
+        let input = json!({"root": [1, 3, 2], "k": 1});
+        assert!(ok(
+            "closest-leaf-in-a-binary-tree",
+            input.clone(),
+            json!(2),
+            json!(3)
+        ));
+        assert!(!ok(
+            "closest-leaf-in-a-binary-tree",
+            input.clone(),
+            json!(2),
+            json!(1)
+        ));
+        assert!(!ok(
+            "closest-leaf-in-a-binary-tree",
+            input,
+            json!(2),
+            json!(7)
+        ));
+        let deep = json!({"root": [1, 2, 3, 4, null, null, null, 5, null, 6], "k": 2});
+        assert!(ok(
+            "closest-leaf-in-a-binary-tree",
+            deep.clone(),
+            json!(3),
+            json!(3)
+        ));
+        assert!(!ok(
+            "closest-leaf-in-a-binary-tree",
+            deep,
+            json!(3),
+            json!(6)
+        ));
+    }
+
+    #[test]
+    fn stamping_the_sequence() {
+        let input = json!({"stamp": "abc", "target": "ababc"});
+        for actual in [json!([0, 2]), json!([1, 0, 2])] {
+            assert!(ok(
+                "stamping-the-sequence",
+                input.clone(),
+                json!([0, 2]),
+                actual
+            ));
+        }
+        for actual in [
+            json!([2, 0]),
+            json!([0, 3]),
+            json!([]),
+            Value::from(vec![0; 51]),
+        ] {
+            assert!(!ok(
+                "stamping-the-sequence",
+                input.clone(),
+                json!([0, 2]),
+                actual
+            ));
+        }
+        let impossible = json!({"stamp": "abc", "target": "abd"});
+        assert!(ok(
+            "stamping-the-sequence",
+            impossible.clone(),
+            json!([]),
+            json!([])
+        ));
+        assert!(!ok(
+            "stamping-the-sequence",
+            impossible,
+            json!([]),
+            json!([0])
+        ));
+    }
+
+    #[test]
+    fn reformat_the_string() {
+        let input = json!({"s": "a0b1c2"});
+        for actual in ["0a1b2c", "a0b1c2", "c2a0b1"] {
+            assert!(ok(
+                "reformat-the-string",
+                input.clone(),
+                json!("0a1b2c"),
+                json!(actual)
+            ));
+        }
+        for actual in ["ab012c", "a0b1c3", ""] {
+            assert!(!ok(
+                "reformat-the-string",
+                input.clone(),
+                json!("0a1b2c"),
+                json!(actual)
+            ));
+        }
+        assert!(ok(
+            "reformat-the-string",
+            json!({"s": "leetcode"}),
+            json!(""),
+            json!("")
+        ));
+    }
+
+    #[test]
+    fn matrix_from_sums() {
+        let input = json!({"rowSum": [5, 7, 10], "colSum": [8, 6, 8]});
+        let expected = json!([[0, 5, 0], [6, 1, 0], [2, 0, 8]]);
+        let other = json!([[5, 0, 0], [3, 4, 0], [0, 2, 8]]);
+        assert!(ok(
+            "find-valid-matrix-given-row-and-column-sums",
+            input.clone(),
+            expected.clone(),
+            other
+        ));
+        for actual in [
+            json!([[6, -1, 0], [2, 5, 0], [0, 2, 8]]),
+            json!([[5, 0, 0], [3, 4, 0]]),
+            json!([[5, 0, 0], [3, 4, 0], [0, 2, 9]]),
+        ] {
+            assert!(!ok(
+                "find-valid-matrix-given-row-and-column-sums",
+                input.clone(),
+                expected.clone(),
+                actual
+            ));
+        }
+    }
+
+    #[test]
+    fn even_split() {
+        let input = json!({"finalSum": 28});
+        assert!(ok(
+            "maximum-split-of-positive-even-integers",
+            input.clone(),
+            json!([6, 8, 2, 12]),
+            json!([2, 4, 6, 16])
+        ));
+        for actual in [
+            json!([2, 26]),
+            json!([2, 4, 4, 18]),
+            json!([2, 4, 6, 14]),
+            json!([-2, 4, 6, 20]),
+        ] {
+            assert!(!ok(
+                "maximum-split-of-positive-even-integers",
+                input.clone(),
+                json!([6, 8, 2, 12]),
+                actual
+            ));
+        }
+        assert!(ok(
+            "maximum-split-of-positive-even-integers",
+            json!({"finalSum": 7}),
+            json!([]),
+            json!([])
+        ));
+    }
+
+    #[test]
+    fn linked_list_frequency() {
+        let input = json!({"head": [1, 1, 2, 1, 2, 3]});
+        assert!(ok(
+            "linked-list-frequency",
+            input.clone(),
+            json!([3, 2, 1]),
+            json!([1, 2, 3])
+        ));
+        assert!(!ok(
+            "linked-list-frequency",
+            input.clone(),
+            json!([3, 2, 1]),
+            json!([3, 2])
+        ));
+        assert!(!ok(
+            "linked-list-frequency",
+            input,
+            json!([3, 2, 1]),
+            json!([3, 1, 1])
+        ));
     }
 }
