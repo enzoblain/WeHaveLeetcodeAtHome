@@ -8,7 +8,7 @@
 //! out/harness        compiled program         tests.json                       the tests
 //! ```
 //!
-//! How the program is compiled and run is a [`Backend`] (Docker today).
+//! How the program is compiled and run is a [`Backend`] (Docker, or the local compiler with `--local`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use crate::compare;
 use crate::docker::Docker;
 use crate::home;
 use crate::index;
+use crate::local::Local;
 use crate::odin;
 use crate::open;
 use crate::problem::{self, Limits, Problem};
@@ -329,10 +330,12 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
 
 /// `whlah test <n>`: tests the answer in the current folder and prints the verdict.
 ///
-/// Returns whether the answer was accepted.
-pub fn run(n: u32) -> Result<bool, String> {
+/// Uses the local Odin compiler instead of Docker when `local` is set. Returns whether the
+/// answer was accepted.
+pub fn run(n: u32, local: bool) -> Result<bool, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
-    let verdict = test_in(&Docker, &home::home()?, &cwd, n)?;
+    let backend: &dyn Backend = if local { &Local } else { &Docker };
+    let verdict = test_in(backend, &home::home()?, &cwd, n)?;
     println!("{}", render(&verdict));
     Ok(matches!(verdict, Verdict::Accepted { .. }))
 }
@@ -531,8 +534,6 @@ mod tests {
 #[cfg(test)]
 mod variants {
     use super::*;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -686,81 +687,15 @@ mod variants {
         references_pass(&Docker);
     }
 
-    /// Runs the odin compiler and the program directly: no isolation and no memory limit,
-    /// only to exercise the pipeline where Docker is not available.
-    struct Direct;
-
-    impl Backend for Direct {
-        fn prepare(&self) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn compile(&self, build: &Path) -> Result<Compiled, String> {
-            let out = Command::new("odin")
-                .arg("build")
-                .arg(build.join("src"))
-                .arg(format!("-out:{}", build.join("out/harness").display()))
-                .output()
-                .map_err(|e| e.to_string())?;
-            Ok(if out.status.success() {
-                Compiled::Ok
-            } else {
-                Compiled::Failed(String::from_utf8_lossy(&out.stderr).into_owned())
-            })
-        }
-
-        fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
-            let mut child = Command::new(build.join("out/harness"))
-                .arg(build.join("tests.json"))
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            let started = Instant::now();
-            let budget = Duration::from_millis(limits.time_ms * 4);
-            while child.try_wait().unwrap().is_none() {
-                if started.elapsed() > budget {
-                    child.kill().unwrap();
-                    let out = child.wait_with_output().unwrap();
-                    return Ok(Run {
-                        lines: lines_of(&out.stdout),
-                        end: End::TimedOut,
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let out = child.wait_with_output().unwrap();
-            let end = if out.status.success() {
-                End::Finished
-            } else {
-                End::Crashed {
-                    code: Some(133),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                }
-            };
-            Ok(Run {
-                lines: lines_of(&out.stdout),
-                end,
-            })
-        }
-    }
-
-    fn lines_of(bytes: &[u8]) -> Vec<String> {
-        String::from_utf8_lossy(bytes)
-            .lines()
-            .map(String::from)
-            .collect()
-    }
-
     #[test]
     #[ignore = "needs the odin compiler and the data built by `whlah fetch`"]
     fn reference_solutions_pass_within_the_time_limit_without_a_container() {
-        references_pass(&Direct);
+        references_pass(&Local);
     }
 
     #[test]
     #[ignore = "needs the odin compiler"]
     fn the_pipeline_gives_the_verdicts_without_a_container() {
-        all_variants(&Direct, false);
+        all_variants(&Local, true);
     }
 }

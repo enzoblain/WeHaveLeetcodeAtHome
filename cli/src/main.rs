@@ -6,6 +6,7 @@ mod docker;
 mod fetch;
 mod home;
 mod index;
+mod local;
 mod odin;
 mod open;
 mod problem;
@@ -78,6 +79,9 @@ enum Command {
     Test {
         /// Problem number
         n: u32,
+        /// Run without a container: no isolation, approximate time and memory limits
+        #[arg(long)]
+        local: bool,
     },
     /// Remove build files and caches (keeps data, solutions and history)
     Clean {
@@ -96,8 +100,8 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Test { n } => {
-            return match runner::run(n) {
+        Command::Test { n, local } => {
+            return match runner::run(n, local) {
                 Ok(true) => ExitCode::SUCCESS,
                 // A verdict other than Accepted is not an error of whlah, but scripts can tell.
                 Ok(false) => ExitCode::FAILURE,

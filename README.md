@@ -2,7 +2,7 @@
 
 > A local LeetCode in the terminal: cleaned test data, Markdown problem sheets, ready-to-fill solution files and a sandboxed runner that judges correctness, time and memory.
 
-**Status: early development.** The data pipeline and the catalogue commands (`fetch`, `search`, `random`, `show`, `clean`, `reset`) work, `open` creates Odin starter files and `test` judges an answer in a Docker sandbox; saving and statistics (`close`, `stats`, `test --local`) are still planned. See the [roadmap](docs/roadmap.md).
+**Status: early development.** The data pipeline and the catalogue commands (`fetch`, `search`, `random`, `show`, `clean`, `reset`) work, `open` creates Odin starter files and `test` judges an answer in a Docker sandbox; saving and statistics (`close`, `stats`) are still planned. See the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -22,7 +22,7 @@ Commands marked *planned* do not exist yet.
 | `whlah show <n>` | Open the problem sheet in your editor |
 | `whlah open <n>` | Create the Odin starter file (`0001-two-sum.odin`) in the current folder, with the procedure to fill in; an existing file is left unchanged. Restoring your saved answer is *planned* |
 | `whlah close <n>` | *Planned.* Save your answer and remove it from the current folder |
-| `whlah test <n>` | Compile `0001-two-sum.odin` from the current folder and run every test in a Docker container (no network, bounded CPU and memory), then print the verdict: Accepted, Wrong Answer (with input, expected and got), Time Limit Exceeded, Memory Limit Exceeded, Runtime Error or Compile Error. Needs Docker running; the first run builds the image. Files go to `~/.whlah/build/<n>/`, never to your folder; exit status 0 only when Accepted. Saving your code is *planned* |
+| `whlah test <n>` | Compile `0001-two-sum.odin` from the current folder and run every test in a Docker container (no network, bounded CPU and memory), then print the verdict: Accepted, Wrong Answer (with input, expected and got), Time Limit Exceeded, Memory Limit Exceeded, Runtime Error or Compile Error. Needs Docker running; the first run builds the image. `whlah test <n> --local` skips the container and uses the `odin` compiler on your machine: no isolation, and the time and memory limits are approximate. Files go to `~/.whlah/build/<n>/`, never to your folder; exit status 0 only when Accepted. Saving your code is *planned* |
 | `whlah test <n> --local` | *Planned.* Same, without a container |
 | `whlah clean [--all]` | Empty build files and caches (with `--all`, also the problem data); your answers and history are kept |
 | `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes` |
