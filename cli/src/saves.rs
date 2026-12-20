@@ -43,6 +43,7 @@ fn verdict_name(verdict: &Verdict) -> &'static str {
         Verdict::MemoryLimit { .. } => "memory-limit",
         Verdict::RuntimeError { .. } => "runtime-error",
         Verdict::CompileError { .. } => "compile-error",
+        Verdict::NotJudged { .. } => "not-judged",
     }
 }
 

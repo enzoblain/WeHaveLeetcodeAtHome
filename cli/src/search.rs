@@ -1,9 +1,11 @@
 //! `whlah search` and `whlah random`: filtering the catalogue.
 
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::home;
 use crate::index::{self, Entry};
+use crate::problem::{self, Comparison};
 
 /// The filters shared by `search` and `random`; an empty filter matches everything.
 #[derive(Debug, Default)]
@@ -12,6 +14,8 @@ pub struct Filters {
     pub category: Option<String>,
     pub difficulty: Option<String>,
     pub text: Option<String>,
+    /// Also keep the problems that cannot be judged yet (their checker is not built in).
+    pub all: bool,
 }
 
 /// Lowercases and turns spaces and underscores into dashes, so `Hash Table` equals `hash-table`.
@@ -59,6 +63,23 @@ pub fn filter<'a>(problems: &'a [Entry], filters: &Filters) -> Vec<&'a Entry> {
     problems.iter().filter(|e| filters.matches(e)).collect()
 }
 
+/// Whether the problem needs a checker that is not built in, so `test` cannot judge it.
+///
+/// A problem whose `problem.json` cannot be read stays visible: `test` reports that error.
+fn not_judged(data: &Path, entry: &Entry) -> bool {
+    problem::load(&data.join("problems").join(&entry.folder))
+        .is_ok_and(|p| matches!(p.comparison, Comparison::Checker { .. }))
+}
+
+/// The problems to list: those passing the filters, without the unjudgeable ones unless `all`.
+fn visible<'a>(data: &Path, problems: &'a [Entry], filters: &Filters) -> Vec<&'a Entry> {
+    let mut found = filter(problems, filters);
+    if !filters.all {
+        found.retain(|e| !not_judged(data, e));
+    }
+    found
+}
+
 fn line(entry: &Entry) -> String {
     format!(
         "{:>4}  {:<6}  {}  [{}]",
@@ -71,8 +92,9 @@ fn line(entry: &Entry) -> String {
 
 /// Prints the matching problems, one per line.
 pub fn search(filters: &Filters) -> Result<(), String> {
-    let index = index::load(&home::data_dir()?)?;
-    let found = filter(&index.problems, filters);
+    let data = home::data_dir()?;
+    let index = index::load(&data)?;
+    let found = visible(&data, &index.problems, filters);
     if found.is_empty() {
         return Err("no problem matches these filters".to_string());
     }
@@ -94,8 +116,9 @@ fn pick(seed: u64, len: usize) -> usize {
 
 /// Prints one random problem among those passing the filters.
 pub fn random(filters: &Filters) -> Result<(), String> {
-    let index = index::load(&home::data_dir()?)?;
-    let found = filter(&index.problems, filters);
+    let data = home::data_dir()?;
+    let index = index::load(&data)?;
+    let found = visible(&data, &index.problems, filters);
     if found.is_empty() {
         return Err("no problem matches these filters".to_string());
     }
@@ -109,6 +132,7 @@ pub fn random(filters: &Filters) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn entry(id: u32, title: &str, difficulty: &str, tags: &[&str], cats: &[&str]) -> Entry {
         Entry {
@@ -242,5 +266,38 @@ mod tests {
         let picks: Vec<usize> = (0..50).map(|s| pick(s, 7)).collect();
         assert!(picks.iter().all(|&p| p < 7));
         assert!(picks.iter().any(|&p| p != picks[0]));
+    }
+
+    #[test]
+    fn checker_problems_show_only_with_all() {
+        let data = std::env::temp_dir().join(format!("whlah-search-{}", std::process::id()));
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema/examples");
+        let problems = data.join("problems");
+        fs::create_dir_all(problems.join("0001")).unwrap();
+        fs::create_dir_all(problems.join("0089")).unwrap();
+        let json = fs::read_to_string(example.join("0001-two-sum/problem.json")).unwrap();
+        fs::write(problems.join("0001/problem.json"), &json).unwrap();
+        let checker = json.replace(
+            r#"{ "mode": "unordered", "levels": 1 }"#,
+            r#"{ "mode": "checker", "checker": "x" }"#,
+        );
+        fs::write(problems.join("0089/problem.json"), checker).unwrap();
+        let all = vec![
+            entry(1, "Two Sum", "easy", &[], &[]),
+            entry(89, "Gray Code", "medium", &[], &[]),
+        ];
+        let shown = |all_flag| {
+            let f = Filters {
+                all: all_flag,
+                ..Filters::default()
+            };
+            visible(&data, &all, &f)
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(false), [1]);
+        assert_eq!(shown(true), [1, 89]);
+        fs::remove_dir_all(&data).unwrap();
     }
 }
