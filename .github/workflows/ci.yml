@@ -85,6 +85,7 @@ jobs:
       python: ${{ steps.filter.outputs.python == 'true' && steps.exists.outputs.python == 'true' }}
       rust: ${{ steps.filter.outputs.rust == 'true' && steps.exists.outputs.rust == 'true' }}
       cpp: ${{ steps.filter.outputs.cpp == 'true' && steps.exists.outputs.cpp == 'true' }}
+      ocaml: ${{ steps.filter.outputs.ocaml == 'true' && steps.exists.outputs.ocaml == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -123,6 +124,11 @@ jobs:
               - 'cli/**'
               - 'schema/**'
               - '.github/workflows/**'
+            ocaml:
+              - 'adapters/ocaml/**'
+              - 'cli/**'
+              - 'schema/**'
+              - '.github/workflows/**'
       # A component job runs only once its first task has created the
       # component; until then a workflow change must not fail on it.
       - name: Check which components exist
@@ -135,6 +141,7 @@ jobs:
           echo "python=$([ -f adapters/python/harness/runtime.py ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "rust=$([ -f adapters/rust/harness/runtime.rs ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "cpp=$([ -f adapters/cpp/harness/runtime.hpp ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "ocaml=$([ -f adapters/ocaml/harness/whlah_runtime.ml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # Rust with cargo.
   cli:
@@ -230,8 +237,8 @@ jobs:
           workspaces: cli
       - name: Check generated files and run the reference solutions
         working-directory: cli
-        # The Python, Rust and C++ adapters' tests run in their own jobs.
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python --skip rust --skip cpp
+        # The Python, Rust, C++ and OCaml adapters' tests run in their own jobs.
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python --skip rust --skip cpp --skip ocaml
 
   # The Python adapter: its starters, harness and the six Two Sum verdicts,
   # with the runner's python3 and in the adapter's Docker image.
@@ -285,11 +292,32 @@ jobs:
         working-directory: cli
         run: cargo test --all-targets cpp -- --ignored --skip sampled_catalogue --skip cpp_references_from_the_catalogue
 
+  # The OCaml adapter: its starters, harness and the six Two Sum verdicts, with
+  # OCaml 5.3 from setup-ocaml (plain ocamlopt, no ocamlfind: the fallback
+  # path) and in the adapter's Docker image (ocamlfind and flambda).
+  ocaml:
+    needs: changes
+    if: needs.changes.outputs.ocaml == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: '5.3'
+      - run: opam exec -- ocamlopt -version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Check the starters and run the variants
+        working-directory: cli
+        run: opam exec -- cargo test --all-targets ocaml -- --ignored --skip sampled_catalogue --skip ocaml_references_from_the_catalogue
+
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin, python, rust, cpp]
+    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin, python, rust, cpp, ocaml]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped
