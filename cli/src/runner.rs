@@ -1055,10 +1055,16 @@ mod variants {
     }
 
     /// A compile step that never ends is stopped at the time limit with a Compile Error
-    /// that says so, and nothing keeps running afterwards.
-    fn endless_compile_is_stopped(backend: &dyn Backend, still_running: impl Fn() -> bool) {
+    /// that says so, and nothing keeps running afterwards. `tag` names the test's folder, so
+    /// that the local and the Docker test, which run at the same time, never see each other's
+    /// processes.
+    fn endless_compile_is_stopped(
+        backend: &dyn Backend,
+        tag: &str,
+        still_running: impl Fn() -> bool,
+    ) {
         backend.prepare().unwrap();
-        let (home, user) = setup("endless", &variant("endless"));
+        let (home, user) = setup(tag, &variant("endless"));
         let build = home.join("build/1");
         fs::create_dir_all(&build).unwrap();
         let answer = user.join("0001-two-sum.odin");
@@ -1082,12 +1088,12 @@ mod variants {
     fn an_endless_compile_is_stopped_without_a_container() {
         let leftover = || {
             Command::new("pgrep")
-                .args(["-f", "whlah-variant-.*endless"])
+                .args(["-f", "whlah-variant-.*-endless-local/"])
                 .status()
                 .unwrap()
                 .success()
         };
-        endless_compile_is_stopped(&Local, leftover);
+        endless_compile_is_stopped(&Local, "endless-local", leftover);
     }
 
     #[test]
@@ -1103,10 +1109,10 @@ mod variants {
                         .args(["inspect", "--format", "{{json .HostConfig.Binds}}", id])
                         .output()
                         .unwrap();
-                    String::from_utf8_lossy(&binds.stdout).contains("-endless/")
+                    String::from_utf8_lossy(&binds.stdout).contains("-endless-docker/")
                 })
         };
-        endless_compile_is_stopped(&Docker, leftover);
+        endless_compile_is_stopped(&Docker, "endless-docker", leftover);
     }
 
     #[test]
