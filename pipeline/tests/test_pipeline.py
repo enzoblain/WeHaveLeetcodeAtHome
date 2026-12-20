@@ -352,3 +352,38 @@ def test_every_problem_has_a_category(source: Path, tmp_path: Path):
     build(source, out)
     index = json.loads((out / "index.json").read_text())
     assert all(p["categories"] for p in index["problems"])
+
+
+@pytest.mark.parametrize(
+    ("returns", "statement", "mode"),
+    [
+        # Tolerance wording is a float problem, not several answers (480, 637).
+        ("float", "Answers within 10^-5 of the actual answer will be accepted.", "float"),
+        ("list<float>", "Answers within 10-5 of the actual value will be accepted.", "float"),
+        # 217, 1559: "return true if any ..." has a single answer.
+        ("bool", "Return true if any value appears at least twice in the array.", "exact"),
+        # 349, 350: another order shown in an example is an any-order problem.
+        (
+            "list<int>",
+            "You may return the result in any order. Explanation: [4,9] is also accepted.",
+            "unordered",
+        ),
+        # 2500, 3170: a choice inside the process, not in the answer.
+        ("int", "If multiple such elements exist, delete any of them.", "exact"),
+        ("string", "Return any permutation of s that satisfies this property.", "checker"),
+        ("list<int>", "If there are multiple answers, return any of them.", "checker"),
+        (
+            "list<list<int>>",
+            "If more than one solution exists, any of them will be accepted.",
+            "checker",
+        ),
+        (
+            "list<int>",
+            "Any valid answer that sorts the array will be judged as correct.",
+            "checker",
+        ),
+    ],
+)
+def test_statement_hints_choose_the_mode(returns, statement, mode):
+    tests = [{"input": {}, "output": [1]}]
+    assert detect("p", returns, statement, tests, []).comparison["mode"] == mode

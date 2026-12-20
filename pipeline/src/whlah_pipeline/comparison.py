@@ -17,12 +17,15 @@ SPLIT_SHARE = 0.05
 MIN_SPLIT_TESTS = 2
 
 _ANY_ORDER = re.compile(r"\bin any order\b", re.I)
-# "Return any of them", "any valid answer", "will be accepted"; not "in any order".
+# Phrases about several acceptable answers: "return any of them", "return any permutation",
+# "any valid answer", "any of them will be accepted". Not "return true if any value...", not
+# "delete any of them", and not tolerance wording ("answers within 10^-5 ... will be accepted")
+# nor "[4,9] is also accepted", which only shows another order.
 _SEVERAL_ANSWERS = re.compile(
-    r"\b(?:return|output)\s+(?:\w+\s+){0,3}?any\b(?!\s+order)"
-    r"|\bany\s+of\s+them\b"
-    r"|\bany\s+(?:one|valid|possible|such)\b(?!\s+order)"
-    r"|\b(?:will\s+be|is|are)\s+(?:also\s+)?accepted\b",
+    r"\bany\s+(?:one\s+)?of\s+them\s+(?:will\s+be|is|are|would\s+be)\s+(?:\w+\s+)?"
+    r"(?:correct|accepted|valid)\b"
+    r"|\b(?:return|output|print)\s+any\b(?!\s+order)"
+    r"|\bany\s+(?:valid|possible|correct)\s+(?:answers?|solutions?|results?|outputs?)\b",
     re.I,
 )
 
@@ -126,6 +129,8 @@ def detect(
     Of the candidate modes, the strictest one that explains as many outputs as the loosest wins:
     a test that still disagrees is a bad test, left to the differential cleaning.
     """
+    if "float" in returns:
+        return Detection(lenient(returns))
     if _SEVERAL_ANSWERS.search(statement):
         return Detection({"mode": "checker", "checker": slug}, "the statement accepts any answer")
     candidates = _candidates(returns, bool(_ANY_ORDER.search(statement)))

@@ -111,7 +111,7 @@ For design problems the mode applies to each operation's output.
 
 **Detection.** The pipeline chooses the mode of each problem (`pipeline/src/whlah_pipeline/comparison.py`):
 - a return type holding a float gets `float` with tolerance `1e-5`;
-- a statement accepting any answer ("return any of them", "any valid answer", "will be accepted") gets `checker`, named after the slug;
+- otherwise a statement accepting several answers ("return any permutation", "return any of them", "any valid answer", "any of them will be accepted") gets `checker`, named after the slug; tolerance wording ("answers within 10^-5 ... will be accepted"), "return true if any ..." and an example's "[4,9] is also accepted" do not count;
 - otherwise, of `exact` and `unordered` 1 up to the list depth of the return type, the strictest mode under which the trusted solutions fail as few tests as under the loosest one wins; a statement saying "in any order" rules out `exact`. The tests still failing are bad tests, left to the differential cleaning;
 - trusted solutions giving different outputs on at least 2 tests and 5% of them, or solutions that run the official examples without crashing while none reproduces them, also mean `checker`.
 
