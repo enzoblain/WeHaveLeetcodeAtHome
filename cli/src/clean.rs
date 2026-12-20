@@ -9,7 +9,7 @@ use crate::home;
 /// Folders that `clean` empties: build output and downloaded caches.
 const DISPOSABLE: [&str; 2] = ["build", "cache"];
 
-/// Folder that only `clean --all` also removes.
+/// Folder that only `clean --data` also removes.
 const DATA: &str = "data";
 
 /// Word the user must type to confirm `reset`.
@@ -77,10 +77,10 @@ fn remove_folders(home: &Path, user: Option<&Path>, names: &[&str]) -> Result<()
     Ok(())
 }
 
-/// Empties build files and caches; with `all`, also the problem data.
-pub fn clean_in(home: &Path, user: Option<&Path>, all: bool) -> Result<(), String> {
+/// Empties build files and caches; with `data`, also the problem data.
+pub fn clean_in(home: &Path, user: Option<&Path>, data: bool) -> Result<(), String> {
     let mut names = DISPOSABLE.to_vec();
-    if all {
+    if data {
         names.push(DATA);
     }
     remove_folders(home, user, &names)
@@ -106,10 +106,10 @@ fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// `whlah clean [--all]`.
-pub fn clean(all: bool) -> Result<(), String> {
+/// `whlah clean [--data]`.
+pub fn clean(data: bool) -> Result<(), String> {
     let home = home::home()?;
-    clean_in(&home, user_home().as_deref(), all)?;
+    clean_in(&home, user_home().as_deref(), data)?;
     println!("cleaned {}", home.display());
     Ok(())
 }
@@ -120,7 +120,7 @@ fn confirmed(input: &mut impl BufRead) -> bool {
     input.read_line(&mut line).is_ok() && line.trim() == CONFIRMATION
 }
 
-/// `whlah reset [--yes]`: asks the user to type `reset` unless `yes` is set.
+/// `whlah reset [-y]`: asks the user to type `reset` unless `yes` is set.
 pub fn reset(yes: bool) -> Result<(), String> {
     let home: PathBuf = home::home()?;
     if !yes {
@@ -172,8 +172,8 @@ mod tests {
     }
 
     #[test]
-    fn clean_all_keeps_solutions_and_history() {
-        let home = fake_home("all");
+    fn clean_data_keeps_solutions_and_history() {
+        let home = fake_home("data");
         clean_in(&home, None, true).unwrap();
         assert!(!exists(&home, "data") && !exists(&home, "build") && !exists(&home, "cache"));
         for kept in ["solutions", "history", "stats.json"] {
