@@ -112,6 +112,28 @@ def test_ties_make_top_k_closest_points_and_most_frequent_ambiguous():
     assert CHECKS[2190].count({"nums": [1, 2, 1, 2, 1, 3], "key": 1}) == 1
 
 
+SUDOKU = [
+    "53..7....",
+    "6..195...",
+    ".98....6.",
+    "8...6...3",
+    "4..8.3..1",
+    "7...2...6",
+    ".6....28.",
+    "...419..5",
+    "....8..79",
+]
+
+
+def test_sudoku_boards_count_their_completions():
+    board = [list(row) for row in SUDOKU]
+    assert CHECKS[37].count({"board": board}) == 1
+    assert CHECKS[37].count({"board": [["."] * 9 for _ in range(9)]}) == 2
+    clash = [row[:] for row in board]
+    clash[0][2] = "5"
+    assert CHECKS[37].count({"board": clash}) == 0
+
+
 def test_tests_breaking_the_promise_are_dropped_but_official_examples_kept():
     tests = [
         {"input": {"nums": [2, 7, 11], "target": 9}, "output": [0, 1], "official": True},
