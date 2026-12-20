@@ -107,12 +107,15 @@ _LENGTH_SUBJECT = re.compile(
 _DEPTH = re.compile(r"^(?:the\s+)?(?:depth|height)\s+of\s+the\s+(?:binary\s+)?tree$", re.I)
 _LEADING_ZERO = re.compile(
     r"^(?:both\s+)?(.+?)\s+(?:do(?:es)?\s*n[o']?t\s+(?:contain|have)|ha(?:s|ve)\s+no|contains?\s+no"
-    r"|will\s+not\s+have)\s+(?:any\s+)?(?:leading\s+zeros?|zeros?\s+at\s+the\s+(?:start|beginning))\b",
+    r"|will\s+not\s+have)\s+(?:any\s+)?(?:leading\s+(?:zeros?|0'?s)|zeros?\s+at\s+the\s+(?:start|beginning))\b",
     re.I,
 )
 _TRIMMED = re.compile(
-    r"^(?:both\s+)?(.+?)\s+(?:do(?:es)?\s*n[o']?t\s+(?:contain|have)|ha(?:s|ve)\s+no|contains?\s+no)"
-    r"\s+(?:any\s+)?(?:leading\s+or\s+trailing|trailing\s+or\s+leading)\s+spaces?$",
+    r"^(?:both\s+)?(.+?)\s+(?:do(?:es)?\s*n[o']?t\s+(?:contain|have)|ha(?:s|ve)\s+no|contains?\s+no"
+    r"|will\s+not\s+(?:have|contain))"
+    r"\s+(?:any\s+)?(?:leading\s+or\s+trailing|trailing\s+or\s+leading)\s+spaces?$"
+    r"|^(.+?)\s+does\s+not\s+(?:begin|start)\s+or\s+end\s+with\s+a\s+space$"
+    r"|^there\s+are\s+no\s+leading\s+or\s+trailing\s+spaces(?:\s+in\s+(\w+))?$",
     re.I,
 )
 _SPACED = re.compile(
@@ -189,11 +192,12 @@ _EDGE_REPEATS = re.compile(
     re.I,
 )
 _SELF_LOOPS = re.compile(
-    r"\bno\s+self[- ]?loops?\b|\bnot\s+contain\s+(?:any\s+)?self[- ]?loops?", re.I
+    r"\bno\s+self[- ]?(?:loops?|edges?)\b|\bnot\s+contain\s+(?:any\s+)?self[- ]?loops?", re.I
 )
 _ACYCLIC = re.compile(r"\bacyclic\b|\bno\s+cycles?\b|\bnot\s+contain\s+(?:any\s+)?cycles?", re.I)
 _CHARSET = re.compile(
-    r"^(.+?)\s+(?:only\s+)?(?:consists?|contains?)\s+(?:only\s+)?(?:of\s+)?(?:only\s+)?(.+?)"
+    r"^(.+?)\s+(?:only\s+)?(?:consists?|contains?|has|is\s+consisting|(?:is|are)\s+composed|will\s+contain)"
+    r"\s+(?:only\s+)?(?:of\s+)?(?:only\s+)?(?:of\s+)?(.+?)"
     r"(?:\s+only)?$"
 )
 _IS_CHAR = re.compile(
@@ -201,12 +205,58 @@ _IS_CHAR = re.compile(
     r"(?:(?!\brange\b).)*)$",
     re.I,
 )
-_MEMBER = re.compile(r"^(.+?)\s+is\s+(?:either\s+)?(.+?,?\s+or\s+.+)$")
+_MEMBER = re.compile(
+    r"^(.+?)\s+(?:is|are|will\s+be|equals?\s+to)\s+(?:(?:always\s+)?equal\s+to\s+)?(?:either\s*|one\s+of\s+)?"
+    r"(.+?,?\s+(?:and/)?or,?\s+.+)$"
+    r"|^(.+?)\s+consists?\s+(?:only\s+)?of\s+(?:only\s+)?((?:\"[^\"]*\"|\d)(?:'s)?(?:,?\s+(?:and/or|and|or)?\s*"
+    r"(?:\"[^\"]*\"|\d)(?:'s)?)+)(?:\s+in\s+some\s+order)?$"
+)
 _SORTED = re.compile(
     r"^(.+?)\s+is\s+(?:sorted\s+in\s+(?:an?\s+)?(.+?)\s+order|(?:an?\s+)?(strictly increasing|"
     r"strictly decreasing|non-decreasing|non-increasing)(?:\s+array)?)$"
 )
-_PARITY = re.compile(r"^(.+?)\s+is\s+(even|odd)$")
+_PARITY = re.compile(
+    r"^(.+?)\s+(?:is|are)\s+(?:both\s+)?(?:an?\s+)?(even|odd)(?:\s+(?:integers?|numbers?))?$"
+)
+_HAS_PARITY = re.compile(r"^(.+?)\s+has\s+an?\s+(even|odd)\s+length$")
+_POWER_OF_TWO = re.compile(r"^(.+?)\s+is\s+a\s+power\s+of\s+(?:2|two)$")
+_PALINDROME = re.compile(r"^(.+?)\s+is\s+a\s+palindrome$")
+_COPRIME = re.compile(r"^(\w+)\s+and\s+(\w+)\s+are\s+coprime(?:\s+integers)?$")
+_SUBSEQUENCE = re.compile(r"^(.+?)\s+is\s+a\s+subsequence\s+of\s+(\w+)$")
+_SUBSET = re.compile(
+    r"^(?:all\s+(?:of\s+)?(?:the\s+)?|each\s+|every\s+)?(?:integers|values?|elements?|numbers?|skill)\s+"
+    r"(?:of|in)\s+(\S+)\s+(?:also\s+)?(?:appears?\s+in|is\s+(?:a\s+\w+\s+)?in)\s+(\S+)$",
+    re.I,
+)
+_BETWEEN = re.compile(
+    r"^(.+?)\s+(?:is|are|will\s+be)\s+(?:an?\s+integer\s+)?between\s+(\S+)\s+and\s+(\S+?)"
+    r"(?:,?\s+inclusive)?$"
+)
+_AT_LEAST = re.compile(
+    r"^(?:there\s+(?:is|are|will\s+be)\s+(at\s+least|at\s+most|exactly)\s+(\w+|'.'|\"[^\"]*\")\s+"
+    r"(words?|digits?|tokens?)?\s*in\s+(?:the\s+)?(\w+)"
+    r"|(\w+)\s+(?:contains|has)\s+(at\s+least|at\s+most|exactly)\s+(\w+|'.'|\"[^\"]*\")\s*"
+    r"(words?|digits?|tokens?)?)$",
+    re.I,
+)
+_ALL_SAME = re.compile(
+    r"^all\s+(?:the\s+)?(.+?)\s+(?:are\s+(?:equal|the\s+same)|have\s+the\s+same\s+length)$", re.I
+)
+_DIFFERENT = re.compile(
+    r"^(.+?)\s+(?:have\s+different\s+values|are\s+(?:pairwise\s+)?(?:not\s+equal|different))$"
+)
+_FREQUENCY = re.compile(
+    r"^each\s+(?:element|number|integer|value)\s+in\s+(\w+)\s+appears\s+(?:either\s+)?"
+    r"((?:once|twice|thrice)(?:\s+or\s+(?:once|twice|thrice))*)$",
+    re.I,
+)
+_NOT_EMPTY = re.compile(r"^(.+?)\s+(?:is|are)\s+(?:not\s+empty|non-empty)$")
+_UNNESTED = re.compile(
+    r"^there\s+(?:are\s+no|will\s+not\s+be\s+any)\s+nested\s+(?:curly\s+)?bracket(?:s|\s+pairs)"
+    r"(?:\s+in\s+(\w+))?$",
+    re.I,
+)
+_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "a": 1, "an": 1}
 _UNIQUE = re.compile(
     r"^(?:all\s+)?(?:the\s+)?(?:\w+\s+)?(?:(of|in)\s+(?:the\s+)?)?(\S+)\s+(are|is)\s+"
     r"(?:unique|distinct)$|^(\S+)\s+contains\s+distinct\s+\w+$",
@@ -367,6 +417,7 @@ _FUNCTIONS: dict[str, Callable] = {
     "__ordered": _ordered,
     "__unique": predicates.unique,
     "__unique_edges": predicates.unique_edges,
+    "__unique_pairs": predicates.unique_pairs,
     "__no_self_loop": predicates.no_self_loop,
     "__tree": predicates.tree,
     "__parent_tree": predicates.parent_tree,
@@ -383,6 +434,19 @@ _FUNCTIONS: dict[str, Callable] = {
     "__balanced": predicates.balanced,
     "__symmetric": predicates.symmetric,
     "__permutation_range": predicates.permutation_range,
+    "__among": predicates.among,
+    "__subset": predicates.subset,
+    "__subsequence": predicates.subsequence,
+    "__power_of_two": predicates.power_of_two,
+    "__palindrome": predicates.palindrome,
+    "__coprime": predicates.coprime,
+    "__same": predicates.same,
+    "__frequencies": predicates.frequencies,
+    "__unnested": predicates.unnested,
+    "__count_of": predicates.count_of,
+    "__connected": predicates.connected,
+    "__permutation_any": predicates.permutation_any,
+    "__clock": predicates.clock,
     "__all": list,
     "int": int,
     "floor": math.floor,
@@ -560,18 +624,23 @@ def _normalize(line: str) -> str:
     text = text.replace("&lt;", "<").replace("&gt;", ">")
     text = _NODE_VAL.sub(f"{_VALUES}[{_NODE_INDEX}]", text)
     text = text.replace("^", "**")
+    # `nums1.length = nums2.length` is an equality, as `==`.
+    text = re.sub(r"(?<![<>=!])=(?!=)", "==", text)
     # `n2` is n squared once its superscript is lost.
     text = re.sub(r"\b([mnk])2\b", r"(\1**2)", text)
     return _NUMBER.sub(_number, text)
 
 
-def _expression(text: str, index: tuple[str, ...]) -> ast.expr:
-    """Parse `text` as an expression, renaming index variables; raises ValueError."""
+def _expression(text: str, index: tuple[str, ...], indexing: frozenset = frozenset()) -> ast.expr:
+    """Parse `text` as an expression, renaming index variables; raises ValueError.
+
+    `indexing` names the index variables other terms of the same line use in a subscript.
+    """
     try:
         tree = ast.parse(text.strip(), mode="eval").body
     except SyntaxError as error:
         raise ValueError(f"cannot parse {text!r}") from error
-    used = {
+    used = set(indexing) | {
         name.id
         for node in ast.walk(tree)
         if isinstance(node, ast.Subscript)
@@ -626,9 +695,11 @@ def _chains(text: str, index: tuple[str, ...]) -> list[list]:
         variants = [terms[:n] + [piece] + terms[n + 1 :] for piece in pieces[n]]
     chains = []
     for variant in variants:
-        chain: list = [_expression(variant[0], index)]
+        # `edges[i] != i`: i indexes in one term, so it is the position in the other too.
+        indexing = frozenset(re.findall(r"\[\s*([a-z]+)\s*[\]+-]", text)) & set(index)
+        chain: list = [_expression(variant[0], index, indexing)]
         for op, term in zip(ops, variant[1:], strict=True):
-            chain += [op, _expression(term, index)]
+            chain += [op, _expression(term, index, indexing)]
         chains.append(chain)
     return chains
 
@@ -796,6 +867,25 @@ class _Reader:
                 if name not in self.params:
                     self.aliases.setdefault(name, _expression(length, self.index))
 
+    def fallback(self) -> None:
+        """Statements often name sizes `n` and `m` without defining them: with a single array
+        (or a single matrix) parameter they are its length (or rows and columns). A wrong
+        guess is caught by the official examples, which drop the clause."""
+        lists = [n for n, t in self.types.items() if t.startswith("list<") or t == "string"]
+        if len(lists) != 1:
+            return
+        base = lists[0]
+        if self.types[base].startswith("list<list<"):
+            pairs = (("m", f"len({base})"), ("n", f"len({base}[0])"))
+        else:
+            pairs = (("n", f"len({base})"),)
+        for name, length in pairs:
+            # `row.length == 2n` (left unread) says n is not the length itself.
+            if re.search(rf"\d{name}\b|\b{name}\s*[*+]|[*+]\s*{name}\b", self.statement):
+                continue
+            if name not in self.params:
+                self.aliases.setdefault(name, _expression(length, self.index))
+
     def edge_lists(self, text: str) -> list[str]:
         """The edge-list parameters a sentence speaks of: those it names, else the only one."""
         lists = [n for n, t in self.types.items() if t.startswith("list<list<int")]
@@ -811,6 +901,13 @@ class _Reader:
 
     def strings(self, text: str) -> list[str]:
         """The subjects of a sentence; `all strings` or `both strings` mean every text parameter."""
+        text = re.sub(
+            r"^(?:each|all|every)\s+(?:the\s+)?(?:characters?|letters?)\s+(?:in|of)\s+|^(?:all\s+)?(?:the\s+)?string\s+",
+            "",
+            text.strip(),
+            flags=re.I,
+        )
+        text = re.sub(r"\s+except\s+.*$", "", text)
         if re.fullmatch(
             r"(?:all|both|each|every)\s+(?:the\s+)?(?:input\s+|given\s+)?(?:strings?|words?)",
             text.strip(),
@@ -859,10 +956,183 @@ class _Reader:
             return ast.Constant(quoted.group(1) if quoted.group(1) is not None else quoted.group(2))
         return self.subject(text)
 
+    def properties(self, text: str) -> list[ast.expr] | None:
+        """Clauses about numbers, counts and sets: parity, powers of two, palindromes, subsets,
+        `between a and b`, `at least one word in s`; None when the sentence is none of these."""
+        found = re.fullmatch(
+            r"(.+?)\s+(?:is|are)\s+(?:in\s+(?:the\s+)?(?:24-hour\s+time\s+)?format(?:\s+\"?hh:mm\"?)?"
+            r"|in\s+24-hour\s+time\s+format)|(?:all\s+)?(?:the\s+)?(.+?)\s+follow\s+the\s+hh:mm\s+format",
+            text,
+            re.I,
+        )
+        if found and (found.group(1) or found.group(2)):
+            subject = found.group(1) or found.group(2)
+            return [_call("__clock", self.subject(s)) for s in self.strings(subject)]
+        found = re.fullmatch(r"(\w+)\s+divides\s+(.+)", text)
+        if found:
+            divisor, subject = (_normalize(g) for g in found.groups())
+            return [_expression(f"({subject}) % ({divisor}) == 0", self.index)]
+        found = re.fullmatch(
+            r"no\s+letter\s+occurs\s+more\s+than\s+once\s+in\s+(?:any\s+string\s+of\s+)?(.+)",
+            text,
+            re.I,
+        )
+        if found:
+            subjects = [
+                re.sub(r"(?:\[[a-z]\])+$", "", s)
+                for s in re.split(r"\s+or\s+|\s+and\s+", found.group(1))
+            ]
+            return [
+                _call("__unique", _expression(f"{_normalize(s)}[i]", self.index)) for s in subjects
+            ]
+        found = re.fullmatch(
+            r"each\s+(?:value|element|number|integer|key)\s+(?:in\s+(?:the\s+)?)?(.+?)\s+is\s+(?:unique|distinct)",
+            text,
+            re.I,
+        )
+        if found:
+            return [_call("__unique", _call(_COLLECT, self.subject(found.group(1))))]
+        found = re.fullmatch(
+            r"(.+?)\s+is\s+sorted\s+by\s+(\w+)\s+in\s+(?:an?\s+)?([\w-]+)\s+order", text
+        )
+        if found:
+            order = _ORDERS[found.group(3).lower()]
+            return [
+                ast.Call(
+                    func=ast.Name("__ordered"),
+                    args=[_call(_COLLECT, self.subject(found.group(2))), ast.Constant(order)],
+                    keywords=[],
+                )
+            ]
+        found = re.fullmatch(r"(.+?)\s+(?:is|are)\s+(?:both\s+)?sorted", text)
+        if found:
+            return [
+                ast.Call(
+                    func=ast.Name("__ordered"),
+                    args=[self.subject(s), ast.Constant("<=")],
+                    keywords=[],
+                )
+                for s in _subjects(found.group(1))
+            ]
+        found = re.fullmatch(
+            r"(.+?)\s+(?:is|are)\s+(?:a\s+)?permutations?(?:\s+of\s+(?:all\s+)?(?:the\s+)?(?:numbers|integers)?\s*"
+            r"(?:from|between|in\s+the\s+range)?\s*\[?\s*(-?\w+)\s*(?:,|to|and)\s*(?:-?\w+,\s*)*(?:\.\.\.,\s*)?"
+            r"(.+?)\]?)?",
+            text,
+        )
+        if found:
+            subjects = _subjects(found.group(1))
+            if not found.group(2):
+                return [_call("__permutation_any", self.subject(s)) for s in subjects]
+            low, high = (_expression(_normalize(g), self.index) for g in found.group(2, 3))
+            return [
+                ast.Call(
+                    func=ast.Name("__permutation_range"),
+                    args=[self.subject(s), low, high],
+                    keywords=[],
+                )
+                for s in subjects
+            ]
+        found = _HAS_PARITY.match(text)
+        if found:
+            remainder = 0 if found.group(2) == "even" else 1
+            return [
+                _expression(f"len({_normalize(found.group(1))}) % 2 == {remainder}", self.index)
+            ]
+        for pattern, function in (
+            (_POWER_OF_TWO, "__power_of_two"),
+            (_PALINDROME, "__palindrome"),
+            (_NOT_EMPTY, None),
+        ):
+            found = pattern.match(text)
+            if found:
+                subjects = _subjects(found.group(1))
+                if function is None:
+                    return [
+                        _compare([_call("len", self.quantity(s)), ">=", ast.Constant(1)])
+                        for s in subjects
+                    ]
+                return [_call(function, self.subject(s)) for s in subjects]
+        for pattern, function in (
+            (_COPRIME, "__coprime"),
+            (_SUBSEQUENCE, "__subsequence"),
+            (_SUBSET, "__subset"),
+        ):
+            found = pattern.match(text)
+            if found:
+                args = [self.subject(found.group(1)), self.subject(found.group(2))]
+                return [ast.Call(func=ast.Name(function), args=args, keywords=[])]
+        found = _BETWEEN.match(text)
+        if found:
+            low, high = (
+                _expression(_normalize(g.replace(",", "")), self.index) for g in found.groups()[1:]
+            )
+            return [_compare([low, "<=", self.quantity(found.group(1)), "<=", high])]
+        found = _AT_LEAST.match(text)
+        if found:
+            if found.group(1):
+                bound, amount, what, subject = found.group(1, 2, 3, 4)
+            else:
+                subject, bound, amount, what = found.group(5, 6, 7, 8)
+            op = {"at least": ">=", "at most": "<=", "exactly": "=="}[
+                " ".join(bound.lower().split())
+            ]
+            quoted = re.fullmatch(r"'(.)'|\"([^\"]*)\"", amount)
+            if quoted and not what:
+                what, amount = quoted.group(1) or quoted.group(2), "one"
+            elif what:
+                what = what.lower().rstrip("s") + "s"
+                if what == "tokens":
+                    what = "words"
+            elif amount.isdigit():
+                what, amount = amount, "one"
+            else:
+                raise ValueError("what is counted")
+            times = _NUMBERS.get(amount.lower()) or int(amount)
+            count = ast.Call(
+                func=ast.Name("__count_of"),
+                args=[self.subject(subject), ast.Constant(what)],
+                keywords=[],
+            )
+            return [_compare([count, op, ast.Constant(times)])]
+        found = _ALL_SAME.match(text)
+        if found:
+            subject = found.group(1)
+            if text.lower().endswith("same length"):
+                subject = f"{subject}[i].length"
+            return [_call("__same", self.collection(re.sub(r"\bthe\s+", "", subject)))]
+        found = _DIFFERENT.match(text)
+        if found:
+            subjects = [self.subject(s) for s in _subjects(found.group(1))]
+            return [_call("__unique", ast.List(subjects))]
+        found = _FREQUENCY.match(text)
+        if found:
+            times = [
+                {"once": 1, "twice": 2, "thrice": 3}[w]
+                for w in re.findall(r"once|twice|thrice", found.group(2))
+            ]
+            return [
+                ast.Call(
+                    func=ast.Name("__frequencies"),
+                    args=[self.subject(found.group(1)), ast.List([ast.Constant(t) for t in times])],
+                    keywords=[],
+                )
+            ]
+        found = _UNNESTED.match(text)
+        if found:
+            name = found.group(1)
+            if not name:
+                strings = [n for n, t in self.types.items() if t == "string"]
+                if len(strings) != 1:
+                    raise ValueError("which string has no nesting")
+                name = strings[0]
+            return [_call("__unnested", self.subject(name))]
+        return None
+
     def graph(self, text: str) -> list[ast.expr] | None:
         """Clauses of a sentence about edges or trees, or None when it is about neither."""
         lowered = text.lower()
-        if re.search(r"\bvalid\s+binary\s+search\s+trees?\b", lowered) and self.node_params:
+        if re.search(r"\b(?:valid\s+)?binary\s+search\s+trees?\b", lowered) and self.node_params:
             return [_expression(f"__bst({p})", self.index) for p in self.node_params]
         if re.search(
             r"\b(?:valid|form|forms|represents?)\s+(?:an?\s+)?(?:valid\s+)?(?:undirected\s+)?trees?\b",
@@ -879,17 +1149,25 @@ class _Reader:
         clauses = []
         if re.search(r"\bmay\b|\bcan\b", lowered):
             return None
+        if re.fullmatch(
+            r"(?:the\s+)?(?:given\s+)?graph\s+is\s+connected|there\s+is\s+at\s+least\s+one\s+path\s+between"
+            r"\s+any\s+two\s+nodes|each\s+vertex\s+can\s+be\s+reached\s+directly\s+or\s+indirectly\s+from"
+            r"\s+every\s+other\s+vertex",
+            lowered,
+        ):
+            lists = self.edge_lists(text)
+            nodes = ", n" if "n" in self.params and len(lists) == 1 else ""
+            return [_expression(f"__connected({e}{nodes})", self.index) for e in lists]
+        if re.fullmatch(r"(?:the\s+)?(?:given\s+)?graph\s+is\s+a\s+tree", lowered):
+            lists = self.edge_lists(text)
+            nodes = ", n" if "n" in self.params and len(lists) == 1 else ""
+            return [_expression(f"__tree({e}{nodes})", self.index) for e in lists]
         if _EDGE_REPEATS.search(text) and re.search(
             r"edge|road|connection|pair|highway|flight|path|bridge|link|street", lowered
         ):
             ordered = self.directed or re.search(r"\bpairs?\b", lowered)
-            function = "__unique" if ordered else "__unique_edges"
-            clauses += [
-                _expression(f"{function}([e[:2] for e in {e}])", self.index)
-                if function == "__unique"
-                else _expression(f"{function}({e})", self.index)
-                for e in self.edge_lists(text)
-            ]
+            function = "__unique_pairs" if ordered else "__unique_edges"
+            clauses += [_expression(f"{function}({e})", self.index) for e in self.edge_lists(text)]
         if _SELF_LOOPS.search(text):
             clauses += [
                 _expression(f"__no_self_loop({e})", self.index) for e in self.edge_lists(text)
@@ -900,6 +1178,9 @@ class _Reader:
 
     def words(self, text: str) -> list[ast.expr] | None:
         """Clauses of the other sentence forms this parser reads, or None for none of them."""
+        clauses = self.properties(text)
+        if clauses is not None:
+            return clauses
         found = re.fullmatch(
             r"(.+?)\s+(?:has|contains|will\s+have|consists\s+of)\s+exactly\s+(one|two|\d+)\s+'(.)'"
             r"(?:\s+(?:character|symbol))?",
@@ -946,13 +1227,8 @@ class _Reader:
                     found.group(3),
                 )
             )
-            return [
-                ast.Compare(
-                    left=self.subject(item),
-                    ops=[ast.NotIn()],
-                    comparators=[self.subject(container)],
-                )
-            ]
+            # One expression, so that `graph[u] does not contain u` binds u in both places.
+            return [_expression(_normalize(f"{item} not in {container}"), self.index)]
         found = re.fullmatch(r"(.+?)\s+is\s+(?:always\s+)?('[^']*'|\"[^\"]*\")", text)
         if found:
             return [_compare([self.subject(found.group(1)), "==", self.quantity(found.group(2))])]
@@ -968,11 +1244,12 @@ class _Reader:
             ]
         found = _LEADING_ZERO.match(text)
         if found:
-            subjects = _subjects(re.sub(r"\bboth\s+", "", found.group(1), flags=re.I))
+            subjects = self.strings(re.sub(r"\bboth\s+", "", found.group(1), flags=re.I))
             return [_call("__no_leading_zero", self.subject(s)) for s in subjects]
         found = _TRIMMED.match(text)
         if found:
-            return [_call("__trimmed", self.subject(s)) for s in _subjects(found.group(1))]
+            subject = found.group(1) or found.group(2) or found.group(3) or "all strings"
+            return [_call("__trimmed", self.subject(s)) for s in self.strings(subject)]
         found = _SPACED.match(text)
         if found:
             return [_call("__single_spaced", self.subject(found.group(1) or found.group(2)))]
@@ -1064,14 +1341,20 @@ class _Reader:
         lowered = text.lower()
         if self.node_params and re.fullmatch(
             r"(?:the\s+)?(?:values?\s+(?:of|in)\s+)?(?:the\s+)?(?:tree|list|linked list|nodes?)"
+            r"|(?:each\s+)?node'?s?\s+values?"
             r"|(?:the\s+)?(?:values\s+)?node\.val",
             lowered,
         ):
             return _expression(_VALUES, self.index)
         # `the given points` or `all the intervals` name the parameter itself.
         bare = re.sub(
-            r"^(?:all\s+)?(?:of\s+)?(?:the\s+)?(?:given\s+)?", "", text.strip(), flags=re.I
+            r"^(?:all\s+)?(?:of\s+)?(?:the\s+)?(?:given\s+)?(?:(?:values|integers|elements|numbers)\s+"
+            r"(?:of|in)\s+(?:the\s+)?)?(?:string\s+|array\s+|integer\s+)?",
+            "",
+            text.strip(),
+            flags=re.I,
         )
+        bare = re.sub(r"\s+array$", "", bare)
         if bare in self.params:
             text = bare
         return _expression(_normalize(text), self.index)
@@ -1088,12 +1371,14 @@ class _Reader:
         if re.search(r"\bmay\b(?!\s+not)", text) and not re.search(r"\bmay\s+not\b", text):
             # `The graph may contain self-loops` allows something: it rules nothing out.
             return []
-        clauses = self.graph(text)
-        if clauses is not None:
-            return clauses
-        clauses = self.words(text)
-        if clauses is not None:
-            return clauses
+        # A newer form that matches but cannot read its subject leaves the line to the others.
+        for reader in (self.graph, self.words):
+            try:
+                clauses = reader(text)
+            except (ValueError, SyntaxError, KeyError):
+                continue
+            if clauses is not None:
+                return clauses
         if _NODE_COUNT.match(text):
             counts = [f"__count({p})" for p in self.node_params]
             if not counts:
@@ -1106,6 +1391,8 @@ class _Reader:
             if name and name.group(1) not in self.params:
                 self.aliases.setdefault(name.group(1), _expression(counts[0], self.index))
                 return []
+            if name:
+                return [_expression(f"{counts[0]} == {name.group(1)}", self.index)]
             raise ValueError("unread node count")
         found = _REPRESENTS.match(text)
         if found:
@@ -1187,18 +1474,26 @@ class _Reader:
         found = _PARITY.match(text)
         if found:
             remainder = 0 if found.group(2) == "even" else 1
-            return [_expression(f"({_normalize(found.group(1))}) % 2 == {remainder}", self.index)]
+            return [
+                _expression(f"({_normalize(s)}) % 2 == {remainder}", self.index)
+                for s in _subjects(found.group(1))
+            ]
         found = _MEMBER.match(text)
         if found:
-            options = [o.strip() for o in re.split(r",\s*or\s+|,|\s+or\s+", found.group(2))]
-            members = [ast.literal_eval(o) for o in options if o]
+            subject = found.group(1) or found.group(3)
+            listed = found.group(2) or found.group(4)
+            listed = re.sub(r"(?<=\d)'s\b", "", listed).replace("and/or", ",")
+            options = [
+                o.strip() for o in re.split(r",?\s*\bor\b,?\s*|,|\s+and\s+", listed) if o.strip()
+            ]
+            members = [ast.literal_eval(o) for o in options]
             return [
-                ast.Compare(
-                    left=self.subject(s),
-                    ops=[ast.In()],
-                    comparators=[ast.Tuple([ast.Constant(m) for m in members])],
+                ast.Call(
+                    func=ast.Name("__among"),
+                    args=[self.subject(s), ast.List([ast.Constant(m) for m in members])],
+                    keywords=[],
                 )
-                for s in _subjects(found.group(1))
+                for s in _subjects(subject)
             ]
         return self.compound(text)
 
@@ -1207,6 +1502,14 @@ class _Reader:
         parts = re.split(r",\s+and\s+", text, maxsplit=1)
         if len(parts) == 2:
             return self.phrase(parts[0]) + self.phrase(parts[1])
+        # `num consists of digits and does not contain leading zeros`: one subject, two verbs.
+        found = re.fullmatch(
+            r"(\S+)\s+(.+?)\s+and\s+((?:does|do|is|are|has|have|contains?|consists?|will)\b.+)",
+            text,
+        )
+        if found:
+            subject, first, second = found.groups()
+            return self.phrase(f"{subject} {first}") + self.phrase(f"{subject} {second}")
         found = re.fullmatch(r"(.+?)\s+(are|is)\s+(.+?)\s+and\s+(?:are\s+|is\s+)?(.+)", text)
         if not found:
             raise ValueError("unknown sentence")
@@ -1279,10 +1582,20 @@ def _solve(side: ast.expr, other: ast.expr) -> tuple[ast.expr, ast.expr]:
     return left, ast.BinOp(left=other, op=inverse, right=right)
 
 
+# A semantic guarantee: a promise about validity, existence or the answer that no generic
+# parser can check. These lines are reported apart and left out of the unread rate.
+GUARANTEE = "guarantee"
 _KINDS = (
+    (
+        GUARANTEE,
+        re.compile(
+            r"\b(?:valid|guaranteed|generated|possible|exists?|assume|answer|result|output|"
+            r"consistent|reachable|solvable|always|can\s+be\s+(?:shown|proven)|fits?|32-bit|"
+            r"64-bit|overlap|rules)\b",
+            re.I,
+        ),
+    ),
     ("relation", re.compile(r"<=|>=|<|>|==|!=|≤|≥")),
-    ("answer", re.compile(r"\b(?:answer|result|output|return)", re.I)),
-    ("guarantee", re.compile(r"\b(?:valid|guaranteed|generated|possible|exists?|assume)\b", re.I)),
     ("graph", re.compile(r"\b(?:tree|node|edge|graph|connected|cycle|road|vert(?:ex|ices))", re.I)),
     ("count", re.compile(r"\b(?:at least|at most|exactly|number of|only one)\b", re.I)),
     ("text", re.compile(r"\b(?:letter|digit|character|word|space|format|string|case)", re.I)),
@@ -1321,7 +1634,7 @@ def _read(
         if reader.define(line):
             continue
         try:
-            chains_of[n] = _chains(_normalize(line), reader.index)
+            chains_of[n] = _chains(_normalize(_PREAMBLE.sub("", line)), reader.index)
             continue
         except ValueError:
             pass
@@ -1342,6 +1655,9 @@ def _read(
     reader.scan()
     while any(reader.learn(chains) for chains in chains_of.values()):
         pass
+    reader.fallback()
+    while any(reader.learn(chains) for chains in chains_of.values()):
+        pass
     trees = []
     substitute = _Substitute(reader.aliases)
     for n in sorted(chains_of.keys() | phrases.keys()):
@@ -1356,7 +1672,8 @@ def _read(
                 continue
             trees.append(ast.fix_missing_locations(tree))
             readable = True
-        if not readable and n in chains_of:
+        # A line whose every clause names something unknown is not read, chain or sentence.
+        if not readable and (n in chains_of or phrases.get(n)):
             unread.append(lines[n])
     return trees, unread, reader
 

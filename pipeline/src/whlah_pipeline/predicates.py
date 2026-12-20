@@ -203,3 +203,120 @@ def symmetric(adjacency: list) -> bool:
 def permutation_range(items: list, low: int, high: int) -> bool:
     """`items` holds each integer from low to high exactly once."""
     return sorted(items) == list(range(low, high + 1))
+
+
+def among(value: object, options: list) -> bool:
+    """`value` is one of `options`; a list (that is not itself an option) item-wise."""
+    if isinstance(value, list) and value not in options:
+        return all(among(v, options) for v in value)
+    return value in options
+
+
+def flat(value: object) -> list:
+    """Every scalar inside nested lists, in order."""
+    if isinstance(value, list):
+        return [x for v in value for x in flat(v)]
+    return [value]
+
+
+def subset(items: object, other: object) -> bool:
+    """Every value of `items` also appears in `other`."""
+    pool = {json.dumps(x) for x in flat(other)}
+    return all(json.dumps(x) in pool for x in flat(items))
+
+
+def subsequence(items: object, other: object) -> bool:
+    """`items` can be read in `other` in order, skipping some of its items."""
+    rest = iter(other)
+    return all(any(x == y for y in rest) for x in items)
+
+
+def power_of_two(value: int) -> bool:
+    """Whether `value` is 1, 2, 4, 8, ..."""
+    return value > 0 and value & (value - 1) == 0
+
+
+def palindrome(value: object) -> bool:
+    """Whether `value` reads the same both ways."""
+    text = value if isinstance(value, list | str) else str(value)
+    return text == text[::-1]
+
+
+def coprime(a: int, b: int) -> bool:
+    """Whether a and b have no common divisor but 1."""
+    return math.gcd(a, b) == 1
+
+
+def same(items: list) -> bool:
+    """All items are equal."""
+    return len({json.dumps(x) for x in items}) <= 1
+
+
+def frequencies(items: list, allowed: list) -> bool:
+    """Each distinct value of `items` appears a number of times listed in `allowed`."""
+    counts: dict[str, int] = {}
+    for x in items:
+        counts[json.dumps(x)] = counts.get(json.dumps(x), 0) + 1
+    return all(c in allowed for c in counts.values())
+
+
+def unnested(text: str) -> bool:
+    """No bracket pair inside another."""
+    depth = 0
+    for char in text:
+        if char in "([{":
+            depth += 1
+            if depth > 1:
+                return False
+        elif char in ")]}":
+            depth -= 1
+    return True
+
+
+def count_of(value: object, what: str) -> int:
+    """How many words, digits or given values `value` holds."""
+    if what == "words":
+        return len(str(value).split())
+    if what == "digits":
+        return sum(c.isdigit() for c in str(value))
+    if isinstance(value, str):
+        return value.count(what)
+    return sum(x == what or json.dumps(x) == what for x in flat(value))
+
+
+def connected(edges: list, nodes: int | None = None) -> bool:
+    """The undirected edges join every node: labels 0..nodes-1 (or 1..nodes) by default."""
+    count = nodes if nodes is not None else len({e for edge in edges for e in edge[:2]})
+    labels = _labels(edges, count) if nodes is not None else {e for edge in edges for e in edge[:2]}
+    parent = {label: label for label in labels}
+
+    def root(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for edge in edges:
+        parent[root(edge[0])] = root(edge[1])
+    return len({root(label) for label in parent}) <= 1
+
+
+def permutation_any(items: list) -> bool:
+    """`items` is a permutation of 0..n-1 or of 1..n, n being its length."""
+    ordered = sorted(items)
+    return ordered in (list(range(len(items))), list(range(1, len(items) + 1)))
+
+
+def clock(value: object) -> bool:
+    """A 24-hour time written HH:MM; lists are checked item-wise."""
+    if isinstance(value, list):
+        return all(clock(v) for v in value)
+    text = str(value)
+    if len(text) != 5 or text[2] != ":" or not (text[:2] + text[3:]).isdigit():
+        return False
+    return int(text[:2]) < 24 and int(text[3:]) < 60
+
+
+def unique_pairs(edges: list) -> bool:
+    """No two directed edges share the same [from, to]."""
+    return unique([edge[:2] for edge in edges])

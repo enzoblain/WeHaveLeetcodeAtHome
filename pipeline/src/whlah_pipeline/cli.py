@@ -92,7 +92,9 @@ def main(argv: list[str] | None = None) -> int:
         f"({report.with_manual_validator} hand-written); {rejected} tests broke "
         f"the constraints in {len(report.constraints_rejected)} problems; "
         f"{len(report.constraints_unread)} problems have constraints the parser could not read; "
-        f"{report.constraint_lines_unread} of {report.constraint_lines} constraint lines unread"
+        f"{report.constraint_lines_unread} of {report.constraint_lines} constraint lines unread "
+        f"({report.unread_rate(True):.1%}; {report.unread_rate(False):.1%} without the "
+        f"{report.constraint_guarantees} guarantees)"
     )
     print(
         f"{sum(p['count'] for p in report.uniqueness_dropped)} tests broke the uniqueness "
