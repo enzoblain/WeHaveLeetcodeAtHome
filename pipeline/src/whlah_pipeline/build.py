@@ -16,6 +16,7 @@ from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
 from .manual import manual_validator
+from .sheet import render_sheet
 from .signature import Unconvertible, parse_signature
 from .values import parse_tests
 
@@ -246,6 +247,9 @@ def build(
         target.mkdir()
         (target / "problem.json").write_text(json.dumps(problem, indent=2) + "\n", encoding="utf-8")
         (target / "tests.json").write_text(json.dumps(tests) + "\n", encoding="utf-8")
+        (target / "README.md").write_text(
+            render_sheet(problem, record.get("problem_description", "")), encoding="utf-8"
+        )
         index.append(
             {k: problem[k] for k in ("id", "slug", "title", "difficulty", "tags", "categories")}
             | {"folder": folder}
