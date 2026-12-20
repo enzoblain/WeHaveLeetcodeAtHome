@@ -40,7 +40,7 @@ whlah_load :: proc() -> json.Array {
 		fmt.eprintfln("cannot read %s", os.args[1])
 		os.exit(2)
 	}
-	root, parse_err := json.parse(data)
+	root, parse_err := json.parse(data, parse_integers = true)
 	if parse_err != .None {
 		fmt.eprintfln("invalid JSON in %s: %v", os.args[1], parse_err)
 		os.exit(2)

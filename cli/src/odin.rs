@@ -753,6 +753,13 @@ mod tests {
                 r#"{"root": [1, null, 2, 3]}"#,
                 "[1,null,2,3]",
             ),
+            // Above 2^53 an `f64` would round these: integers must stay exact.
+            (
+                function("same", vec![param("n", "int")], "int"),
+                "same :: proc(n: int) -> int {\n\treturn n\n}\n",
+                r#"{"n": 999999999999999999}"#,
+                "999999999999999999",
+            ),
             (
                 in_place,
                 "zero :: proc(nums: []int) {\n\tfor &n in nums {\n\t\tn = 0\n\t}\n}\n",
