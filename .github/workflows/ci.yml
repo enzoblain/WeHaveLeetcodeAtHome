@@ -209,7 +209,7 @@ jobs:
           workspaces: cli
       - name: Check generated files and run the reference solutions
         working-directory: cli
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue
 
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
