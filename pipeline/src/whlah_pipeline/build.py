@@ -15,6 +15,7 @@ from .constraints import apply as apply_constraints
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
+from .inplace import fill_outputs
 from .limits import DEFAULT
 from .manual import manual_validator, promise_validator
 from .sheet import render_sheet
@@ -233,6 +234,33 @@ def _check_uniqueness(report: Report, record: dict, problem: dict, tests: dict) 
     return None
 
 
+def _fill_in_place(
+    record: dict,
+    problem: dict,
+    tests: dict,
+    dropped: list[str],
+    solutions: Callable[[int], list[str]] | None,
+) -> str | None:
+    """Compute the expected outputs of an in-place problem (see inplace.py).
+
+    Adds the reasons of the tests left without an output to `dropped`; returns why the problem
+    cannot be converted when no test is left.
+    """
+    if solutions is None:
+        return "in-place problem: its expected outputs come from the doocs solutions, not run"
+    filled = fill_outputs(
+        parse_signature(record["starter_code"], record["entry_point"]),
+        tests["tests"],
+        solutions(problem["id"]),
+        problem["slug"],
+    )
+    tests["tests"] = filled.tests
+    dropped.extend(filled.dropped)
+    if not filled.tests:
+        return "in-place problem: no trusted solution gives the mutated parameter"
+    return None
+
+
 def _checker_reason(cleaning: Cleaning | None) -> str:
     if cleaning is None or cleaning.reason is None:
         return "the statement accepts any answer"
@@ -275,6 +303,13 @@ def build(
                 {"id": record["question_id"], "slug": record["task_id"], "reason": str(error)}
             )
             continue
+        if problem["signature"].get("mutates"):
+            reason = _fill_in_place(record, problem, tests, dropped, solutions)
+            if reason:
+                report.unconvertible.append(
+                    {"id": problem["id"], "slug": problem["slug"], "reason": reason}
+                )
+                continue
         _check_constraints(report, record, problem, tests)
         forced = _check_uniqueness(report, record, problem, tests)
         if not tests["tests"]:

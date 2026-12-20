@@ -396,6 +396,7 @@ mod tests {
         let mut lists = Vec::new();
         let mut trees = Vec::new();
         let mut designs = Vec::new();
+        let mut in_place = Vec::new();
         for e in &index.problems {
             let text =
                 fs::read_to_string(data.join("problems").join(&e.folder).join("problem.json"))
@@ -407,6 +408,9 @@ mod tests {
             if text.contains("TreeNode") {
                 trees.push(item.clone());
             }
+            if text.contains(r#""mutates""#) {
+                in_place.push(item.clone());
+            }
             if text.contains(r#""kind": "design""#) || text.contains(r#""kind":"design""#) {
                 designs.push(item.clone());
             }
@@ -416,6 +420,8 @@ mod tests {
         sample.extend(spread(&lists, 10));
         sample.extend(spread(&trees, 10));
         sample.extend(spread(&designs, 10));
+        // Every in-place problem: few, and each mutates a different kind of parameter.
+        sample.extend(in_place.iter().cloned());
         sample.sort();
         sample.dedup();
         let failures: Vec<String> = sample
@@ -423,11 +429,12 @@ mod tests {
             .filter_map(|(folder, n)| odin_check(&data, folder, *n).err())
             .collect();
         println!(
-            "{} sampled problems ({} with ListNode, {} with TreeNode, {} design in the catalogue)",
+            "{} sampled problems ({} with ListNode, {} with TreeNode, {} design, {} in place in the catalogue)",
             sample.len(),
             lists.len(),
             trees.len(),
-            designs.len()
+            designs.len(),
+            in_place.len()
         );
         assert!(sample.len() >= 100);
         assert!(failures.is_empty(), "{}", failures.join("\n"));
