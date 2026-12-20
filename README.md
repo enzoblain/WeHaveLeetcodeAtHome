@@ -24,8 +24,8 @@ Planned commands:
 | `whlah close <n>` | Save your answer and remove it from the current folder |
 | `whlah test <n>` | Run every test in a Docker sandbox, report the verdict and save your code |
 | `whlah test <n> --local` | Same, without a container |
-| `whlah clean [--all]` | Remove build files (and the problem data with `--all`) |
-| `whlah reset` | Delete everything, saved answers and history included (asks for confirmation) |
+| `whlah clean [--all]` | Empty build files and caches (with `--all`, also the problem data); your answers and history are kept |
+| `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes` |
 | `whlah stats [<n>]` | Progress by difficulty and category, or one problem's attempts against its limits |
 
 ## How it works

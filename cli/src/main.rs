@@ -1,5 +1,6 @@
 //! The `whlah` command line.
 
+mod clean;
 mod fetch;
 mod home;
 mod index;
@@ -62,6 +63,18 @@ enum Command {
         /// Problem number
         n: u32,
     },
+    /// Remove build files and caches (keeps data, solutions and history)
+    Clean {
+        /// Also remove the problem data in `data/`
+        #[arg(long)]
+        all: bool,
+    },
+    /// Delete everything in the home folder, saved code and history included
+    Reset {
+        /// Skip the confirmation prompt
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -71,6 +84,8 @@ fn main() -> ExitCode {
         Command::Search(f) => search::search(&f.into()),
         Command::Random(f) => search::random(&f.into()),
         Command::Show { n } => show::run(n),
+        Command::Clean { all } => clean::clean(all),
+        Command::Reset { yes } => clean::reset(yes),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
