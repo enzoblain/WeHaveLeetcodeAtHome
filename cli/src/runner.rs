@@ -633,7 +633,11 @@ mod variants {
     /// the calibrated limits of the data built by `whlah fetch`.
     fn references_pass(backend: &dyn Backend) {
         let real = home::home().unwrap().join("data");
-        let base = std::env::temp_dir().join(format!("whlah-reference-{}", std::process::id()));
+        // Both reference tests run in parallel in one process: a counter keeps their folders apart.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("whlah-reference-{}-{unique}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let (home, user) = (base.join("home"), base.join("user"));
         fs::create_dir_all(&home).unwrap();
