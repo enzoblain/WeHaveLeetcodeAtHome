@@ -106,8 +106,9 @@
       "properties": {
         "kind": { "const": "design" },
         "className": {
+          "description": "As LeetCode spells it, usually PascalCase (a few, like matrix3D, are not).",
           "type": "string",
-          "pattern": "^[A-Z][A-Za-z0-9_]*$"
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
         },
         "constructor": {
           "type": "object",
@@ -125,7 +126,11 @@
             "additionalProperties": false,
             "required": ["name", "params", "returns"],
             "properties": {
-              "name": { "$ref": "#/$defs/identifier" },
+              "name": {
+                "description": "As LeetCode spells it: camelCase, or PascalCase for a few (Front, Rear).",
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              },
               "params": { "$ref": "#/$defs/params" },
               "returns": { "$ref": "#/$defs/returnType" }
             }
