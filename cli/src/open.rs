@@ -94,7 +94,7 @@ pub fn close_in(home: &Path, dir: &Path, n: u32) -> Result<PathBuf, String> {
     if !path.is_file() {
         return Err(format!("no {} in this folder", file_name(&folder)));
     }
-    saves::save_latest(home, &file_name(&folder), &path)?;
+    saves::close_save(home, n, &file_name(&folder), &path)?;
     fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
     Ok(path)
 }
@@ -190,7 +190,7 @@ mod tests {
         fn prepare(&self) -> Result<(), String> {
             Ok(())
         }
-        fn compile(&self, _: &Path) -> Result<Compiled, String> {
+        fn compile(&self, _: &Path, _: std::time::Duration) -> Result<Compiled, String> {
             Ok(Compiled::Failed("nope".into()))
         }
         fn run(&self, _: &Path, _: problem::Limits) -> Result<Run, String> {
@@ -261,6 +261,49 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_close_keeps_every_version() {
+        let data = example_data("history");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("history-work");
+        let file = work.join("0001-two-sum.odin");
+        assert!(matches!(open_in(&home, &work, 1), Ok(Opened::Created(_))));
+        fs::write(&file, "first").unwrap();
+        close_in(&home, &work, 1).unwrap();
+        assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file.clone())));
+        fs::write(&file, "second").unwrap();
+        close_in(&home, &work, 1).unwrap();
+        let history = home.join("history/1");
+        let mut texts: Vec<String> = listing(&history)
+            .iter()
+            .map(|f| fs::read_to_string(history.join(f)).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, vec!["first", "second"]);
+        assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file.clone())));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "second");
+    }
+
+    #[test]
+    fn close_backs_up_a_previous_save_that_has_no_copy() {
+        let data = example_data("backup");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("backup-work");
+        let saved = home.join("solutions/odin/0001-two-sum.odin");
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, "old").unwrap();
+        fs::write(work.join("0001-two-sum.odin"), "new").unwrap();
+        close_in(&home, &work, 1).unwrap();
+        let history = home.join("history/1");
+        let mut texts: Vec<String> = listing(&history)
+            .iter()
+            .map(|f| fs::read_to_string(history.join(f)).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, vec!["new", "old"]);
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "new");
+    }
+
+    #[test]
     fn a_differing_local_file_is_never_overwritten() {
         let data = example_data("differ");
         let home = data.parent().unwrap().to_path_buf();
@@ -296,9 +339,10 @@ mod tests {
     }
 
     /// Assembles the starter file of `folder` with the harness in a fresh folder and
-    /// runs `odin check` on it; returns the compiler output on failure.
-    fn odin_check(data: &Path, folder: &str, n: u32) -> Result<(), String> {
-        let build = temp(&format!("check-{folder}"));
+    /// runs `odin check` on it; returns the compiler output on failure. The folder is named
+    /// after `caller` so that tests running in parallel never share it.
+    fn odin_check(caller: &str, data: &Path, folder: &str, n: u32) -> Result<(), String> {
+        let build = temp(&format!("{caller}-{folder}"));
         let problem = problem::load(&data.join("problems").join(folder))?;
         fs::write(build.join(file_name(folder)), odin::starter(&problem)?).unwrap();
         fs::write(build.join("runtime.odin"), odin::RUNTIME).unwrap();
@@ -330,7 +374,7 @@ mod tests {
             ("0146-lru-cache", 146),
             ("0206-reverse-linked-list", 206),
         ] {
-            odin_check(&data, folder, n).unwrap();
+            odin_check("examples", &data, folder, n).unwrap();
         }
     }
 
@@ -353,6 +397,7 @@ mod tests {
         let mut lists = Vec::new();
         let mut trees = Vec::new();
         let mut designs = Vec::new();
+        let mut in_place = Vec::new();
         for e in &index.problems {
             let text =
                 fs::read_to_string(data.join("problems").join(&e.folder).join("problem.json"))
@@ -364,6 +409,9 @@ mod tests {
             if text.contains("TreeNode") {
                 trees.push(item.clone());
             }
+            if text.contains(r#""mutates""#) {
+                in_place.push(item.clone());
+            }
             if text.contains(r#""kind": "design""#) || text.contains(r#""kind":"design""#) {
                 designs.push(item.clone());
             }
@@ -373,18 +421,21 @@ mod tests {
         sample.extend(spread(&lists, 10));
         sample.extend(spread(&trees, 10));
         sample.extend(spread(&designs, 10));
+        // Every in-place problem: few, and each mutates a different kind of parameter.
+        sample.extend(in_place.iter().cloned());
         sample.sort();
         sample.dedup();
         let failures: Vec<String> = sample
             .iter()
-            .filter_map(|(folder, n)| odin_check(&data, folder, *n).err())
+            .filter_map(|(folder, n)| odin_check("sampled", &data, folder, *n).err())
             .collect();
         println!(
-            "{} sampled problems ({} with ListNode, {} with TreeNode, {} design in the catalogue)",
+            "{} sampled problems ({} with ListNode, {} with TreeNode, {} design, {} in place in the catalogue)",
             sample.len(),
             lists.len(),
             trees.len(),
-            designs.len()
+            designs.len(),
+            in_place.len()
         );
         assert!(sample.len() >= 100);
         assert!(failures.is_empty(), "{}", failures.join("\n"));

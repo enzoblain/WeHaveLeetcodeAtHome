@@ -112,6 +112,28 @@ def test_ties_make_top_k_closest_points_and_most_frequent_ambiguous():
     assert CHECKS[2190].count({"nums": [1, 2, 1, 2, 1, 3], "key": 1}) == 1
 
 
+SUDOKU = [
+    "53..7....",
+    "6..195...",
+    ".98....6.",
+    "8...6...3",
+    "4..8.3..1",
+    "7...2...6",
+    ".6....28.",
+    "...419..5",
+    "....8..79",
+]
+
+
+def test_sudoku_boards_count_their_completions():
+    board = [list(row) for row in SUDOKU]
+    assert CHECKS[37].count({"board": board}) == 1
+    assert CHECKS[37].count({"board": [["."] * 9 for _ in range(9)]}) == 2
+    clash = [row[:] for row in board]
+    clash[0][2] = "5"
+    assert CHECKS[37].count({"board": clash}) == 0
+
+
 def test_tests_breaking_the_promise_are_dropped_but_official_examples_kept():
     tests = [
         {"input": {"nums": [2, 7, 11], "target": 9}, "output": [0, 1], "official": True},
@@ -136,8 +158,8 @@ def test_without_a_promise_several_answers_switch_to_a_checker():
 
 
 def test_unchecked_promises_say_why():
-    assert check(1047, "s", "It can be proven that the answer is unique.", []).unchecked_reason == (
-        "the answer is determined by the input"
+    assert (
+        check(1047, "s", "It can be proven that the answer is unique.", []).unchecked_reason is None
     )
     assert check(9999, "s", "The answer is unique.", []).unchecked_reason == (
         "no answer counter is written for this problem"
@@ -183,3 +205,37 @@ def test_build_drops_ambiguous_two_sum_tests_and_a_nested_loop_passes(tmp_path: 
     signature = parse_signature(TWO_SUM, "Solution().twoSum")
     results = run_solution(NESTED_LOOPS, signature, tests)["results"]
     assert [r["output"] for r in results] == [t["output"] for t in tests]
+
+
+PROMISED = "It can be proven that the answer is unique."
+
+
+@pytest.mark.parametrize(
+    ("problem", "good", "bad"),
+    [
+        (640, {"equation": "x+5-3+x=6+x-2"}, {"equation": "2x=3"}),
+        (640, {"equation": "x=x"}, {"equation": "x=1=2"}),
+        (
+            669,
+            {"root": [3, 0, 4, None, 2, None, None, 1], "low": 1, "high": 3},
+            {"root": [3, 4, 0], "low": 1, "high": 3},
+        ),
+        (1047, {"s": "abbaca"}, {"s": "aB"}),
+        (1209, {"s": "deeedbbcccbdaa", "k": 3}, {"s": "abc", "k": 1}),
+        (1520, {"s": "adefaddaccc"}, {"s": "A"}),
+        (1544, {"s": "leEeetcode"}, {"s": "a1"}),
+        (1557, {"n": 3, "edges": [[0, 1], [0, 2]]}, {"n": 3, "edges": [[0, 1], [1, 2], [2, 1]]}),
+        (1632, {"matrix": [[1, 2], [3, 4]]}, {"matrix": [[1, 2], [3]]}),
+        (1720, {"encoded": [1, 2, 3], "first": 1}, {"encoded": [1, "2"], "first": 1}),
+        (1734, {"encoded": [6, 5, 4, 6]}, {"encoded": [3, 1, 1]}),
+        (1734, {"encoded": [3, 1]}, {"encoded": [3]}),
+        (1957, {"s": "leeetcode"}, {"s": "LEET"}),
+        (2433, {"pref": [5, 2, 0, 3, 1]}, {"pref": [5, None]}),
+    ],
+)
+def test_determined_promises_drop_malformed_tests(problem, good, bad):
+    tests = [{"input": good, "output": None}, {"input": bad, "output": None}]
+    outcome = check(problem, "slug", PROMISED, tests)
+    assert outcome.checked
+    assert outcome.tests == tests[:1]
+    assert outcome.dropped == 1

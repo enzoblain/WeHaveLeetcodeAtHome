@@ -2,10 +2,14 @@
 
 import ast
 import math
+import re
 
 from .signature import Signature
 
 _INT_LIMIT = 2**63
+# A float carries every integer below 2^53 exactly.
+_EXACT_FLOAT = 2**53
+_NUMERIC = re.compile(r"-?[0-9]{1,18}")
 _HELPERS = {"list_node", "tree_node"}
 _COMPARATORS = {"is_same_list", "is_same_tree"}
 
@@ -20,6 +24,11 @@ def normalize(value: object, type_: str) -> object:
         # The dataset writes an empty list or tree as None.
         return []
     if type_ == "int":
+        # Some dataset answers are written as a float (32.0) or a numeric string ("16").
+        if isinstance(value, float) and value.is_integer() and abs(value) < _EXACT_FLOAT:
+            value = int(value)
+        elif isinstance(value, str) and _NUMERIC.fullmatch(value):
+            value = int(value)
         if isinstance(value, int) and not isinstance(value, bool) and abs(value) < _INT_LIMIT:
             return value
     elif type_ == "float":
@@ -43,7 +52,8 @@ def normalize(value: object, type_: str) -> object:
             if not nodes or nodes[0] is not None:
                 return nodes
     elif type_.startswith("list<"):
-        if isinstance(value, list):
+        # Some dataset answers hold tuples where the solution returns lists.
+        if isinstance(value, list | tuple):
             return [normalize(v, type_[5:-1]) for v in value]
     raise ValueError(f"{value!r} is not a {type_}")
 
@@ -63,6 +73,9 @@ def _literal(node: ast.expr) -> object:
 
 def parse_assert(statement: ast.stmt, signature: Signature) -> dict:
     """Turn one `assert` of the dataset's `check(candidate)` function into a normalized test.
+
+    An in-place problem's asserts all expect None: its test gets no `output`, which the build
+    computes from trusted solutions (see inplace.py).
 
     Accepted forms: `assert candidate(a=1, b=2) == expected` and
     `assert is_same_list(candidate(...), list_node(expected))` (also `is_same_tree`).
@@ -85,16 +98,16 @@ def parse_assert(statement: ast.stmt, signature: Signature) -> dict:
     if not (isinstance(call, ast.Call) and getattr(call.func, "id", "") == "candidate"):
         raise ValueError("assert does not call candidate directly")
     try:
-        given = {k.arg: _literal(k.value) for k in call.keywords}
+        given = {k.arg[0].lower() + k.arg[1:]: _literal(k.value) for k in call.keywords}
         output = _literal(expected)
     except (ValueError, SyntaxError, MemoryError, RecursionError) as error:
         raise ValueError(f"not a Python literal: {error}") from error
     if call.args or list(given) != [n for n, _ in signature.params]:
         raise ValueError("arguments do not match the signature")
-    return {
-        "input": {n: normalize(given[n], t) for n, t in signature.params},
-        "output": normalize(output, signature.returns),
-    }
+    inputs = {n: normalize(given[n], t) for n, t in signature.params}
+    if signature.mutates:
+        return {"input": inputs}
+    return {"input": inputs, "output": normalize(output, signature.returns)}
 
 
 def parse_tests(source: str, signature: Signature) -> tuple[list[dict], list[str]]:

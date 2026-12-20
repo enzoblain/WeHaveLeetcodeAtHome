@@ -15,8 +15,7 @@ from .signature import Signature
 
 
 def _signature(problem: dict) -> Signature:
-    sig = problem["signature"]
-    return Signature(sig["name"], [(p["name"], p["type"]) for p in sig["params"]], sig["returns"])
+    return Signature.from_json(problem["signature"])
 
 
 def checker_outputs(data: Path, solutions: Callable[[int], list[str]]) -> dict:

@@ -4,12 +4,12 @@ import argparse
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
+from . import doocs, walkccc
 from .build import build
 from .dataset import download
-from .doocs import download as download_doocs
-from .doocs import load_solutions
 from .outputs import checker_outputs
 
 
@@ -31,10 +31,18 @@ def main(argv: list[str] | None = None) -> int:
         "--doocs", type=Path, help="folder of the doocs solutions (default: <source>/doocs)"
     )
     cmd.add_argument(
-        "--no-differential", action="store_true", help="skip the cleaning with doocs solutions"
+        "--walkccc",
+        type=Path,
+        help="folder of the walkccc solutions (default: <source>/walkccc)",
+    )
+    cmd.add_argument(
+        "--no-differential",
+        action="store_true",
+        help="skip the cleaning with the doocs and walkccc solutions",
     )
     out_cmd = sub.add_parser(
-        "outputs", help="run the doocs solutions of the checker problems and save their outputs"
+        "outputs",
+        help="run the doocs solutions of the checker problems and save their outputs",
     )
     out_cmd.add_argument("--data", type=Path, help="data folder (default: $WHLAH_HOME/data)")
     out_cmd.add_argument(
@@ -52,15 +60,16 @@ def main(argv: list[str] | None = None) -> int:
     source = args.source or _home() / "cache"
     out = args.out or _home() / "data"
     download(source)
-    solutions = None
+    solutions = second = pages = None
     if not args.no_differential:
-        doocs = args.doocs or source / "doocs"
-        download_doocs(doocs)
-
-        def solutions(problem_id: int) -> list[str]:
-            return load_solutions(doocs, problem_id)
-
-    report = build(source, out, args.limit, solutions)
+        doocs_folder = args.doocs or source / "doocs"
+        walkccc_folder = args.walkccc or source / "walkccc"
+        doocs.download(doocs_folder)
+        walkccc.download(walkccc_folder)
+        solutions = partial(doocs.load_solutions, doocs_folder)
+        second = partial(walkccc.load_solutions, walkccc_folder)
+        pages = doocs.readmes(doocs_folder)
+    report = build(source, out, args.limit, solutions, pages, second)
     print(f"{report.converted} problems written to {out}")
     share = 100 * report.with_examples / report.converted if report.converted else 0
     print(
@@ -82,29 +91,38 @@ def main(argv: list[str] | None = None) -> int:
         f"{report.with_validator} problems have a constraint validator "
         f"({report.with_manual_validator} hand-written); {rejected} tests broke "
         f"the constraints in {len(report.constraints_rejected)} problems; "
-        f"{len(report.constraints_unread)} problems have constraints the parser could not read"
+        f"{len(report.constraints_unread)} problems have constraints the parser could not read; "
+        f"{report.constraint_lines_unread} of {report.constraint_lines} constraint lines unread "
+        f"({report.unread_rate(True):.1%}; {report.unread_rate(False):.1%} without the "
+        f"{report.constraint_guarantees} guarantees)"
     )
     print(
         f"{sum(p['count'] for p in report.uniqueness_dropped)} tests broke the uniqueness "
         f"their statement promises in {len(report.uniqueness_dropped)} problems; "
         f"{len(report.uniqueness_unchecked)} promises are not checked"
     )
+    print(
+        f"{len(report.design)} design problems from doocs, "
+        f"{sum(p['generated'] for p in report.design)} generated tests"
+    )
     modes = ", ".join(f"{count} {mode}" for mode, count in sorted(report.modes.items()))
     print(f"comparison modes: {modes or 'none'}")
     print(
         f"{len(report.needs_checker)} problems need a custom checker; "
-        f"{len(report.failing_solutions)} problems keep failing doocs solutions"
+        f"{len(report.failing_solutions)} problems keep failing solutions"
     )
+    excluded = sum(p["count"] for p in report.walkccc_excluded)
+    print(f"{excluded} walkccc solutions excluded in {len(report.walkccc_excluded)} problems")
     print(f"details in {out / 'report.json'}")
     return 0
 
 
 def _outputs(args: argparse.Namespace) -> int:
     data = args.data or _home() / "data"
-    doocs = args.doocs or _home() / "cache" / "doocs"
-    download_doocs(doocs)
+    folder = args.doocs or _home() / "cache" / "doocs"
+    doocs.download(folder)
     out = args.out or data / "checker-outputs.json"
-    result = checker_outputs(data, lambda problem_id: load_solutions(doocs, problem_id))
+    result = checker_outputs(data, partial(doocs.load_solutions, folder))
     out.write_text(json.dumps(result))
     runs = sum(len(p["solutions"]) for p in result["problems"])
     print(f"{runs} doocs solutions of {len(result['problems'])} checker problems run; see {out}")

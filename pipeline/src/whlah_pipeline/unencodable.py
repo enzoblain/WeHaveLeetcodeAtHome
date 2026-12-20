@@ -11,11 +11,26 @@ answer really is constant carry the reason in `KNOWN_CONSTANT`.
 
 import json
 
+_NODE_REFERENCE = (
+    "a parameter or the answer is a node of an input tree: the tests give it as a value and "
+    "every expected output as None, and the format has no type for a node reference"
+)
+
 UNENCODABLE: dict[int, str] = {
     141: "the input list has a cycle (the `pos` link is lost), so every expected output is false",
     160: "the two lists share nodes (the `intersectVal` link is lost), so every expected output "
     "is an empty list",
     278: "the input needs a hidden `isBadVersion` API whose `bad` value is not in the tests",
+    # A parameter or the answer is a node of another parameter's tree: the dataset writes it
+    # as a value and every expected output as None, and the format has no node reference.
+    236: _NODE_REFERENCE,
+    1379: _NODE_REFERENCE,
+    1602: _NODE_REFERENCE,
+    1644: _NODE_REFERENCE,
+    1242: "the input needs a hidden `HtmlParser` API and the answer needs threads",
+    1485: "the `random` links of the tree have no encoding in the tests, whose single case is "
+    "an empty tree",
+    2782: "the input needs a hidden `CategoryHandler` API whose categories are not in the tests",
 }
 
 

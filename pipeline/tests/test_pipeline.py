@@ -12,9 +12,13 @@ from whlah_pipeline.comparison import detect, lenient, matches
 from whlah_pipeline.differential import clean, run_solution
 from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
+from whlah_pipeline.inplace import fill_outputs
 from whlah_pipeline.limits import DEFAULT, Limits, calibrate
-from whlah_pipeline.signature import Unconvertible, parse_signature
+from whlah_pipeline.signature import Signature, Unconvertible, parse_signature
 from whlah_pipeline.unencodable import constant_output
+from whlah_pipeline.values import normalize, parse_tests
+
+INPLACE_UNTRUSTED = "in-place problem: no trusted solution gives the mutated parameter"
 
 TWO_SUM = (
     "class Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        "
@@ -41,7 +45,7 @@ RECORDS = [
         "def check(candidate):\n"
         "    assert candidate(nums = [3, 3],target = 6) == [0, 1]\n"
         "    assert candidate(nums = [1, 2],target = 9) == None\n"
-        "    assert candidate(nums = [1, 2],target = 3) == (0, 1)\n",
+        "    assert candidate(nums = [1, 2],target = 3) == 'x'\n",
         "Solution().twoSum",
     )
     | {
@@ -527,3 +531,165 @@ def test_varied_or_single_outputs_are_not_constant():
     assert constant_output(problem, [{"input": {}, "output": [1]}]) is None
     varied = [{"input": {}, "output": [1, 2]}, {"input": {}, "output": [2, 1]}]
     assert constant_output(problem, varied) is None
+
+
+ROTATE = (
+    "class Solution:\n    def rotate(self, nums):\n"
+    "        nums.reverse()\n"
+    "        return 'ignored: the mutated parameter is the answer'\n"
+)
+
+
+def test_in_place_signature_names_the_mutated_parameter():
+    starter = (
+        "class Solution:\n"
+        "    def merge(self, nums1: List[int], m: int, nums2: List[int], n: int) -> None:\n        "
+    )
+    sig = parse_signature(starter, "Solution().merge")
+    assert (sig.returns, sig.mutates) == ("list<int>", "nums1")
+    assert sig.to_json()["returns"] == "void"
+    assert sig.to_json()["mutates"] == "nums1"
+    assert Signature.from_json(sig.to_json()) == sig
+
+
+def test_uppercase_parameters_get_a_lowercase_name():
+    starter = "class Solution:\n    def f(self, A: List[int], B: int) -> int:\n        "
+    sig = parse_signature(starter, "Solution().f")
+    assert sig.params == [("a", "list<int>"), ("b", "int")]
+    tests, dropped = parse_tests(
+        "def check(candidate):\n    assert candidate(A = [1],B = 2) == 3\n", sig
+    )
+    assert (tests, dropped) == ([{"input": {"a": [1], "b": 2}, "output": 3}], [])
+    example = "Example 1:\n\nInput: A = [1,3], B = 2\nOutput: 5\n"
+    assert parse_examples(example, sig)[0]["input"] == {"a": [1, 3], "b": 2}
+
+
+@pytest.mark.parametrize(
+    ("value", "type_", "expected"),
+    [
+        ([(1, 2), (3,)], "list<list<int>>", [[1, 2], [3]]),
+        (("a", "b"), "list<string>", ["a", "b"]),
+        (32.0, "int", 32),
+        ("176472328", "int", 176472328),
+        ("-5", "int", -5),
+    ],
+)
+def test_dataset_spellings_of_values_are_normalized(value, type_, expected):
+    assert normalize(value, type_) == expected
+
+
+@pytest.mark.parametrize(("value", "type_"), [(32.5, "int"), ("12a", "int"), (2.0**60, "int")])
+def test_values_that_are_not_integers_stay_rejected(value, type_):
+    with pytest.raises(ValueError):
+        normalize(value, type_)
+
+
+def test_in_place_outputs_come_from_a_trusted_solution(source: Path, tmp_path: Path):
+    out = tmp_path / "out"
+    report = build(source, out, solutions=lambda i: {1: [GOOD], 3: [ROTATE]}.get(i, []))
+    assert "rotate" not in [u["slug"] for u in report.unconvertible]
+    problem = json.loads((out / "problems/0003-rotate/problem.json").read_text())
+    assert problem["signature"]["returns"] == "void"
+    assert problem["signature"]["mutates"] == "nums"
+    tests = json.loads((out / "problems/0003-rotate/tests.json").read_text())["tests"]
+    assert tests == [{"input": {"nums": [1]}, "output": [1]}]
+
+
+def test_in_place_tests_without_a_trusted_solution_are_dropped(source: Path, tmp_path: Path):
+    broken = "class Solution:\n    def rotate(self, nums):\n        raise ValueError\n"
+    report = build(source, tmp_path / "out", solutions=lambda i: [broken] if i == 3 else [])
+    assert {"id": 3, "slug": "rotate", "reason": INPLACE_UNTRUSTED} in report.unconvertible
+
+
+def test_fill_outputs_trusts_only_solutions_matching_the_examples():
+    sig = Signature("rotate", [("nums", "list<int>")], "list<int>", "nums")
+    tests = [
+        {"input": {"nums": [1, 2]}, "output": [2, 1], "official": True},
+        {"input": {"nums": [1, 2, 3]}},
+    ]
+    sort = "class Solution:\n    def rotate(self, nums):\n        nums.sort()\n"
+    filled = fill_outputs(sig, tests, [sort, ROTATE], "rotate")
+    assert filled.tests[1] == {"input": {"nums": [1, 2, 3]}, "output": [3, 2, 1]}
+    assert filled.dropped == []
+    assert fill_outputs(sig, tests, [sort], "rotate").dropped == [
+        "no trusted solution gives the mutated parameter"
+    ]
+
+
+def _ten_tests():
+    official = [{"input": {"nums": [2, 7], "target": 9}, "output": [0, 1], "official": True}]
+    return official + [
+        {"input": {"nums": [n, n], "target": 2 * n}, "output": [0, 1]} for n in range(9)
+    ]
+
+
+def _wrong_on(*values: int) -> str:
+    return GOOD.replace("return [0, 1]", f"return [1, 1] if nums[0] in {values} else [0, 1]")
+
+
+def test_a_second_source_counts_and_drops_the_tests_it_disagrees_on():
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], second=[GOOD, _wrong_on(3)])
+    assert (result.found, result.usable, result.excluded) == (3, 3, [])
+    assert len(result.tests) == 9
+    assert result.removed == ["a second-source solution disagrees with the expected output"]
+    assert result.failing == []
+
+
+def test_a_second_source_alone_cleans_a_problem_without_doocs():
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [], second=[GOOD, GOOD])
+    assert (result.usable, len(result.tests)) == (2, 10)
+
+
+def test_a_second_source_that_crashes_or_fails_the_examples_is_excluded():
+    crashing = GOOD.replace("return [0, 1]", "return nums[5] if nums[0] == 4 else [0, 1]")
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], second=[crashing, BROKEN, "x("])
+    assert (result.usable, len(result.tests), result.removed, result.failing) == (1, 10, [], [])
+    assert [(e["solution"], e["reason"].split(":")[0]) for e in result.excluded] == [
+        (1, "crashes"),
+        (2, "fails the official examples"),
+        (3, "does not load"),
+    ]
+
+
+def test_a_second_source_costing_over_a_fifth_of_the_tests_is_ignored():
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], second=[_wrong_on(3, 4, 5)])
+    assert (result.usable, len(result.tests), result.removed) == (1, 10, [])
+    assert result.excluded == [
+        {"solution": 1, "reason": "would leave 7 of the 10 tests kept without it"}
+    ]
+
+
+def test_a_second_source_never_meets_a_checker_mode():
+    forced = {"comparison": {"mode": "checker", "checker": "two-sum"}, "reason": "any answer"}
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], forced=forced, second=[GOOD])
+    assert result.comparison["mode"] == "checker"
+    assert result.usable == 1
+    assert result.excluded[0]["reason"].startswith("the problem needs a checker")
+
+
+def test_ordered_iterables_are_returned_as_lists():
+    code = (
+        "class Solution:\n    def twoSum(self, nums, target):\n"
+        "        return {0: 0, 1: 1}.values()\n"
+    )
+    gen = (
+        "class Solution:\n    def twoSum(self, nums, target):\n        return (i for i in (0, 1))\n"
+    )
+    tests = _ten_tests()[:1]
+    for solution in (code, gen):
+        assert run_solution(solution, TWO_SUM_SIGNATURE, tests)["results"][0]["output"] == [0, 1]
+    unordered = "class Solution:\n    def twoSum(self, nums, target):\n        return {0, 1}\n"
+    assert run_solution(unordered, TWO_SUM_SIGNATURE, tests)["results"][0]["status"] == "crash"
+
+
+def test_build_reports_the_excluded_walkccc_solutions(source: Path, tmp_path: Path):
+    report = build(
+        source,
+        tmp_path / "out",
+        solutions=lambda i: [GOOD] if i == 1 else [],
+        second=lambda i: [GOOD, CRASHING] if i == 1 else [],
+    )
+    excluded = report.to_json()["walkcccExcluded"]
+    assert [(p["id"], p["count"]) for p in excluded] == [(1, 1)]
+    assert excluded[0]["solutions"][0]["solution"] == 2
+    assert report.failing_solutions == []

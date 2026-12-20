@@ -152,6 +152,9 @@ jobs:
       - run: uv sync --locked --all-extras --dev
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      # The build sandbox needs `unshare --net --map-root-user`; Ubuntu 24.04 restricts it by default.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run pytest
 
   # The normalized format: schemas checked against the hand-written examples.
@@ -206,7 +209,7 @@ jobs:
           workspaces: cli
       - name: Check generated files and run the reference solutions
         working-directory: cli
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue
 
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.

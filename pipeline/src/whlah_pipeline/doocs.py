@@ -1,12 +1,14 @@
 """Download doocs/leetcode and extract the Python solutions of each problem."""
 
 import re
-import tarfile
-import urllib.request
 from pathlib import Path
+
+from . import archive
 
 # Pinned so that a build is reproducible and a repository update cannot silently change the data.
 REVISION = "3a58f9be78c0a1513a3396c937e6a1a666548891"
+# SHA-256 of the archive of that revision: a changed or tampered download is refused.
+ARCHIVE_SHA256 = "bd2ab5843b1c3a36935aade7250f4c7452ef1853d2c322067bc8f7fecb10f3e3"
 _URL = "https://codeload.github.com/doocs/leetcode/tar.gz/{rev}"
 _README = re.compile(r"^[^/]+/solution/\d{4}-\d{4}/(\d{4})\.[^/]+/README_EN\.md$")
 _PYTHON_TAB = re.compile(r"^#### Python3\s*$(.*?)(?=^#### |^<!-- tabs:end -->)", re.M | re.S)
@@ -20,18 +22,18 @@ def download(folder: Path) -> None:
     Does nothing when `folder` already holds a complete extraction.
 
     Raises:
-        OSError: if the download fails; the folder is then not marked complete.
+        OSError: if the download fails or does not match `ARCHIVE_SHA256`;
+            the folder is then not marked complete.
     """
     if (folder / _MARKER).exists():
         return
+    files = archive.fetch(
+        _URL.format(rev=REVISION), ARCHIVE_SHA256, lambda name: bool(_README.match(name)), "doocs"
+    )
     folder.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(_URL.format(rev=REVISION))
-    with urllib.request.urlopen(request, timeout=120) as response:
-        with tarfile.open(fileobj=response, mode="r|gz") as archive:
-            for member in archive:
-                found = _README.match(member.name) if member.isfile() else None
-                if found and (data := archive.extractfile(member)):
-                    (folder / f"{int(found.group(1))}.md").write_bytes(data.read())
+    pages = {int(_README.match(name).group(1)): data for name, data in files.items()}
+    for number, data in pages.items():
+        (folder / f"{number}.md").write_bytes(data)
     (folder / _MARKER).write_text(REVISION + "\n", encoding="utf-8")
 
 
@@ -54,3 +56,12 @@ def load_solutions(folder: Path, problem_id: int) -> list[str]:
     if not path.exists():
         return []
     return python_solutions(path.read_text(encoding="utf-8"))
+
+
+def readmes(folder: Path) -> list[tuple[int, str]]:
+    """Every (problem id, README) of an extracted folder, by id."""
+    pages = []
+    for path in folder.glob("*.md"):
+        if path.stem.isdigit():
+            pages.append((int(path.stem), path.read_text(encoding="utf-8")))
+    return sorted(pages)

@@ -13,6 +13,9 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -32,6 +35,9 @@ const DEFAULT_LIMITS: Limits = Limits {
     time_ms: 1000,
     memory_mb: 256,
 };
+
+/// How long the compiler may run before it is killed and the answer gets Compile Error.
+const COMPILE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Longest value shown in a verdict, in characters.
 const SHOWN: usize = 300;
@@ -72,8 +78,9 @@ pub struct Run {
 pub trait Backend {
     /// Checks that the backend can work (Docker running, image built).
     fn prepare(&self) -> Result<(), String>;
-    /// Builds `<build>/src` into `<build>/out/harness`.
-    fn compile(&self, build: &Path) -> Result<Compiled, String>;
+    /// Builds `<build>/src` into `<build>/out/harness`; a compiler still running after
+    /// `timeout` is killed with everything it started, and that is a [`Compiled::Failed`].
+    fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String>;
     /// Runs `<build>/out/harness <build>/tests.json`, stopping it when a test exceeds
     /// `limits`. Errors only when the backend itself fails.
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String>;
@@ -262,6 +269,75 @@ pub fn read_stderr(mut stderr: impl Read) -> String {
     String::from_utf8_lossy(&kept[start..]).into_owned()
 }
 
+/// What a command printed, and its status.
+pub struct Output {
+    pub status: ExitStatus,
+    pub text: String,
+}
+
+/// The message of a compile step that was killed for running too long.
+pub fn compile_timeout_message(timeout: Duration) -> String {
+    format!(
+        "the compiler did not finish within {} seconds and was stopped (time limit exceeded)\n",
+        timeout.as_secs()
+    )
+}
+
+/// Runs a spawned command to its end, or until `timeout`; then `stop` is called (it must
+/// kill everything the command started) and `None` is returned once the command is reaped.
+pub fn wait_bounded(
+    mut child: Child,
+    timeout: Duration,
+    stop: impl FnOnce(&mut Child),
+) -> Result<Option<Output>, String> {
+    let mut readers = Vec::new();
+    for pipe in [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        readers.push(thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = { pipe }.read_to_end(&mut bytes);
+            bytes
+        }));
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("cannot wait: {e}"))? {
+            Some(status) => break Some(status),
+            None if Instant::now() >= deadline => break None,
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    if status.is_none() {
+        stop(&mut child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let mut text = String::new();
+    for reader in readers {
+        text.push_str(&String::from_utf8_lossy(&reader.join().unwrap_or_default()));
+    }
+    Ok(status.map(|status| Output { status, text }))
+}
+
+/// Starts a command with its output piped, for [`wait_bounded`].
+pub fn spawn_piped(cmd: &mut Command) -> Result<Child, std::io::Error> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
 /// Compiles and runs an assembled build folder and returns the verdict.
 pub fn execute(
     backend: &dyn Backend,
@@ -270,7 +346,7 @@ pub fn execute(
     tests: &Value,
     limits: Limits,
 ) -> Result<Verdict, String> {
-    match backend.compile(build)? {
+    match backend.compile(build, COMPILE_TIMEOUT)? {
         Compiled::Ok => {}
         Compiled::Failed(message) => return Ok(Verdict::CompileError { message }),
     }
@@ -677,7 +753,7 @@ mod variants {
         fn prepare(&self) -> Result<(), String> {
             panic!("prepare called")
         }
-        fn compile(&self, _: &Path) -> Result<Compiled, String> {
+        fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
             panic!("compile called")
         }
         fn run(&self, _: &Path, _: Limits) -> Result<Run, String> {
@@ -796,7 +872,7 @@ mod variants {
         all_variants(&Docker, true);
     }
 
-    /// The reference solutions of `adapters/odin/reference/` (20 problems) are accepted within
+    /// The reference solutions of `adapters/odin/reference/` (21 problems) are accepted within
     /// the calibrated limits of the data built by `whlah fetch`.
     fn references_pass(backend: &dyn Backend) {
         let real = home::home().unwrap().join("data");
@@ -820,7 +896,7 @@ mod variants {
         for reference in references {
             let name = reference.file_name().unwrap().to_owned();
             let n: u32 = name.to_str().unwrap()[..4].parse().unwrap();
-            // The schema example LRU Cache is not in the dataset: nothing to calibrate.
+            // A reference of a problem left out of the catalogue has nothing to be judged on.
             let Some(entry) = index.problems.iter().find(|e| e.id == n) else {
                 continue;
             };
@@ -847,6 +923,60 @@ mod variants {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// `whlah open 146` gives a starter file for the LRU Cache of the data built by
+    /// `whlah fetch`; the reference cache is then Accepted on its design tests and a cache that
+    /// evicts first in, first out gets Wrong Answer.
+    fn lru_cache_is_judged(backend: &dyn Backend, tag: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-lru-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        crate::open::open_in(&home, &user, 146).unwrap();
+        let answer = user.join("0146-lru-cache.odin");
+        let starter = fs::read_to_string(&answer).unwrap();
+        assert!(starter.contains("lru_cache_create :: proc(capacity: int) -> ^LRUCache {"));
+        let tests: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(real.join("problems/0146-lru-cache/tests.json")).unwrap(),
+        )
+        .unwrap();
+        let count = tests["tests"].as_array().unwrap().len();
+        assert!(count > 10, "only {count} tests");
+        fs::copy(
+            root().join("adapters/odin/reference/0146-lru-cache.odin"),
+            &answer,
+        )
+        .unwrap();
+        let verdict = test_in(backend, &home, &user, 146).unwrap();
+        println!("reference: {}", render(&verdict));
+        assert!(
+            matches!(verdict, Verdict::Accepted { tests, .. } if tests == count),
+            "{verdict:?}"
+        );
+        fs::copy(variant("lru-fifo"), &answer).unwrap();
+        let verdict = test_in(backend, &home, &user, 146).unwrap();
+        println!("first in, first out: {}", render(&verdict));
+        let Verdict::WrongAnswer { input, .. } = verdict else {
+            panic!("{verdict:?}")
+        };
+        assert!(input.get("operations").is_some());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn lru_cache_from_the_catalogue_in_docker() {
+        lru_cache_is_judged(&Docker, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler and the data built by `whlah fetch`"]
+    fn lru_cache_from_the_catalogue_without_a_container() {
+        lru_cache_is_judged(&Local, "local");
+    }
+
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn reference_solutions_pass_within_the_limits_in_docker() {
@@ -857,6 +987,61 @@ mod variants {
     #[ignore = "needs the odin compiler and the data built by `whlah fetch`"]
     fn reference_solutions_pass_within_the_time_limit_without_a_container() {
         references_pass(&Local);
+    }
+
+    /// A compile step that never ends is stopped at the time limit with a Compile Error
+    /// that says so, and nothing keeps running afterwards.
+    fn endless_compile_is_stopped(backend: &dyn Backend, still_running: impl Fn() -> bool) {
+        backend.prepare().unwrap();
+        let (home, user) = setup("endless", &variant("endless"));
+        let build = home.join("build/1");
+        fs::create_dir_all(&build).unwrap();
+        let answer = user.join("0001-two-sum.odin");
+        let tests = home.join("data/problems/0001-two-sum/tests.json");
+        let problem = problem::load(&home.join("data/problems/0001-two-sum")).unwrap();
+        assemble(&build, &problem, &answer, &tests).unwrap();
+        let started = Instant::now();
+        let compiled = backend.compile(&build, Duration::from_secs(5)).unwrap();
+        let Compiled::Failed(message) = compiled else {
+            panic!("{compiled:?}")
+        };
+        assert!(message.contains("time limit"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(500));
+        assert!(!still_running(), "a process was left behind");
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler"]
+    fn an_endless_compile_is_stopped_without_a_container() {
+        let leftover = || {
+            Command::new("pgrep")
+                .args(["-f", "whlah-variant-.*endless"])
+                .status()
+                .unwrap()
+                .success()
+        };
+        endless_compile_is_stopped(&Local, leftover);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn an_endless_compile_is_stopped_in_docker() {
+        // Other tests run containers at the same time: only this test's folder counts.
+        let leftover = || {
+            let ids = Command::new("docker").args(["ps", "-q"]).output().unwrap();
+            String::from_utf8_lossy(&ids.stdout)
+                .split_whitespace()
+                .any(|id| {
+                    let binds = Command::new("docker")
+                        .args(["inspect", "--format", "{{json .HostConfig.Binds}}", id])
+                        .output()
+                        .unwrap();
+                    String::from_utf8_lossy(&binds.stdout).contains("-endless/")
+                })
+        };
+        endless_compile_is_stopped(&Docker, leftover);
     }
 
     #[test]

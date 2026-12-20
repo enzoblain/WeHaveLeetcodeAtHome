@@ -14,9 +14,12 @@ checker instead.
 
 import math
 import re
+import string
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+
+from .predicates import search_tree
 
 _PROMISE = re.compile(
     r"\bonly one (?:valid )?(?:answer|solution)\b"
@@ -40,6 +43,48 @@ def _pairs(nums: list[int], target: int) -> int:
         elif other > value:
             total += count * counts.get(other, 0)
     return min(total, 2)
+
+
+def _sudoku_solutions(board: list[list[str]]) -> int:
+    """Completions of a 9x9 sudoku board ('.' for an empty cell), capped at 2."""
+    cells = [[0 if c == "." else int(c) for c in row] for row in board]
+    rows, cols, boxes = [0] * 9, [0] * 9, [0] * 9
+    empty = []
+    for r in range(9):
+        for c in range(9):
+            if not (v := cells[r][c]):
+                empty.append((r, c))
+                continue
+            bit, b = 1 << v, r // 3 * 3 + c // 3
+            if (rows[r] | cols[c] | boxes[b]) & bit:
+                return 0
+            rows[r] |= bit
+            cols[c] |= bit
+            boxes[b] |= bit
+
+    def free(r: int, c: int) -> int:
+        return ~(rows[r] | cols[c] | boxes[r // 3 * 3 + c // 3]) & 0x3FE
+
+    def solve(left: list[tuple[int, int]]) -> int:
+        if not left:
+            return 1
+        # Fill the cell with the fewest candidates first.
+        r, c = min(left, key=lambda rc: free(*rc).bit_count())
+        rest = [rc for rc in left if rc != (r, c)]
+        b, found, options = r // 3 * 3 + c // 3, 0, free(r, c)
+        while options and found < 2:
+            bit = options & -options
+            options ^= bit
+            rows[r] |= bit
+            cols[c] |= bit
+            boxes[b] |= bit
+            found += solve(rest)
+            rows[r] ^= bit
+            cols[c] ^= bit
+            boxes[b] ^= bit
+        return min(found, 2)
+
+    return solve(empty)
 
 
 def _closest_sums(nums: list[int], target: int) -> int:
@@ -140,6 +185,80 @@ def _most_frequent_after_key(nums: list[int], key: int) -> int:
     return min(sum(c == top for c in counts.values()), 2)
 
 
+def _equation_answers(equation: str) -> int:
+    """1 when `equation` reads as a*x + b = c*x + d with an integer or no single solution.
+
+    The statement promises that a single solution is an integer: a test whose solution is a
+    fraction has no valid answer, and a malformed equation has none either.
+    """
+    sides = equation.split("=")
+    if len(sides) != 2:
+        return 0
+    totals = []
+    for side in sides:
+        if not re.fullmatch(r"[+-]?(?:\d*x|\d+)(?:[+-](?:\d*x|\d+))*", side):
+            return 0
+        x_total = constant = 0
+        for term in re.findall(r"[+-]?\d*x?", side):
+            if not term:
+                continue
+            sign = -1 if term[0] == "-" else 1
+            digits = term.lstrip("+-").rstrip("x")
+            if term.endswith("x"):
+                x_total += sign * (int(digits) if digits else 1)
+            else:
+                constant += sign * int(digits)
+        totals.append((x_total, constant))
+    (a, b), (c, d) = totals
+    coefficient, value = a - c, d - b
+    if coefficient and value % coefficient:
+        return 0
+    return 1
+
+
+def _acyclic(n: int, edges: list[list[int]]) -> int:
+    """1 when the directed graph is acyclic: its sources are then the only smallest set."""
+    indegree = [0] * n
+    following: list[list[int]] = [[] for _ in range(n)]
+    for a, b in edges:
+        following[a].append(b)
+        indegree[b] += 1
+    ready = [v for v in range(n) if not indegree[v]]
+    for v in ready:
+        for w in following[v]:
+            indegree[w] -= 1
+            if not indegree[w]:
+                ready.append(w)
+    return int(len(ready) == n)
+
+
+def _xored_permutation(encoded: list[int]) -> int:
+    """1 when encoded comes from a permutation of 1..n with n odd, else 0."""
+    n = len(encoded) + 1
+    if n % 2 == 0:
+        return 0
+    total = 0
+    for value in range(1, n + 1):
+        total ^= value
+    # XOR of every other encoded value, from the second, is perm[1] ^ ... ^ perm[n - 1].
+    for value in encoded[1::2]:
+        total ^= value
+    perm = [total]
+    for value in encoded:
+        perm.append(perm[-1] ^ value)
+    return int(sorted(perm) == list(range(1, n + 1)))
+
+
+def _rectangular(matrix: list[list[int]]) -> int:
+    """1 when the matrix is non-empty and rectangular, the only shape ranks are defined on."""
+    return int(bool(matrix) and bool(matrix[0]) and len({len(row) for row in matrix}) == 1)
+
+
+def _within(text: str, allowed: str) -> int:
+    """1 when `text` uses only `allowed` characters: the answer then follows by fixed rules."""
+    return int(isinstance(text, str) and all(c in allowed for c in text))
+
+
 @dataclass(frozen=True)
 class Check:
     """How to count the valid answers of one problem's tests.
@@ -154,6 +273,7 @@ class Check:
 
 CHECKS: dict[int, Check] = {
     1: Check(lambda i: _pairs(i["nums"], i["target"])),
+    37: Check(lambda i: _sudoku_solutions(i["board"])),
     16: Check(lambda i: _closest_sums(i["nums"], i["target"])),
     76: Check(lambda i: _min_windows(i["s"], i["t"])),
     134: Check(lambda i: _gas_starts(i["gas"], i["cost"])),
@@ -161,11 +281,22 @@ CHECKS: dict[int, Check] = {
     347: Check(lambda i: _top_k(i["nums"], i["k"])),
     973: Check(lambda i: _k_closest(i["points"], i["k"]), {"mode": "unordered", "levels": 1}),
     2190: Check(lambda i: _most_frequent_after_key(i["nums"], i["key"])),
+    # The promises below hold by construction once the input has the shape the statement
+    # describes: the counter checks that shape, so a malformed test has no valid answer.
+    640: Check(lambda i: _equation_answers(i["equation"])),
+    669: Check(lambda i: int(search_tree(i["root"]))),
+    1047: Check(lambda i: _within(i["s"], string.ascii_lowercase)),
+    1209: Check(lambda i: _within(i["s"], string.ascii_lowercase) * int(i["k"] >= 2)),
+    # Its statement proves that the optimal set of substrings is unique.
+    1520: Check(lambda i: _within(i["s"], string.ascii_lowercase)),
+    1544: Check(lambda i: _within(i["s"], string.ascii_letters)),
+    1557: Check(lambda i: _acyclic(i["n"], i["edges"])),
+    1632: Check(lambda i: _rectangular(i["matrix"])),
+    1720: Check(lambda i: int(all(isinstance(v, int) for v in i["encoded"]))),
+    1734: Check(lambda i: _xored_permutation(i["encoded"])),
+    1957: Check(lambda i: _within(i["s"], string.ascii_lowercase)),
+    2433: Check(lambda i: int(all(isinstance(v, int) for v in i["pref"]))),
 }
-
-# Promises that hold by construction: the answer follows from the input by fixed rules, so no
-# test can break them and none needs counting.
-DETERMINED = {640, 669, 1047, 1209, 1544, 1557, 1632, 1720, 1734, 1957, 2433}
 
 
 @dataclass
@@ -197,13 +328,7 @@ def check(problem_id: int, slug: str, statement: str, tests: list[dict]) -> Outc
     promised = promises_unique(statement)
     rule = CHECKS.get(problem_id)
     if rule is None:
-        unchecked = None
-        if promised:
-            unchecked = (
-                "the answer is determined by the input"
-                if problem_id in DETERMINED
-                else "no answer counter is written for this problem"
-            )
+        unchecked = "no answer counter is written for this problem" if promised else None
         return Outcome(tests, promised, False, unchecked_reason=unchecked)
     counts = [rule.count(t["input"]) for t in tests]
     if not promised:

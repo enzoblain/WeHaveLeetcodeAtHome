@@ -540,6 +540,19 @@ def _spread_possible(items: list) -> bool:
     return not items or max(Counter(items).values()) <= (len(items) + 1) // 2
 
 
+def _wiggle_possible(nums: list) -> bool:
+    # Sorting, then interleaving the reversed lower and upper halves, gives a strict wiggle
+    # order whenever one exists.
+    ordered = sorted(nums)
+    half = (len(ordered) + 1) // 2
+    wiggle = [0] * len(ordered)
+    wiggle[::2], wiggle[1::2] = ordered[:half][::-1], ordered[half:][::-1]
+    return all(
+        (a < b) if k % 2 == 0 else (a > b)
+        for k, (a, b) in enumerate(zip(wiggle, wiggle[1:], strict=False))
+    )
+
+
 def _groups_possible(sizes: list) -> bool:
     return all(n % size == 0 for size, n in Counter(sizes).items())
 
@@ -814,6 +827,7 @@ PROMISES: dict[int, list[Clause]] = {
             lambda i: _spread_possible(i["barcodes"]),
         )
     ],
+    324: [("a strict wiggle order exists", lambda i: _wiggle_possible(i["nums"]))],
     1282: [("a valid grouping exists", lambda i: _groups_possible(i["groupSizes"]))],
     1576: [("no two equal letters are adjacent", lambda i: _letters_apart(i["s"]))],
     1968: [("nums are distinct", lambda i: len(set(i["nums"])) == len(i["nums"]))],
