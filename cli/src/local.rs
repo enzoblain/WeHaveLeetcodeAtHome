@@ -5,7 +5,7 @@
 //! checked on the wall clock and the memory limit by sampling the resident size of the
 //! process, so a program can overshoot briefly before it is stopped.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::problem::Limits;
-use crate::runner::{Backend, Compiled, End, Run};
+use crate::runner::{read_stderr, Backend, Compiled, End, Run};
 
 /// Extra time given to a test beyond its limit, for the scheduler and the harness output.
 const GRACE: Duration = Duration::from_millis(500);
@@ -23,9 +23,6 @@ const START_GRACE: Duration = Duration::from_secs(2);
 
 /// How often the resident memory of the program is sampled.
 const SAMPLE: Duration = Duration::from_millis(5);
-
-/// Longest stderr kept, in bytes.
-const STDERR_CAP: u64 = 64 * 1024;
 
 /// Compiles and runs answers with the `odin` compiler found on the PATH.
 pub struct Local;
@@ -89,11 +86,7 @@ impl Backend for Local {
             .map_err(|e| format!("cannot run the program: {e}"))?;
         let pid = child.id();
         let stderr = child.stderr.take().ok_or("no stderr from the program")?;
-        let stderr_reader = thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr.take(STDERR_CAP).read_to_string(&mut text);
-            text
-        });
+        let stderr_reader = thread::spawn(move || read_stderr(stderr));
         let stdout = child.stdout.take().ok_or("no stdout from the program")?;
         let (sender, receiver) = mpsc::channel();
         let stdout_reader = thread::spawn(move || {

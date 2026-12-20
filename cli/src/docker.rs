@@ -5,7 +5,7 @@
 //! the tests get the program and `tests.json` read-only, with memory, CPU and process
 //! limits, so a hungry or looping answer only ever harms its own container.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::problem::Limits;
-use crate::runner::{Backend, Compiled, End, Run};
+use crate::runner::{read_stderr, Backend, Compiled, End, Run};
 
 /// The Dockerfile of the image, built without a build context.
 const DOCKERFILE: &str = include_str!("../../adapters/odin/Dockerfile");
@@ -27,9 +27,6 @@ const GRACE: Duration = Duration::from_millis(1000);
 
 /// Extra time for the first line only: the container has to start and load the program.
 const START_GRACE: Duration = Duration::from_secs(15);
-
-/// Longest stderr kept, in bytes: enough for a crash message, bounded for a runaway answer.
-const STDERR_CAP: u64 = 64 * 1024;
 
 /// Compiles and runs answers in Docker containers made from the project's Odin image.
 pub struct Docker;
@@ -229,11 +226,7 @@ impl Backend for Docker {
         .map_err(|e| format!("cannot run `docker`: {e}"))?;
 
         let stderr = child.stderr.take().ok_or("no stderr from docker")?;
-        let stderr_reader = thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr.take(STDERR_CAP).read_to_string(&mut text);
-            text
-        });
+        let stderr_reader = thread::spawn(move || read_stderr(stderr));
         let stdout = child.stdout.take().ok_or("no stdout from docker")?;
         let (sender, receiver) = mpsc::channel();
         let stdout_reader = thread::spawn(move || {

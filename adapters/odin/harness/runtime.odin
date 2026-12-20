@@ -11,11 +11,24 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
 
-// Reads the tests file given as the first argument and returns its `tests`
-// array. Exits with status 2 when it cannot.
+// Where the result lines go: the standard output the program was started with.
+// `whlah_load` moves the answer's own standard output to stderr, so a solution
+// that prints never mixes its text with the results.
+whlah_results: posix.FD
+
+// Keeps the original standard output for the results and points file
+// descriptor 1 at stderr, then reads the tests file given as the first
+// argument and returns its `tests` array. Exits with status 2 when it cannot.
 whlah_load :: proc() -> json.Array {
+	results := posix.dup(posix.STDOUT_FILENO)
+	if results == -1 || posix.dup2(posix.STDERR_FILENO, posix.STDOUT_FILENO) == -1 {
+		fmt.eprintln("cannot set aside the standard output")
+		os.exit(2)
+	}
+	whlah_results = results
 	if len(os.args) < 2 {
 		fmt.eprintln("usage: <harness> <tests.json>")
 		os.exit(2)
@@ -62,7 +75,7 @@ whlah_peak_kb :: proc() -> int {
 	return 0
 }
 
-// Writes the result of test `index` as one JSON line: `{"test":0,"output":...,"ns":123,"kb":4096}`;
+// Writes the result of test `index` as one JSON line on `whlah_results`: `{"test":0,"output":...,"ns":123,"kb":4096}`;
 // `kb` is left out where the peak memory is unknown.
 whlah_emit :: proc(index: int, output: json.Value, elapsed: time.Duration) {
 	line := make(json.Object)
@@ -77,7 +90,21 @@ whlah_emit :: proc(index: int, output: json.Value, elapsed: time.Duration) {
 		fmt.eprintfln("cannot write the output of test %d: %v", index, err)
 		os.exit(2)
 	}
-	fmt.println(string(data))
+	whlah_write(data)
+	whlah_write({'\n'})
+}
+
+// Writes all of `data` to `whlah_results`. Written with `posix.write` because
+// `os.new_file` cannot wrap a pipe on macOS.
+whlah_write :: proc(data: []byte) {
+	for rest := data; len(rest) > 0; {
+		written := posix.write(whlah_results, raw_data(rest), uint(len(rest)))
+		if written <= 0 {
+			fmt.eprintln("cannot write the results")
+			os.exit(2)
+		}
+		rest = rest[written:]
+	}
 }
 
 // Stops the harness on an operation name the generated `main` does not know.

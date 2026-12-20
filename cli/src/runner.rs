@@ -11,6 +11,7 @@
 //! How the program is compiled and run is a [`Backend`] (Docker, or the local compiler with `--local`).
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -33,6 +34,10 @@ const DEFAULT_LIMITS: Limits = Limits {
 
 /// Longest value shown in a verdict, in characters.
 const SHOWN: usize = 300;
+
+/// Longest stderr kept from the program, in bytes: enough for a crash message, bounded
+/// for an answer that prints without end.
+const STDERR_CAP: usize = 64 * 1024;
 
 /// Result of compiling the answer.
 #[derive(Debug, PartialEq)]
@@ -226,6 +231,29 @@ fn crash_message(code: Option<i32>, stderr: &str) -> String {
         (true, None, Some(c)) => format!("the program exited with status {c}"),
         (true, None, None) => "the program was killed by a signal".to_string(),
     }
+}
+
+/// Reads the program's stderr to the end and keeps its last [`STDERR_CAP`] bytes.
+///
+/// The harness sends the answer's own printing there too, so the reader must keep
+/// draining it (a full pipe would block the program) and keep the end, where a crash
+/// message is.
+pub fn read_stderr(mut stderr: impl Read) -> String {
+    let mut kept: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match stderr.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                kept.extend_from_slice(&chunk[..n]);
+                if kept.len() > 2 * STDERR_CAP {
+                    kept.drain(..kept.len() - STDERR_CAP);
+                }
+            }
+        }
+    }
+    let start = kept.len().saturating_sub(STDERR_CAP);
+    String::from_utf8_lossy(&kept[start..]).into_owned()
 }
 
 /// Compiles and runs an assembled build folder and returns the verdict.
@@ -513,6 +541,16 @@ mod tests {
     }
 
     #[test]
+    fn stderr_keeps_its_end_and_reads_to_the_end() {
+        let mut text = vec![b'x'; 3 * STDERR_CAP];
+        text.extend_from_slice(b"panic: index out of range");
+        let kept = read_stderr(&text[..]);
+        assert_eq!(kept.len(), STDERR_CAP);
+        assert!(kept.ends_with("panic: index out of range"));
+        assert_eq!(read_stderr(&b"short"[..]), "short");
+    }
+
+    #[test]
     fn long_values_are_cut() {
         let long = json!(vec![1234567; 100]);
         let text = shown(&long);
@@ -545,7 +583,7 @@ mod tests {
     }
 }
 
-/// End-to-end tests: the six Two Sum variants of `adapters/odin/variants/` (the accepted
+/// End-to-end tests: the Two Sum variants of `adapters/odin/variants/` (the accepted
 /// one is the reference solution) through the whole pipeline.
 #[cfg(test)]
 mod variants {
@@ -601,6 +639,10 @@ mod variants {
             .collect();
         assert_eq!(held, ["0001-two-sum.odin"], "{name} left files behind");
         assert!(home.join("build/1").is_dir());
+        assert!(
+            home.join("history/1/runs.jsonl").is_file(),
+            "{name} was not recorded"
+        );
         println!("{name}: {}", render(&verdict));
         expected(verdict);
         let _ = fs::remove_dir_all(home.parent().unwrap());
@@ -608,6 +650,10 @@ mod variants {
 
     fn all_variants(backend: &dyn Backend, with_memory: bool) {
         check(backend, "accepted", |v| {
+            assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
+        });
+        // Printing to stdout, even a line shaped like a result, changes nothing.
+        check(backend, "printing", |v| {
             assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
         });
         check(backend, "wrong", |v| {
