@@ -83,6 +83,7 @@ adapters/cpp/     C++ starter, harness and Docker image
 adapters/haskell/ Haskell starter, harness and Docker image
 adapters/ocaml/   OCaml starter, harness and Docker image
 schema/           JSON Schemas of the normalized format
+editors/nvim/     Neovim plugin (scaffold: :Whlah, completion, :checkhealth)
 docs/             architecture, roadmap, contributor rules
 ```
 
