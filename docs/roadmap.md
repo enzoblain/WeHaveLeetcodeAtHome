@@ -12,7 +12,8 @@ States: ⬜ to do, 🔄 in progress, ✅ done, ✂️ cut.
 | M1 | Normalized, cleaned data (`feature/data`) | `uv run pipeline build` produces every problem in the normalized format, and every accepted doocs solution passes the cleaned tests | ✅ |
 | M2 | CLI catalogue (`feature/cli`) | `whlah fetch`, `search`, `random`, `show` and `clean` work on the full catalogue, from any folder | ⬜ |
 | M3 | Odin adapter and runner (`feature/odin-runner`) | `whlah open 1` then `whlah test 1` with a correct Odin Two Sum prints Accepted, and wrong, slow, memory-hungry, crashing and non-compiling variants get the matching verdict; `close` then `open` restores the code; `stats` reports it | ✅ |
-| M4 | Reliable judge (`feature/judge`) | A correct solution is never rejected: every problem in the catalogue gets a real verdict, answers with several valid forms are accepted, memory is judged per test, and no test can be passed by a constant answer; `clean` and `reset` never delete outside a real whlah home; the code is under the MIT license | ⬜ |
+| M4 | Reliable judge (`feature/judge`) | A correct solution is never rejected: every problem in the catalogue gets a real verdict, answers with several valid forms are accepted, memory is judged per test, and no test can be passed by a constant answer; `clean` and `reset` never delete outside a real whlah home; the code is under the MIT license |✅ |
+| M5 | Every trusted solution passes (`feature/doocs-agreement`) | `failingSolutions` in `report.json` is empty after a full `whlah fetch`: each of the 42 problems is fixed, or a solution or problem is excluded with its reason in the report | ⬜ |
 
 ## M1 — Normalized, cleaned data
 Feature branch: `feature/data`.
@@ -65,6 +66,14 @@ Feature branch: `feature/judge`. Fixes from the 2026-12-20 project audit (`~/Obs
 | 4.7 | Built-in checkers for the rest of the 73 "any valid answer" problems (hard) | cli, pipeline | 4.6 | `feat/judge-checkers-2` | `cli/src/compare.rs`, `cli/`, `pipeline/` | Same as 4.6 for the remaining problems; none of the 73 is left "Not judged" | ✅ |
 | 4.8 | The 21 other `needsChecker` problems (no solution reproduces the examples, or trusted solutions disagree): find why and fix the data, write a checker, or drop the problem with its reason in the report (hard) | pipeline, cli | 4.7 | `fix/judge-divergent` | `pipeline/`, `cli/` | No problem in the catalogue is left "Not judged"; each one dropped is in `report.json` with its reason | ✅ |
 | 4.9 | MIT license: add a `LICENSE` file (MIT, year 2026, copyright holder = the repository owner's name as in the git author of the first commit) and replace the README's "To be decided" License section | repo | — | `docs/judge-license` | `LICENSE`, `README.md` | `LICENSE` holds the standard MIT text; GitHub shows the repository as MIT; the README License section says MIT and links to `LICENSE` | ✅ |
+
+## M5 — Every trusted solution passes
+Feature branch: `feature/doocs-agreement`. After M4, 42 problems still have a doocs solution that fails the cleaned tests (`failingSolutions` in `report.json`, which gives no reason).
+
+| # | Task | Component | Depends on | Branch | Files | Done when | Status |
+|---|------|-----------|------------|--------|-------|-----------|--------|
+| 5.1 | Record why each doocs solution fails (wrong answer with the failing input, crash, timeout) in `failingSolutions`, then fix the first half of the problems: 5, 29, 365, 777, 803, 848, 912, 999, 1000, 1170, 1185, 1370, 1462, 1808, 1922, 1930, 2014, 2086, 2182, 2272, 2309. For each, find the cause and fix it at the right place: several valid answers (unordered mode or a built-in checker), a wrong or out-of-constraint test (validator or drop), a doocs solution that is itself wrong or too slow (exclude that solution with its reason), or a problem that cannot be judged (drop it with its reason) (hard) | pipeline, cli | — | `fix/doocs-agreement-1` | `pipeline/`, `cli/` | After a full build, none of these 21 problems is in `failingSolutions`; each fix has a test; every solution or problem excluded is listed in `report.json` with its reason | ⬜ |
+| 5.2 | Same for the second half: 2325, 2334, 2370, 2383, 2435, 2490, 2573, 2842, 2865, 2930, 3081, 3106, 3120, 3121, 3170, 3266, 3324, 3366, 3376, 3445, 3474 (hard) | pipeline, cli | 5.1 | `fix/doocs-agreement-2` | `pipeline/`, `cli/` | After a full build, `failingSolutions` is empty; each fix has a test; every exclusion is in `report.json` with its reason | ⬜ |
 
 ## Later
 - Editor integration for `show`: VS Code tab next to the code, Neovim floating or split window.
