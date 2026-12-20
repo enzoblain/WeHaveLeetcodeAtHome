@@ -1,5 +1,6 @@
-//! `whlah search` and `whlah random`: filtering the catalogue.
+//! `whlah list` and `whlah random`: filtering the catalogue.
 
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,7 +9,7 @@ use crate::home;
 use crate::index::{self, Entry};
 use crate::problem::{self, Comparison};
 
-/// The filters shared by `search` and `random`; an empty filter matches everything.
+/// The filters shared by `list` and `random`; an empty filter matches everything.
 #[derive(Debug, Default)]
 pub struct Filters {
     pub tag: Option<String>,
@@ -53,7 +54,7 @@ impl Filters {
             && self.text.as_deref().is_none_or(|t| {
                 let t = t.trim().to_lowercase();
                 entry.title.to_lowercase().contains(&t)
-                    || entry.slug.to_lowercase().contains(&t)
+                    || entry.slug.to_lowercase().contains(&normalize(&t))
                     || entry.id.to_string() == t
             })
     }
@@ -93,18 +94,101 @@ fn line(entry: &Entry) -> String {
     )
 }
 
-/// Prints the matching problems, one per line.
-pub fn search(filters: &Filters) -> Result<(), String> {
+/// Edit distance between two short strings.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(ca != *cb))
+                .min(row[j] + 1)
+                .min(above + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// The valid value closest to `wanted`, when it is close enough to be a likely typo.
+pub fn closest<'a>(wanted: &str, valid: &[&'a str]) -> Option<&'a str> {
+    let wanted = normalize(wanted);
+    let best = valid.iter().min_by_key(|v| distance(&wanted, v))?;
+    (distance(&wanted, best) <= (wanted.chars().count() / 3).max(2)).then_some(*best)
+}
+
+/// Refuses a category the catalogue does not have, suggesting the closest one.
+fn check_category(problems: &[Entry], filters: &Filters) -> Result<(), String> {
+    let Some(wanted) = filters.category.as_deref() else {
+        return Ok(());
+    };
+    let mut valid: Vec<&str> = problems
+        .iter()
+        .flat_map(|e| e.categories.iter().map(String::as_str))
+        .collect();
+    valid.sort_unstable();
+    valid.dedup();
+    if valid.iter().any(|v| normalize(v) == normalize(wanted)) {
+        return Ok(());
+    }
+    let hint = closest(wanted, &valid)
+        .map(|c| format!("; did you mean `{c}`?"))
+        .unwrap_or_default();
+    Err(format!(
+        "unknown category `{wanted}`{hint}\nvalid categories: {}",
+        valid.join(", ")
+    ))
+}
+
+/// Writes the lines to stdout; a closed pipe (`whlah list | head`) ends quietly instead of panicking.
+fn print_lines(lines: impl Iterator<Item = String>) -> Result<(), String> {
+    let mut out = io::stdout().lock();
+    for text in lines {
+        match writeln!(out, "{text}") {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(format!("cannot write to the output: {e}")),
+        }
+    }
+    match out.flush() {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
+            Err(format!("cannot write to the output: {e}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The problems matching the filters, or an error naming a wrong category or an empty result.
+fn matching(filters: &Filters) -> Result<(Vec<Entry>, usize), String> {
     let data = home::data_dir()?;
     let index = index::load(&data)?;
+    check_category(&index.problems, filters)?;
     let found = visible(&data, &index.problems, filters);
     if found.is_empty() {
         return Err("no problem matches these filters".to_string());
     }
-    for entry in &found {
-        println!("{}", line(entry));
+    let total = found.len();
+    let ids: Vec<u32> = found.iter().map(|e| e.id).collect();
+    let owned = index
+        .problems
+        .into_iter()
+        .filter(|e| ids.contains(&e.id))
+        .collect();
+    Ok((owned, total))
+}
+
+/// Prints the matching problems, one per line, at most `limit`, then a count on stderr.
+pub fn list(filters: &Filters, limit: Option<usize>) -> Result<(), String> {
+    let (found, total) = matching(filters)?;
+    let shown = limit.map_or(total, |l| l.min(total));
+    print_lines(found.iter().take(shown).map(line))?;
+    if shown < total {
+        eprintln!("{shown} of {total} problem(s)");
+    } else {
+        eprintln!("{total} problem(s)");
     }
-    println!("{} problem(s)", found.len());
     Ok(())
 }
 
@@ -117,19 +201,15 @@ fn pick(seed: u64, len: usize) -> usize {
     ((z ^ (z >> 31)) % len as u64) as usize
 }
 
-/// Prints one random problem among those passing the filters.
-pub fn random(filters: &Filters) -> Result<(), String> {
-    let data = home::data_dir()?;
-    let index = index::load(&data)?;
-    let found = visible(&data, &index.problems, filters);
-    if found.is_empty() {
-        return Err("no problem matches these filters".to_string());
-    }
+/// Picks one random problem among those passing the filters and prints it; returns its number.
+pub fn random(filters: &Filters) -> Result<u32, String> {
+    let (found, total) = matching(filters)?;
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
-    println!("{}", line(found[pick(seed, found.len())]));
-    Ok(())
+    let entry = &found[pick(seed, total)];
+    print_lines(std::iter::once(line(entry)))?;
+    Ok(entry.id)
 }
 
 #[cfg(test)]
@@ -262,6 +342,43 @@ mod tests {
             ..Default::default()
         };
         assert!(ids(&f).is_empty());
+    }
+
+    #[test]
+    fn slug_style_text_matches_a_title_with_spaces() {
+        let f = Filters {
+            text: some("two sum"),
+            ..Default::default()
+        };
+        assert_eq!(ids(&f), [1]);
+    }
+
+    #[test]
+    fn closest_suggests_a_near_value_only() {
+        let valid = ["graph", "hashing", "dynamic-programming"];
+        assert_eq!(closest("hasing", &valid), Some("hashing"));
+        assert_eq!(
+            closest("Dynamic Programing", &valid),
+            Some("dynamic-programming")
+        );
+        assert_eq!(closest("zzzzzzzz", &valid), None);
+    }
+
+    #[test]
+    fn unknown_category_is_refused_with_a_suggestion() {
+        let problems = sample();
+        let f = Filters {
+            category: some("hashin"),
+            ..Default::default()
+        };
+        let err = check_category(&problems, &f).unwrap_err();
+        assert!(err.contains("did you mean `hashing`"), "{err}");
+        assert!(err.contains("valid categories: arrays, dynamic-programming, hashing"));
+        let ok = Filters {
+            category: some("Dynamic Programming"),
+            ..Default::default()
+        };
+        assert!(check_category(&problems, &ok).is_ok());
     }
 
     #[test]
