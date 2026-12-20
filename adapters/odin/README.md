@@ -4,7 +4,7 @@ How a neutral signature becomes Odin. The translation is done by the CLI (`cli/s
 
 ## Files
 
-`whlah open <n>` writes one file in the current folder, named after the problem folder: `0001-two-sum.odin`. It holds no `main` procedure and needs no other file. `whlah test <n>` (planned) copies it into a hidden build folder next to the generated harness, which provides `main`.
+`whlah open <n>` writes one file in the current folder, named after the problem folder: `0001-two-sum.odin`. It holds no `main` procedure and needs no other file. `whlah test <n>` copies it into a hidden build folder (`~/.whlah/build/<n>/`) next to the generated harness, which provides `main`.
 
 - **Package**: every file is in `package solution`.
 - **Harness names**: everything the harness declares starts with `whlah_` (or is `main`), so it never clashes with the answer.
@@ -93,6 +93,34 @@ The built program takes the path of `tests.json` as its only argument and prints
 
 `reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache). They are the answer file in the tests below and are never shown to users.
 
+## Running in Docker
+
+`whlah test <n>` (`cli/src/runner.rs`, `cli/src/docker.rs`) rebuilds `~/.whlah/build/<n>/` on every run:
+
+```
+src/0001-two-sum.odin   copy of the answer     src/runtime.odin, src/main.odin   the harness
+out/harness             compiled program       tests.json                        the tests
+```
+
+The user's folder is never written to. Two containers are started from the image described by `adapters/odin/Dockerfile` (Debian, clang and the Odin release pinned in CI, checked against its SHA-256; the CLI builds it on first use, tagged with a hash of the Dockerfile):
+
+- **compile**: `src/` mounted read-only, `out/` writable, no network, 2 GB, 2 CPUs; a failure is a *Compile Error* and shows the compiler's messages.
+- **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap.
+
+Without calibrated `limits` in `problem.json` (task 3.4) a test gets 1000 ms and 256 MB. The first failing test decides the verdict:
+
+| Verdict | When |
+|---|---|
+| Wrong Answer | the output differs under the problem's comparison mode; shows input, expected and got |
+| Time Limit Exceeded | the harness reports more than `limits.timeMs` for a test, or no result arrives within the limit plus 1 s (the container is killed) |
+| Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (status 137) |
+| Runtime Error | the program crashes (failed bounds check, assertion, stack overflow) or stops early; shows its message |
+| Compile Error | the answer does not compile |
+
+`checker` comparison modes are not built into the CLI yet, so such problems stop with an error instead of a verdict.
+
+`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. They are never shown to users.
+
 ## Checking the signatures
 
 The generated `main` pins each procedure it calls to the exact type it expects (`whlah_p0: proc(_: []int, _: int) -> []int = two_sum`), so an answer whose signature changed fails to compile with a clear error. Two ignored tests in `cli/` assemble starter files with it and run `odin check -vet` (they need `odin` on the `PATH`):
@@ -103,5 +131,7 @@ cargo test sampled_catalogue_passes_odin_check -- --ignored   # 100+ problems of
 cargo test reference_solutions_produce_the_expected_outputs -- --ignored   # builds and runs the reference solutions on the example tests
 cargo test trees_and_in_place_parameters_round_trip -- --ignored   # tree and in-place conversions
 ```
+
+`cargo test docker_gives_the_six_verdicts -- --ignored` runs the six variants through Docker (it needs Docker running); `the_pipeline_gives_the_verdicts_without_a_container` runs the same variants with the local compiler, without the memory case.
 
 The `odin` CI job installs a pinned Odin release and runs every ignored test except the sampled catalogue, which needs data built by `whlah fetch`.

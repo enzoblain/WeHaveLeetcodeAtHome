@@ -49,6 +49,31 @@ pub enum Signature {
     },
 }
 
+/// How an actual output is compared with the expected one (`comparison` in `problem.json`).
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum Comparison {
+    /// Equal values, lists in order.
+    Exact,
+    /// The outermost `levels` list levels may come in any order.
+    Unordered { levels: u32 },
+    /// Floats match within `tolerance * max(1, |expected|)`, the rest is exact.
+    Float { tolerance: f64 },
+    /// A checker built into the CLI judges the output.
+    Checker { checker: String },
+}
+
+/// Resource limits of one problem (`limits` in `problem.json`).
+#[derive(Debug, Deserialize, PartialEq, Clone, Copy)]
+pub struct Limits {
+    /// Maximum time for one test case, in milliseconds.
+    #[serde(rename = "timeMs")]
+    pub time_ms: u64,
+    /// Maximum peak memory of the process running the tests, in megabytes.
+    #[serde(rename = "memoryMb")]
+    pub memory_mb: u64,
+}
+
 /// The fields of `problem.json` the CLI uses; the others are ignored.
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct Problem {
@@ -57,6 +82,9 @@ pub struct Problem {
     pub title: String,
     pub difficulty: String,
     pub signature: Signature,
+    pub comparison: Comparison,
+    /// Absent until calibrated from the reference solution.
+    pub limits: Option<Limits>,
 }
 
 /// Reads `problem.json` from a problem folder.

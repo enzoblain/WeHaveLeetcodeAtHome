@@ -1,12 +1,15 @@
 //! The `whlah` command line.
 
 mod clean;
+mod compare;
+mod docker;
 mod fetch;
 mod home;
 mod index;
 mod odin;
 mod open;
 mod problem;
+mod runner;
 mod search;
 mod show;
 
@@ -71,6 +74,11 @@ enum Command {
         /// Problem number
         n: u32,
     },
+    /// Compile and run the answer of a problem in the current folder, and print the verdict
+    Test {
+        /// Problem number
+        n: u32,
+    },
     /// Remove build files and caches (keeps data, solutions and history)
     Clean {
         /// Also remove the problem data in `data/`
@@ -88,6 +96,17 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Test { n } => {
+            return match runner::run(n) {
+                Ok(true) => ExitCode::SUCCESS,
+                // A verdict other than Accepted is not an error of whlah, but scripts can tell.
+                Ok(false) => ExitCode::FAILURE,
+                Err(message) => {
+                    eprintln!("whlah: {message}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Command::Fetch { limit } => fetch::run(limit),
         Command::Search(f) => search::search(&f.into()),
         Command::Random(f) => search::random(&f.into()),
