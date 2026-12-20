@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::cpp;
+use crate::ocaml;
 use crate::odin;
 use crate::problem::Problem;
 use crate::python;
@@ -107,6 +108,15 @@ fn cpp_harness(problem: &Problem) -> Result<HarnessFiles, String> {
     ])
 }
 
+fn ocaml_harness(problem: &Problem) -> Result<HarnessFiles, String> {
+    let mut files: HarnessFiles = ocaml::STATIC_FILES
+        .iter()
+        .map(|(name, text)| (*name, text.to_string()))
+        .collect();
+    files.push((ocaml::MAIN_FILE, ocaml::harness(problem)?));
+    Ok(files)
+}
+
 fn compiled_program(out: &Path, tests: &Path) -> Vec<String> {
     vec![
         out.join("harness").display().to_string(),
@@ -188,7 +198,15 @@ pub static LANGUAGES: [Language; 6] = [
         id: "ocaml",
         flags: &["ocaml"],
         extension: "ml",
-        adapter: None,
+        adapter: Some(Adapter {
+            starter: ocaml::starter,
+            harness: ocaml_harness,
+            dockerfile: include_str!("../../adapters/ocaml/Dockerfile"),
+            compile: ocaml::compile,
+            run: compiled_program,
+            check: &["ocamlopt", "-version"],
+            toolchain: "OCaml 5.2 or later (`ocamlopt`)",
+        }),
     },
 ];
 
