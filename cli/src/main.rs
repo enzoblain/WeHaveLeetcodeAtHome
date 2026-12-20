@@ -7,6 +7,7 @@ mod docker;
 mod fetch;
 mod home;
 mod index;
+mod language;
 mod local;
 mod odin;
 mod open;
@@ -60,6 +61,47 @@ impl From<FilterArgs> for search::Filters {
     }
 }
 
+/// The language flags shared by `open`, `test` and `close`; at most one may be given.
+#[derive(Args)]
+#[group(multiple = false)]
+struct LanguageArgs {
+    /// Use Odin
+    #[arg(long)]
+    odin: bool,
+    /// Use Rust
+    #[arg(long)]
+    rust: bool,
+    /// Use Python
+    #[arg(long, visible_alias = "python")]
+    py: bool,
+    /// Use C++
+    #[arg(long)]
+    cpp: bool,
+    /// Use Haskell
+    #[arg(long, visible_alias = "haskell")]
+    hs: bool,
+    /// Use OCaml
+    #[arg(long)]
+    ocaml: bool,
+}
+
+impl LanguageArgs {
+    /// The language a flag chose, or `None` to use that of the answer in the folder.
+    fn chosen(&self) -> Option<&'static language::Language> {
+        let id = [
+            (self.odin, "odin"),
+            (self.rust, "rust"),
+            (self.py, "python"),
+            (self.cpp, "cpp"),
+            (self.hs, "haskell"),
+            (self.ocaml, "ocaml"),
+        ]
+        .into_iter()
+        .find_map(|(set, id)| set.then_some(id))?;
+        language::by_id(id)
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Build the local problem data into the home folder
@@ -77,15 +119,19 @@ enum Command {
         /// Problem number
         n: u32,
     },
-    /// Restore the latest saved answer of a problem, or create its Odin starter file, in the current folder
+    /// Restore the latest saved answer of a problem, or create its starter file, in the current folder
     Open {
         /// Problem number
         n: u32,
+        #[command(flatten)]
+        language: LanguageArgs,
     },
     /// Save the answer of a problem, then remove its file from the current folder
     Close {
         /// Problem number
         n: u32,
+        #[command(flatten)]
+        language: LanguageArgs,
     },
     /// Compile and run the answer of a problem in the current folder, and print the verdict
     Test {
@@ -94,6 +140,8 @@ enum Command {
         /// Run without a container: no isolation, approximate time and memory limits
         #[arg(long)]
         local: bool,
+        #[command(flatten)]
+        language: LanguageArgs,
     },
     /// Show progress by difficulty and category, or the attempt history of one problem
     Stats {
@@ -117,8 +165,8 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Test { n, local } => {
-            return match runner::run(n, local) {
+        Command::Test { n, local, language } => {
+            return match runner::run(n, local, language.chosen()) {
                 Ok(true) => ExitCode::SUCCESS,
                 // A verdict other than Accepted is not an error of whlah, but scripts can tell.
                 Ok(false) => ExitCode::FAILURE,
@@ -132,8 +180,8 @@ fn main() -> ExitCode {
         Command::Search(f) => search::search(&f.into()),
         Command::Random(f) => search::random(&f.into()),
         Command::Show { n } => show::run(n),
-        Command::Open { n } => open::run(n),
-        Command::Close { n } => open::close(n),
+        Command::Open { n, language } => open::run(n, language.chosen()),
+        Command::Close { n, language } => open::close(n, language.chosen()),
         Command::Stats { n } => stats::run(n),
         Command::Clean { all } => clean::clean(all),
         Command::Reset { yes } => clean::reset(yes),

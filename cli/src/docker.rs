@@ -12,15 +12,18 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend, Compiled, End, Run,
+    build_language, compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend,
+    Compiled, End, Run,
 };
 
-/// The Dockerfile of the image, built without a build context.
+/// The Dockerfile of the default language's image.
+#[cfg(test)]
 const DOCKERFILE: &str = include_str!("../../adapters/odin/Dockerfile");
 
-/// Memory the Odin compiler may use, in the compile container.
+/// Memory the compiler may use, in the compile container.
 const COMPILE_MEMORY: &str = "2g";
 
 /// Extra time given to a test beyond its limit before the container is killed, for the
@@ -30,18 +33,35 @@ const GRACE: Duration = Duration::from_millis(1000);
 /// Extra time for the first line only: the container has to start and load the program.
 const START_GRACE: Duration = Duration::from_secs(15);
 
-/// Compiles and runs answers in Docker containers made from the project's Odin image.
+/// Compiles and runs answers in Docker containers made from the image of their language.
 pub struct Docker;
 
-/// Tag of the image: it changes with the Dockerfile, so an edited one is rebuilt.
+/// Tag of the image of the default language.
+#[cfg(test)]
 fn image_tag() -> String {
+    let odin = language::default();
+    image_tag_of(
+        odin,
+        odin.adapter().expect("the default language is written"),
+    )
+}
+
+/// Tag of the image of a language: it changes with the Dockerfile, so an edited one is rebuilt.
+fn image_tag_of(language: &Language, adapter: &Adapter) -> String {
     // FNV-1a: small, stable across runs and platforms, and enough to tell two files apart.
     let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in DOCKERFILE.bytes() {
+    for byte in adapter.dockerfile.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    format!("whlah-odin:{hash:012x}")
+    format!("whlah-{}:{hash:012x}", language.id)
+}
+
+/// The language a build folder was assembled for, its adapter and its image tag.
+fn image_of(build: &Path) -> Result<(&'static Adapter, String), String> {
+    let language = build_language(build)?;
+    let adapter = language.adapter()?;
+    Ok((adapter, image_tag_of(language, adapter)))
 }
 
 fn docker(args: &[&str]) -> Command {
@@ -79,7 +99,7 @@ fn check_daemon() -> Result<(), String> {
 }
 
 /// Builds the image when it does not exist yet.
-fn ensure_image(tag: &str) -> Result<(), String> {
+fn ensure_image(tag: &str, dockerfile: &'static str) -> Result<(), String> {
     let present = docker(&["image", "inspect", tag])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -100,7 +120,7 @@ fn ensure_image(tag: &str) -> Result<(), String> {
     // Written from a thread: a build that fails early must not block on a full pipe.
     let writer = thread::spawn(move || {
         use std::io::Write;
-        let _ = stdin.write_all(DOCKERFILE.as_bytes());
+        let _ = stdin.write_all(dockerfile.as_bytes());
     });
     let out = child
         .wait_with_output()
@@ -121,27 +141,30 @@ fn mount(host: &Path, container: &str, read_only: bool) -> String {
     format!("{}:{container}{suffix}", host.display())
 }
 
-/// The Odin target of the container, which has the architecture of the host. Odin's own
-/// detection picks x86-64 in the arm64 image and fails at link time, so it is given explicitly.
-fn container_target() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "-target:linux_arm64"
-    } else {
-        "-target:linux_amd64"
-    }
+/// `docker run` arguments followed by a command.
+fn with_command(mut args: Vec<String>, command: Vec<String>) -> Vec<String> {
+    args.extend(command);
+    args
 }
 
 impl Backend for Docker {
     fn prepare(&self) -> Result<(), String> {
+        self.prepare_for(language::default())
+    }
+
+    fn prepare_for(&self, language: &Language) -> Result<(), String> {
+        let adapter = language.adapter()?;
         check_daemon()?;
-        ensure_image(&image_tag())
+        ensure_image(&image_tag_of(language, adapter), adapter.dockerfile)
     }
 
     fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
+        let (adapter, tag) = image_of(build)?;
+        let command = (adapter.compile)(Path::new("/work/src"), Path::new("/work/out"), true);
         let src = mount(&build.join("src"), "/work/src", true);
         let out = mount(&build.join("out"), "/work/out", false);
         let name = container_name();
-        let mut cmd = docker(&[
+        let args = [
             "run",
             "--rm",
             "--name",
@@ -171,13 +194,11 @@ impl Backend for Docker {
             &out,
             "-w",
             "/work",
-            &image_tag(),
-            "odin",
-            "build",
-            "/work/src",
-            "-out:/work/out/harness",
-            container_target(),
-        ]);
+            &tag,
+        ]
+        .map(String::from);
+        let mut cmd = Command::new("docker");
+        cmd.args(with_command(args.to_vec(), command));
         let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `docker`: {e}"))?;
         let Some(result) = wait_bounded(child, timeout, |_| {
             // Killing the client alone would leave the container compiling.
@@ -201,11 +222,13 @@ impl Backend for Docker {
     }
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
+        let (adapter, tag) = image_of(build)?;
+        let command = (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json"));
         let name = container_name();
         let memory = format!("{}m", limits.memory_mb);
         let out = mount(&build.join("out"), "/work/out", true);
         let tests = mount(&build.join("tests.json"), "/work/tests.json", true);
-        let mut child = docker(&[
+        let args = [
             "run",
             "--rm",
             "--name",
@@ -236,15 +259,16 @@ impl Backend for Docker {
             &tests,
             "-w",
             "/work",
-            &image_tag(),
-            "/work/out/harness",
-            "/work/tests.json",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run `docker`: {e}"))?;
+            &tag,
+        ]
+        .map(String::from);
+        let mut child = Command::new("docker")
+            .args(with_command(args.to_vec(), command))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run `docker`: {e}"))?;
 
         let stderr = child.stderr.take().ok_or("no stderr from docker")?;
         let stderr_reader = thread::spawn(move || read_stderr(stderr));

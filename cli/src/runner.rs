@@ -6,7 +6,11 @@
 //! ```text
 //! src/<answer>.odin  copy of the answer       src/runtime.odin, src/main.odin  harness
 //! out/harness        compiled program         tests.json                       the tests
+//! language           id of the language the folder was assembled for (`odin`)
 //! ```
+//!
+//! The file names above are Odin's; each [`Language`] gives its own harness files and
+//! compile and run commands.
 //!
 //! How the program is compiled and run is a [`Backend`] (Docker, or the local compiler with `--local`).
 
@@ -24,9 +28,8 @@ use crate::compare;
 use crate::docker::Docker;
 use crate::home;
 use crate::index;
+use crate::language::{self, Language};
 use crate::local::Local;
-use crate::odin;
-use crate::open;
 use crate::problem::{self, Comparison, Limits, Problem};
 use crate::saves;
 
@@ -76,8 +79,13 @@ pub struct Run {
 
 /// Compiles and runs the assembled build folder under the limits.
 pub trait Backend {
-    /// Checks that the backend can work (Docker running, image built).
+    /// Checks that the backend can work for the default language (Docker running, image built).
     fn prepare(&self) -> Result<(), String>;
+    /// Checks that the backend can work for `language`.
+    fn prepare_for(&self, language: &Language) -> Result<(), String> {
+        let _ = language;
+        self.prepare()
+    }
     /// Builds `<build>/src` into `<build>/out/harness`; a compiler still running after
     /// `timeout` is killed with everything it started, and that is a [`Compiled::Failed`].
     fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String>;
@@ -127,7 +135,20 @@ pub enum Verdict {
     },
 }
 
-/// Writes the harness, the tests and a copy of the answer into a fresh `build` folder.
+/// File of a build folder naming the language it was assembled for.
+const LANGUAGE_FILE: &str = "language";
+
+/// The language a build folder was assembled for by [`assemble`].
+pub fn build_language(build: &Path) -> Result<&'static Language, String> {
+    let path = build.join(LANGUAGE_FILE);
+    let id =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    language::by_id(id.trim())
+        .ok_or_else(|| format!("unknown language `{}` in {}", id.trim(), path.display()))
+}
+
+/// Writes the harness, the tests and a copy of the answer into a fresh `build` folder,
+/// for the language of the answer's extension.
 pub fn assemble(
     build: &Path,
     problem: &Problem,
@@ -142,13 +163,21 @@ pub fn assemble(
     fs::create_dir_all(&src).map_err(|e| fail("create the build folder", e))?;
     fs::create_dir_all(build.join("out")).map_err(|e| fail("create the build folder", e))?;
     let name = answer.file_name().ok_or("the answer has no file name")?;
+    let language = language::of_file(answer).ok_or_else(|| {
+        format!(
+            "{} is not the answer file of a known language",
+            answer.display()
+        )
+    })?;
+    let adapter = language.adapter()?;
     fs::copy(answer, src.join(name)).map_err(|e| fail("copy the answer", e))?;
-    fs::write(src.join("runtime.odin"), odin::RUNTIME).map_err(|e| fail("write the harness", e))?;
-    fs::write(
-        src.join("main.odin"),
-        odin::harness(problem).map_err(|e| format!("problem {}: {e}", problem.id))?,
-    )
-    .map_err(|e| fail("write the harness", e))?;
+    for (file, text) in
+        (adapter.harness)(problem).map_err(|e| format!("problem {}: {e}", problem.id))?
+    {
+        fs::write(src.join(file), text).map_err(|e| fail("write the harness", e))?;
+    }
+    fs::write(build.join(LANGUAGE_FILE), language.id)
+        .map_err(|e| fail("write the build folder", e))?;
     fs::copy(tests, build.join("tests.json")).map_err(|e| fail("copy the tests", e))?;
     Ok(())
 }
@@ -417,8 +446,25 @@ fn indent(text: &str) -> String {
         .join("\n")
 }
 
-/// Tests the answer of problem `n` found in `dir`, using `home` for data and build files.
+/// Tests the answer of problem `n` found in `dir`, using `home` for data and build files;
+/// the language is that of the answer in `dir`.
+#[cfg(test)]
 pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result<Verdict, String> {
+    test_with(backend, home, dir, n, None)
+}
+
+/// Tests the answer of problem `n` found in `dir` in the `chosen` language, or, without
+/// one, in the language of the answer found there (Odin when there is none).
+///
+/// Errors when the language is not written yet, or when no language was chosen and `dir`
+/// holds answers in several languages.
+pub fn test_with(
+    backend: &dyn Backend,
+    home: &Path,
+    dir: &Path,
+    n: u32,
+    chosen: Option<&'static Language>,
+) -> Result<Verdict, String> {
     let data = home.join("data");
     let index = index::load(&data)?;
     let entry = index
@@ -428,11 +474,14 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
         .ok_or_else(|| format!("no problem {n} in the catalogue"))?;
     let folder = data.join("problems").join(&entry.folder);
     let problem = problem::load(&folder)?;
-    let answer: PathBuf = dir.join(open::file_name(&entry.folder));
+    let language = language::resolve(chosen, dir, &entry.folder, n, language::default)?;
+    language.adapter()?;
+    let file = language.file_name(&entry.folder);
+    let answer: PathBuf = dir.join(&file);
     if !answer.is_file() {
+        let flag = chosen.map_or(String::new(), |l| format!(" {}", l.flag()));
         return Err(format!(
-            "no {} in this folder: run `whlah open {n}` first",
-            open::file_name(&entry.folder)
+            "no {file} in this folder: run `whlah open {n}{flag}` first"
         ));
     }
     let tests_path = folder.join("tests.json");
@@ -452,30 +501,23 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
             checker: checker.clone(),
         }
     } else {
-        backend.prepare()?;
+        backend.prepare_for(language)?;
         let build = home.join("build").join(n.to_string());
         assemble(&build, &problem, &answer, &tests_path)?;
         execute(backend, &build, &problem, &tests, limits)?
     };
-    saves::record(
-        home,
-        n,
-        &open::file_name(&entry.folder),
-        &answer,
-        &verdict,
-        limits,
-    )?;
+    saves::record(home, n, language, &file, &answer, &verdict, limits)?;
     Ok(verdict)
 }
 
 /// `whlah test <n>`: tests the answer in the current folder and prints the verdict.
 ///
-/// Uses the local Odin compiler instead of Docker when `local` is set. Returns whether the
-/// answer was accepted.
-pub fn run(n: u32, local: bool) -> Result<bool, String> {
+/// Uses the local toolchain of the language instead of Docker when `local` is set. Returns
+/// whether the answer was accepted.
+pub fn run(n: u32, local: bool, chosen: Option<&'static Language>) -> Result<bool, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
-    let verdict = test_in(backend, &home::home()?, &cwd, n)?;
+    let verdict = test_with(backend, &home::home()?, &cwd, n, chosen)?;
     println!("{}", render(&verdict));
     Ok(matches!(verdict, Verdict::Accepted { .. }))
 }
