@@ -34,7 +34,10 @@ _RUNNER = Path(__file__).with_name("_runner.py")
 _USAGE = re.compile(r"#[#\s]*Your (\w+) object will be instantiated and called as such:")
 _CALL = re.compile(r"^#[#\s]*(?:\w+\s*=\s*)?obj\.(\w+)\(", re.M)
 _FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
-TITLE = re.compile(r"^# \[(\d+)\. (.+?)\]\(https://leetcode\.com/problems/([a-z0-9-]+)/?\)", re.M)
+# doocs marks premium problems with a trailing lock that is not part of the LeetCode title.
+TITLE = re.compile(
+    r"^# \[(\d+)\. (.+?)(?: 🔒)?\]\(https://leetcode\.com/problems/([a-z0-9-]+)/?\)", re.M
+)
 _DESCRIPTION = re.compile(r"<!-- description:start -->(.*?)<!-- description:end -->", re.S)
 # Methods that usually add to the structure: drawn more often so it is not mostly empty.
 _GROWING = re.compile(

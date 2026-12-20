@@ -715,3 +715,12 @@ def test_titles_come_from_the_doocs_heading_else_from_the_slug(source: Path, tmp
     written = json.loads((tmp_path / "out/report.json").read_text())["titles"]
     assert written["fromDoocs"] == 1
     assert written["fromSlug"] == report.converted - 1
+
+
+def test_doocs_premium_lock_is_not_part_of_the_title():
+    from whlah_pipeline.build import doocs_titles
+    from whlah_pipeline.design import TITLE
+
+    page = "# [156. Binary Tree Upside Down 🔒](https://leetcode.com/problems/binary-tree-upside-down/)\n"
+    assert doocs_titles([(156, page)]) == {156: "Binary Tree Upside Down"}
+    assert TITLE.search(page).group(2) == "Binary Tree Upside Down"
