@@ -45,6 +45,8 @@ The folder name is the id on four digits, then the slug. The downloaded dataset 
 
 **Differential cleaning.** Every Python solution of doocs/leetcode (pinned revision) runs on every test in its own process, 2 s per test, with the names LeetCode's Python environment provides (the usual standard-library imports, `operator` and `sortedcontainers`). A solution is trusted when it passes all official examples, or most tests when there are none. A solution is trusted when it passes under the loosest mode of the return type (lists in any order, floats within the tolerance). A test is removed when a trusted solution crashes on it or fails it under the problem's comparison mode (with a `checker` mode, only crashes count); official examples are never removed, timeouts count for nothing, and a problem with no trusted solution keeps its tests. `report.json` gives `differentialRemoved` (tests removed per problem, first reason, trusted solutions) and `fewSolutions` (problems with fewer than two trusted solutions, with the number found and trusted; one trusted solution still cleans). A problem left with no test is listed in `unconvertible`. Solutions can share an error with the expected output. Nothing is dropped silently.
 
+**Limits.** The runs of the differential cleaning also time every kept test and measure the peak memory each solution adds to its process. Among the trusted solutions the one whose slowest kept test is fastest is the reference: `timeMs` is 3 times that time, `memoryMb` is 4 times its peak memory plus 6 times the size of `tests.json` (the compiled harness parses it into memory), rounded up to 64 MB. Time stays between 1000 ms and 10 s and memory between 256 MB and 1 GB; a solution that timed out or crashed on a kept test is not a reference, and a problem with no trusted solution gets 1000 ms and 256 MB. Python is slower than the compiled answers the runner judges, so these limits leave room for a correct answer.
+
 ## Normalized format
 
 [`schema/problem.schema.json`](../schema/problem.schema.json) and [`schema/tests.schema.json`](../schema/tests.schema.json) are the reference (JSON Schema 2020-12). [`schema/examples/`](../schema/examples/) holds hand-written Two Sum, Reverse Linked List and LRU Cache, and `schema/tests/` checks them. Both files carry `"formatVersion": 1`, raised on any breaking change.
@@ -59,7 +61,7 @@ The folder name is the id on four digits, then the slug. The downloaded dataset 
 | `categories` | technique categories in kebab-case, derived from the dataset tags (`pipeline/.../categories.py`); at least one per problem, `ad-hoc` when no tag names a technique |
 | `signature` | the neutral signature (below) |
 | `comparison` | how outputs are compared (below) |
-| `limits` | optional until calibrated: `timeMs` per test case, `memoryMb` peak for the process running the tests |
+| `limits` | `timeMs` per test case, `memoryMb` peak for the process running the tests; calibrated by the pipeline from the trusted Python reference solutions (see below), the defaults (1000 ms, 256 MB) when none can be measured |
 
 ### Neutral types
 

@@ -23,7 +23,7 @@ use crate::odin;
 use crate::open;
 use crate::problem::{self, Limits, Problem};
 
-/// Limits used until the problem has calibrated ones (task 3.4).
+/// Limits of a problem whose `problem.json` has none (data built before limits existed).
 const DEFAULT_LIMITS: Limits = Limits {
     time_ms: 1000,
     memory_mb: 256,
@@ -629,6 +629,63 @@ mod variants {
         all_variants(&Docker, true);
     }
 
+    /// The reference solutions of `adapters/odin/reference/` (20 problems) are accepted within
+    /// the calibrated limits of the data built by `whlah fetch`.
+    fn references_pass(backend: &dyn Backend) {
+        let real = home::home().unwrap().join("data");
+        // Both reference tests run in parallel in one process: a counter keeps their folders apart.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("whlah-reference-{}-{unique}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let mut references: Vec<_> = fs::read_dir(root().join("adapters/odin/reference"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        references.sort();
+        let index = index::load(&real).unwrap();
+        let mut tested = 0;
+        for reference in references {
+            let name = reference.file_name().unwrap().to_owned();
+            let n: u32 = name.to_str().unwrap()[..4].parse().unwrap();
+            // The schema example LRU Cache is not in the dataset: nothing to calibrate.
+            let Some(entry) = index.problems.iter().find(|e| e.id == n) else {
+                continue;
+            };
+            let limits = problem::load(&real.join("problems").join(&entry.folder))
+                .unwrap()
+                .limits
+                .unwrap_or_else(|| panic!("problem {n} has no limits: rebuild the data"));
+            for stale in fs::read_dir(&user).unwrap() {
+                fs::remove_file(stale.unwrap().path()).unwrap();
+            }
+            fs::copy(&reference, user.join(&name)).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            println!("{n}: {} within {limits:?}", render(&verdict));
+            assert!(
+                matches!(verdict, Verdict::Accepted { .. }),
+                "{n}: {verdict:?}"
+            );
+            tested += 1;
+        }
+        assert!(
+            tested >= 20,
+            "only {tested} reference solutions were tested"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn reference_solutions_pass_within_the_limits_in_docker() {
+        references_pass(&Docker);
+    }
+
     /// Runs the odin compiler and the program directly: no isolation and no memory limit,
     /// only to exercise the pipeline where Docker is not available.
     struct Direct;
@@ -693,6 +750,12 @@ mod variants {
             .lines()
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler and the data built by `whlah fetch`"]
+    fn reference_solutions_pass_within_the_time_limit_without_a_container() {
+        references_pass(&Direct);
     }
 
     #[test]

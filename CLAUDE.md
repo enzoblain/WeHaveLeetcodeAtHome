@@ -42,7 +42,7 @@ Personal project built on a cleaned LeetCodeDataset. First solution language: Od
 
 ## Stack and commands
 
-Each component's first task creates it and writes its commands here. `cli/`: `cargo test`, `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`; `cargo test -- --ignored` also runs `odin check` on generated Odin files, builds and runs the Odin reference solutions, and runs the Two Sum variants through Docker (needs `odin`, Docker running and data built by `whlah fetch`; add `--skip sampled_catalogue` to run without data). `pipeline/`: `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`. `schema/`: the same three uv commands, which check the schemas against `schema/examples/`.
+Each component's first task creates it and writes its commands here. `cli/`: `cargo test`, `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`; `cargo test -- --ignored` also runs `odin check` on generated Odin files, builds and runs the Odin reference solutions (20 of them also run through Docker or the local compiler against the calibrated limits), and runs the Two Sum variants through Docker (needs `odin`, Docker running and data built by `whlah fetch`; add `--skip sampled_catalogue --skip reference_solutions_pass` to run without data). `pipeline/`: `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`. `schema/`: the same three uv commands, which check the schemas against `schema/examples/`.
 
 ## Rules
 
