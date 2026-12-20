@@ -1,0 +1,127 @@
+//! Saved answers: the latest code of each problem and the history of every run.
+//!
+//! ```text
+//! <home>/solutions/odin/<folder>.odin           latest code of each problem
+//! <home>/history/<n>/<stamp>-<verdict>.odin     one dated copy per `whlah test`
+//! <home>/history/<n>/runs.jsonl                 one JSON line per `whlah test`
+//! ```
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+
+use crate::runner::Verdict;
+
+/// Language of the saved answers; the folder name leaves room for other adapters.
+const LANGUAGE: &str = "odin";
+
+/// Path of the latest saved answer file `file` (`0001-two-sum.odin`).
+pub fn latest_path(home: &Path, file: &str) -> PathBuf {
+    home.join("solutions").join(LANGUAGE).join(file)
+}
+
+/// Copies the answer at `answer` to the latest-saved path, creating folders as needed.
+pub fn save_latest(home: &Path, file: &str, answer: &Path) -> Result<(), String> {
+    let target = latest_path(home, file);
+    let parent = target.parent().expect("saved path has a parent");
+    fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    fs::copy(answer, &target)
+        .map_err(|e| format!("cannot save {}: {e}", target.display()))
+        .map(|_| ())
+}
+
+/// Short name of a verdict, used in file names and `runs.jsonl`.
+fn verdict_name(verdict: &Verdict) -> &'static str {
+    match verdict {
+        Verdict::Accepted { .. } => "accepted",
+        Verdict::WrongAnswer { .. } => "wrong-answer",
+        Verdict::TimeLimit { .. } => "time-limit",
+        Verdict::MemoryLimit { .. } => "memory-limit",
+        Verdict::RuntimeError { .. } => "runtime-error",
+        Verdict::CompileError { .. } => "compile-error",
+    }
+}
+
+/// Records a finished `whlah test`: saves the answer as the latest version, adds a dated
+/// copy to `history/<n>/` and appends one line to its `runs.jsonl`.
+pub fn record(
+    home: &Path,
+    n: u32,
+    file: &str,
+    answer: &Path,
+    verdict: &Verdict,
+) -> Result<(), String> {
+    save_latest(home, file, answer)?;
+    let dir = home.join("history").join(n.to_string());
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| format!("clock before 1970: {e}"))?;
+    let name = verdict_name(verdict);
+    let mut copy = dir.join(format!("{}-{name}.{LANGUAGE}", stamp(now.as_millis())));
+    // Two runs in the same millisecond must not share a copy.
+    let mut extra = 1;
+    while copy.exists() {
+        copy = dir.join(format!(
+            "{}-{extra}-{name}.{LANGUAGE}",
+            stamp(now.as_millis())
+        ));
+        extra += 1;
+    }
+    fs::copy(answer, &copy).map_err(|e| format!("cannot save {}: {e}", copy.display()))?;
+    let mut line = json!({
+        "at": now.as_secs(),
+        "language": LANGUAGE,
+        "verdict": name,
+        "copy": copy.file_name().map(|f| f.to_string_lossy().into_owned()),
+    });
+    if let Verdict::Accepted { tests, max_ms } = verdict {
+        line["tests"] = json!(tests);
+        line["maxMs"] = json!(max_ms);
+    }
+    let log = dir.join("runs.jsonl");
+    let mut out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+    writeln!(out, "{line}").map_err(|e| format!("cannot write {}: {e}", log.display()))
+}
+
+/// `YYYYMMDD-HHMMSS-mmm` (UTC) of a time given in milliseconds since 1970.
+fn stamp(millis: u128) -> String {
+    let secs = (millis / 1000) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from a day count (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{:03}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        millis % 1000
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamp_formats_utc_time() {
+        assert_eq!(stamp(0), "19700101-000000-000");
+        // 2024-02-29 12:34:56.789 UTC
+        assert_eq!(stamp(1_709_210_096_789), "20240229-123456-789");
+    }
+}

@@ -1,6 +1,6 @@
 //! `whlah open <n>`: writing the Odin starter file of a problem into the current folder.
 
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -8,14 +8,19 @@ use crate::home;
 use crate::index;
 use crate::odin;
 use crate::problem;
+use crate::saves;
 
 /// What `open` did with the answer file.
 #[derive(Debug, PartialEq)]
 pub enum Opened {
     /// The starter file was written at this path.
     Created(PathBuf),
+    /// The latest saved version was written at this path.
+    Restored(PathBuf),
     /// A file already existed at this path and was left unchanged.
     Kept(PathBuf),
+    /// A file already existed at this path, differs from the saved version and was left unchanged.
+    KeptDiffering(PathBuf),
 }
 
 /// Name of the answer file of a problem: its folder name with `.odin` (`0001-two-sum.odin`).
@@ -23,40 +28,100 @@ pub fn file_name(folder: &str) -> String {
     format!("{folder}.odin")
 }
 
-/// Writes the starter file of problem `n` from `data_dir` into `dir`, and nothing else.
-///
-/// An existing file is never overwritten. Errors when the problem is unknown, its
-/// signature cannot be translated, or the file cannot be written.
-pub fn open_in(data_dir: &Path, dir: &Path, n: u32) -> Result<Opened, String> {
-    let index = index::load(data_dir)?;
-    let entry = index
+/// Folder name of problem `n` in the catalogue under `home`.
+fn folder_of(home: &Path, n: u32) -> Result<String, String> {
+    let index = index::load(&home.join("data"))?;
+    index
         .problems
         .iter()
         .find(|e| e.id == n)
-        .ok_or_else(|| format!("no problem {n} in the catalogue"))?;
-    let problem = problem::load(&data_dir.join("problems").join(&entry.folder))?;
-    let text = odin::starter(&problem).map_err(|e| format!("problem {n}: {e}"))?;
-    let path = dir.join(file_name(&entry.folder));
-    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(Opened::Kept(path)),
-        Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
-    };
-    file.write_all(text.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(Opened::Created(path))
+        .map(|e| e.folder.clone())
+        .ok_or_else(|| format!("no problem {n} in the catalogue"))
 }
 
-/// Creates the starter file of problem `n` in the current folder.
+/// Writes `text` to a new file `path`, failing with `Ok(false)` when it already exists.
+fn create_new(path: &Path, text: &[u8]) -> Result<bool, String> {
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+    };
+    file.write_all(text)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// Puts the answer file of problem `n` into `dir`: the latest saved version under `home`,
+/// else the starter file generated from the data.
+///
+/// An existing file is never overwritten. Errors when the problem is unknown, its
+/// signature cannot be translated, or the file cannot be written.
+pub fn open_in(home: &Path, dir: &Path, n: u32) -> Result<Opened, String> {
+    let data_dir = home.join("data");
+    let folder = folder_of(home, n)?;
+    let path = dir.join(file_name(&folder));
+    let saved = saves::latest_path(home, &file_name(&folder));
+    let saved_text = fs::read(&saved).ok();
+    if let Ok(local) = fs::read(&path) {
+        return Ok(match saved_text {
+            Some(saved) if saved != local => Opened::KeptDiffering(path),
+            _ => Opened::Kept(path),
+        });
+    }
+    let (text, restored) = match saved_text {
+        Some(text) => (text, true),
+        None => {
+            let problem = problem::load(&data_dir.join("problems").join(&folder))?;
+            let starter = odin::starter(&problem).map_err(|e| format!("problem {n}: {e}"))?;
+            (starter.into_bytes(), false)
+        }
+    };
+    if !create_new(&path, &text)? {
+        return Ok(Opened::Kept(path));
+    }
+    Ok(if restored {
+        Opened::Restored(path)
+    } else {
+        Opened::Created(path)
+    })
+}
+
+/// Saves the answer of problem `n` found in `dir` as the latest version, then removes it
+/// from `dir`. Errors, removing nothing, when the file is missing or cannot be saved.
+pub fn close_in(home: &Path, dir: &Path, n: u32) -> Result<PathBuf, String> {
+    let folder = folder_of(home, n)?;
+    let path = dir.join(file_name(&folder));
+    if !path.is_file() {
+        return Err(format!("no {} in this folder", file_name(&folder)));
+    }
+    saves::save_latest(home, &file_name(&folder), &path)?;
+    fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// `whlah open <n>`: restores or creates the answer file in the current folder.
 pub fn run(n: u32) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
-    match open_in(&home::data_dir()?, &cwd, n)? {
+    match open_in(&home::home()?, &cwd, n)? {
         Opened::Created(path) => println!("created {}", display_name(&path)),
+        Opened::Restored(path) => println!("restored {} from your last save", display_name(&path)),
         Opened::Kept(path) => eprintln!(
             "whlah: {} already exists; left unchanged",
             display_name(&path)
         ),
+        Opened::KeptDiffering(path) => eprintln!(
+            "whlah: {} already exists and differs from your last save; left unchanged (the save is kept)",
+            display_name(&path)
+        ),
     }
+    Ok(())
+}
+
+/// `whlah close <n>`: saves the answer file of the current folder, then removes it.
+pub fn close(n: u32) -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
+    let path = close_in(&home::home()?, &cwd, n)?;
+    println!("saved and removed {}", display_name(&path));
     Ok(())
 }
 
@@ -69,7 +134,7 @@ fn display_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::runner::{self, Backend, Compiled, Run, Verdict};
     use std::process::Command;
 
     /// A fresh empty folder under the system temp folder.
@@ -96,6 +161,11 @@ mod tests {
                 target.join("problem.json"),
             )
             .unwrap();
+            fs::copy(
+                examples().join(folder).join("tests.json"),
+                target.join("tests.json"),
+            )
+            .unwrap();
             let p = problem::load(&target).unwrap();
             entries.push(format!(
                 r#"{{"id":{},"slug":"{}","title":"{}","difficulty":"{}","tags":[],"categories":[],"folder":"{folder}"}}"#,
@@ -113,6 +183,21 @@ mod tests {
         data
     }
 
+    /// A backend whose compiler always fails, enough to get a verdict.
+    struct NoCompile;
+
+    impl Backend for NoCompile {
+        fn prepare(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn compile(&self, _: &Path) -> Result<Compiled, String> {
+            Ok(Compiled::Failed("nope".into()))
+        }
+        fn run(&self, _: &Path, _: problem::Limits) -> Result<Run, String> {
+            Err("not reached".into())
+        }
+    }
+
     fn listing(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
@@ -126,7 +211,7 @@ mod tests {
     fn open_creates_only_the_answer_file() {
         let data = example_data("only");
         let work = temp("only-work");
-        let opened = open_in(&data, &work, 1).unwrap();
+        let opened = open_in(data.parent().unwrap(), &work, 1).unwrap();
         assert_eq!(opened, Opened::Created(work.join("0001-two-sum.odin")));
         assert_eq!(listing(&work), vec!["0001-two-sum.odin"]);
         let text = fs::read_to_string(work.join("0001-two-sum.odin")).unwrap();
@@ -139,7 +224,7 @@ mod tests {
         let data = example_data("keep");
         let work = temp("keep-work");
         fs::write(work.join("0001-two-sum.odin"), "my code").unwrap();
-        let opened = open_in(&data, &work, 1).unwrap();
+        let opened = open_in(data.parent().unwrap(), &work, 1).unwrap();
         assert_eq!(opened, Opened::Kept(work.join("0001-two-sum.odin")));
         assert_eq!(
             fs::read_to_string(work.join("0001-two-sum.odin")).unwrap(),
@@ -148,10 +233,65 @@ mod tests {
     }
 
     #[test]
+    fn open_edit_test_close_open_gives_back_the_edited_code() {
+        let data = example_data("cycle");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("cycle-work");
+        let file = work.join("0001-two-sum.odin");
+        assert!(matches!(open_in(&home, &work, 1), Ok(Opened::Created(_))));
+        fs::write(&file, "edited").unwrap();
+        // A test saves the latest code and adds one history copy and one runs.jsonl line.
+        for expected in 1..=2 {
+            let verdict = runner::test_in(&NoCompile, &home, &work, 1).unwrap();
+            assert!(matches!(verdict, Verdict::CompileError { .. }));
+            let history = home.join("history/1");
+            assert_eq!(listing(&history).len(), expected + 1);
+            let log = fs::read_to_string(history.join("runs.jsonl")).unwrap();
+            assert_eq!(log.lines().count(), expected);
+            assert!(log.contains("compile-error"));
+        }
+        assert_eq!(
+            fs::read_to_string(home.join("solutions/odin/0001-two-sum.odin")).unwrap(),
+            "edited"
+        );
+        assert_eq!(close_in(&home, &work, 1).unwrap(), file);
+        assert!(listing(&work).is_empty());
+        assert_eq!(open_in(&home, &work, 1), Ok(Opened::Restored(file.clone())));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "edited");
+    }
+
+    #[test]
+    fn a_differing_local_file_is_never_overwritten() {
+        let data = example_data("differ");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("differ-work");
+        let file = work.join("0001-two-sum.odin");
+        fs::write(&file, "saved").unwrap();
+        close_in(&home, &work, 1).unwrap();
+        fs::write(&file, "newer local").unwrap();
+        assert_eq!(
+            open_in(&home, &work, 1),
+            Ok(Opened::KeptDiffering(file.clone()))
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "newer local");
+        fs::write(&file, "saved").unwrap();
+        assert_eq!(open_in(&home, &work, 1), Ok(Opened::Kept(file)));
+    }
+
+    #[test]
+    fn close_without_a_file_changes_nothing() {
+        let data = example_data("close-missing");
+        let home = data.parent().unwrap().to_path_buf();
+        let work = temp("close-missing-work");
+        assert!(close_in(&home, &work, 1).is_err());
+        assert!(!home.join("solutions").exists());
+    }
+
+    #[test]
     fn unknown_problem_is_an_error() {
         let data = example_data("unknown");
         let work = temp("unknown-work");
-        assert!(open_in(&data, &work, 9999).is_err());
+        assert!(open_in(data.parent().unwrap(), &work, 9999).is_err());
         assert!(listing(&work).is_empty());
     }
 
