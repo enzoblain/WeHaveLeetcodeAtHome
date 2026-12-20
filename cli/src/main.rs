@@ -84,10 +84,19 @@ impl From<FilterArgs> for search::Filters {
     }
 }
 
-/// The language flags shared by `open`, `test` and `close`; at most one may be given.
+/// The language flags shared by `open`, `test`, `save` and `close`; at most one may be given.
 #[derive(Args)]
 #[group(multiple = false)]
+#[command(next_help_heading = "Language")]
 struct LanguageArgs {
+    /// Use this language (same as its own flag, e.g. `--lang py` is `--py`)
+    #[arg(
+        short,
+        long,
+        value_name = "LANG",
+        value_parser = clap::builder::PossibleValuesParser::new(LANG_NAMES)
+    )]
+    lang: Option<String>,
     /// Use Odin
     #[arg(long)]
     odin: bool,
@@ -108,9 +117,24 @@ struct LanguageArgs {
     ocaml: bool,
 }
 
+/// Names `--lang` accepts: the language ids and the short forms of their flags.
+const LANG_NAMES: [&str; 8] = [
+    "odin", "rust", "python", "py", "cpp", "haskell", "hs", "ocaml",
+];
+
 impl LanguageArgs {
     /// The language a flag chose, or `None` to use that of the answer in the folder.
     fn chosen(&self) -> Option<&'static language::Language> {
+        if let Some(name) = &self.lang {
+            let id = if name == "py" {
+                "python"
+            } else if name == "hs" {
+                "haskell"
+            } else {
+                name
+            };
+            return language::by_id(id);
+        }
         let id = [
             (self.odin, "odin"),
             (self.rust, "rust"),
@@ -169,6 +193,13 @@ enum Command {
         #[command(flatten)]
         language: LanguageArgs,
     },
+    /// Save the answer of a problem and keep its file in the current folder
+    Save {
+        /// Problem number or slug
+        problem: ProblemRef,
+        #[command(flatten)]
+        language: LanguageArgs,
+    },
     /// Save the answer of a problem, then remove its file from the current folder
     Close {
         /// Problem number or slug
@@ -186,21 +217,24 @@ enum Command {
         #[command(flatten)]
         language: LanguageArgs,
     },
-    /// Show progress by difficulty and category, or the attempt history of one problem
-    Stats {
-        /// Problem number or slug: show its attempts instead of the overall progress
-        problem: Option<ProblemRef>,
+    /// Show the overall progress by difficulty and category
+    Stats,
+    /// Show the attempts of one problem
+    #[command(visible_alias = "log")]
+    History {
+        /// Problem number or slug
+        problem: ProblemRef,
     },
     /// Remove build files and caches (keeps data, solutions and history)
     Clean {
         /// Also remove the problem data in `data/`
         #[arg(long)]
-        all: bool,
+        data: bool,
     },
     /// Delete everything in the home folder, saved code and history included
     Reset {
         /// Skip the confirmation prompt
-        #[arg(long)]
+        #[arg(short = 'y', long)]
         yes: bool,
     },
 }
@@ -257,11 +291,12 @@ fn main() -> ExitCode {
         Command::Close { problem, language } => {
             index::resolve(&problem).and_then(|n| open::close(n, language.chosen()))
         }
-        Command::Stats { problem } => problem
-            .map(|p| index::resolve(&p))
-            .transpose()
-            .and_then(stats::run),
-        Command::Clean { all } => clean::clean(all),
+        Command::Save { problem, language } => {
+            index::resolve(&problem).and_then(|n| open::save(n, language.chosen()))
+        }
+        Command::Stats => stats::run(None),
+        Command::History { problem } => index::resolve(&problem).and_then(|n| stats::run(Some(n))),
+        Command::Clean { data } => clean::clean(data),
         Command::Reset { yes } => clean::reset(yes),
     };
     match result {
@@ -347,5 +382,48 @@ mod tests {
         assert_eq!(filters.difficulty.map(Difficulty::name), Some("easy"));
         assert!(open);
         assert_eq!(language.chosen().map(|l| l.id), Some("python"));
+    }
+
+    #[test]
+    fn lang_equals_its_flag_and_two_languages_are_refused() {
+        let chosen = |args: &[&str]| {
+            let Command::Test { language, .. } = parse(args).unwrap().command else {
+                panic!("not a test");
+            };
+            language.chosen().map(|l| l.id)
+        };
+        assert_eq!(
+            chosen(&["test", "1", "--lang", "py"]),
+            chosen(&["test", "1", "--py"])
+        );
+        assert_eq!(chosen(&["test", "1", "-l", "hs"]), Some("haskell"));
+        assert_eq!(chosen(&["test", "1", "--lang", "rust"]), Some("rust"));
+        assert!(parse(&["test", "1", "--lang", "cobol"]).is_err());
+        assert!(parse(&["test", "1", "--py", "--rust"]).is_err());
+        assert!(parse(&["test", "1", "--lang", "py", "--rust"]).is_err());
+        assert!(parse(&["save", "1", "-l", "py", "-l", "rust"]).is_err());
+    }
+
+    #[test]
+    fn history_replaces_stats_with_a_problem() {
+        assert!(parse(&["stats", "1"]).is_err());
+        assert!(parse(&["stats"]).is_ok());
+        for name in ["history", "log"] {
+            assert!(parse(&[name, "1"]).is_ok());
+        }
+        assert!(parse(&["history"]).is_err());
+    }
+
+    #[test]
+    fn clean_data_replaces_clean_all() {
+        assert!(parse(&["clean", "--all"]).is_err());
+        assert!(matches!(
+            parse(&["clean", "--data"]).unwrap().command,
+            Command::Clean { data: true }
+        ));
+        assert!(matches!(
+            parse(&["reset", "-y"]).unwrap().command,
+            Command::Reset { yes: true }
+        ));
     }
 }

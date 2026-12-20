@@ -175,7 +175,7 @@ fn with_percent(value: Option<f64>, limit: Option<u64>, unit: &str) -> String {
     }
 }
 
-/// The text of `whlah stats <n>`: every attempt, oldest first.
+/// The text of `whlah history <n>`: every attempt, oldest first.
 pub fn history(home: &Path, entry: &Entry) -> String {
     let attempts = load_attempts(home, entry.id);
     let mut out = format!("{} {} ({})\n", entry.id, entry.title, entry.difficulty);
@@ -223,7 +223,7 @@ pub fn history(home: &Path, entry: &Entry) -> String {
     out
 }
 
-/// `whlah stats [n]`.
+/// `whlah stats` (`n` is `None`) and `whlah history <n>`.
 pub fn run(n: Option<u32>) -> Result<(), String> {
     let home = home::home()?;
     let index = index::load(&home.join("data"))?;

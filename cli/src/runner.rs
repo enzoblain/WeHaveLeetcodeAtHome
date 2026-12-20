@@ -479,9 +479,9 @@ pub fn test_with(
     let file = language.file_name(&entry.folder);
     let answer: PathBuf = dir.join(&file);
     if !answer.is_file() {
-        let flag = chosen.map_or(String::new(), |l| format!(" {}", l.flag()));
         return Err(format!(
-            "no {file} in this folder: run `whlah open {n}{flag}` first"
+            "no {file} in this folder: run `whlah open {n} {}` first",
+            language.flag()
         ));
     }
     let tests_path = folder.join("tests.json");
