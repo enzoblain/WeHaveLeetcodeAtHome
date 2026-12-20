@@ -75,6 +75,9 @@ Whlah_Arena :: struct {
 // `whlah_peak_kb` reports this test alone. Where `/proc` cannot be written the
 // peak stays cumulative.
 whlah_begin_test :: proc(a: ^Whlah_Arena) {
+	// A crash must stay quick: a core file would include the whole arena mapping.
+	no_core := posix.rlimit{0, 0}
+	posix.setrlimit(.CORE, &no_core)
 	size := WHLAH_ARENA_BYTES
 	for size >= 1 << 20 {
 		base := posix.mmap(nil, uint(size), {.READ, .WRITE}, {.ANONYMOUS, .PRIVATE})
