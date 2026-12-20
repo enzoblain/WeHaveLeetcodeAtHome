@@ -132,6 +132,10 @@ def run(argv: list[str], stdin: str, timeout: float) -> Outcome:
             timer.cancel()
             done.set()
             watchdog.join()
+        try:
+            os.killpg(process.pid, 9)  # whatever the solution left running dies with it
+        except ProcessLookupError:
+            pass
         return Outcome(out, err, process.returncode, stopped[0] if stopped else None)
     finally:
         shutil.rmtree(work, ignore_errors=True)

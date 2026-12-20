@@ -64,7 +64,8 @@ def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
     }
     outcome = sandbox.run([sys.executable, "-I", str(_RUNNER)], json.dumps(job), RUN_LIMIT_SECONDS)
     try:
-        return json.loads(outcome.stdout)
+        # Processes a solution forked inherit stdout and may add results: only the first counts.
+        return json.JSONDecoder().raw_decode(outcome.stdout.lstrip())[0]
     except ValueError:
         return {"loadError": outcome.stopped or "the process died without a result"}
 
