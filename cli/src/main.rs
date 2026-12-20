@@ -14,6 +14,7 @@ mod runner;
 mod saves;
 mod search;
 mod show;
+mod stats;
 
 use std::process::ExitCode;
 
@@ -89,6 +90,11 @@ enum Command {
         #[arg(long)]
         local: bool,
     },
+    /// Show progress by difficulty and category, or the attempt history of one problem
+    Stats {
+        /// Problem number: show its attempts instead of the overall progress
+        n: Option<u32>,
+    },
     /// Remove build files and caches (keeps data, solutions and history)
     Clean {
         /// Also remove the problem data in `data/`
@@ -123,6 +129,7 @@ fn main() -> ExitCode {
         Command::Show { n } => show::run(n),
         Command::Open { n } => open::run(n),
         Command::Close { n } => open::close(n),
+        Command::Stats { n } => stats::run(n),
         Command::Clean { all } => clean::clean(all),
         Command::Reset { yes } => clean::reset(yes),
     };

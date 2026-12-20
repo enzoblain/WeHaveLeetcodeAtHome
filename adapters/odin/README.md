@@ -86,10 +86,10 @@ Two files, both in `package solution`, are assembled with the answer file:
 The built program takes the path of `tests.json` as its only argument and prints one JSON line per test, in order, as soon as the test finishes:
 
 ```json
-{"test":0,"output":[0,1],"ns":1200}
+{"test":0,"output":[0,1],"ns":1200,"kb":3480}
 ```
 
-`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
+`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory so far (`VmHWM`), present only on Linux, so inside the container. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
 
 `reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache) and for 17 other problems of the catalogue. They are the answer file in the tests below and are never shown to users.
 

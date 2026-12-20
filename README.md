@@ -25,7 +25,7 @@ Commands marked *planned* do not exist yet.
 | `whlah test <n>` | Compile `0001-two-sum.odin` from the current folder and run every test in a Docker container (no network, bounded CPU and memory), then print the verdict: Accepted, Wrong Answer (with input, expected and got), Time Limit Exceeded, Memory Limit Exceeded, Runtime Error or Compile Error. Needs Docker running; the first run builds the image. `whlah test <n> --local` skips the container and uses the `odin` compiler on your machine: no isolation, and the time and memory limits are approximate. Files go to `~/.whlah/build/<n>/`, never to your folder; exit status 0 only when Accepted. Every run saves your code to `~/.whlah/solutions/odin/`, adds a dated copy with its verdict to `~/.whlah/history/<n>/` and one line to `~/.whlah/history/<n>/runs.jsonl` |
 | `whlah clean [--all]` | Empty build files and caches (with `--all`, also the problem data); your answers and history are kept |
 | `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes` |
-| `whlah stats [<n>]` | *Planned.* Progress by difficulty and category, or one problem's attempts against its limits |
+| `whlah stats [<n>]` | Without a number: problems solved out of the catalogue by difficulty and category, attempted but unsolved problems, and the day streak (UTC days in a row, ending today or yesterday, with at least one `whlah test`). With a number: every attempt of that problem with its verdict, and for accepted runs the time and memory of the worst test with their percentage of the problem's limits. Memory is known only for runs in Docker. Reads `~/.whlah/history/` |
 
 ## How it works
 

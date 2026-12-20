@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
+use crate::problem::Limits;
 use crate::runner::Verdict;
 
 /// Language of the saved answers; the folder name leaves room for other adapters.
@@ -53,6 +54,7 @@ pub fn record(
     file: &str,
     answer: &Path,
     verdict: &Verdict,
+    limits: Limits,
 ) -> Result<(), String> {
     save_latest(home, file, answer)?;
     let dir = home.join("history").join(n.to_string());
@@ -76,11 +78,21 @@ pub fn record(
         "at": now.as_secs(),
         "language": LANGUAGE,
         "verdict": name,
+        "limitMs": limits.time_ms,
+        "limitMb": limits.memory_mb,
         "copy": copy.file_name().map(|f| f.to_string_lossy().into_owned()),
     });
-    if let Verdict::Accepted { tests, max_ms } = verdict {
+    if let Verdict::Accepted {
+        tests,
+        max_ms,
+        peak_mb,
+    } = verdict
+    {
         line["tests"] = json!(tests);
         line["maxMs"] = json!(max_ms);
+        if let Some(mb) = peak_mb {
+            line["peakMb"] = json!(mb);
+        }
     }
     let log = dir.join("runs.jsonl");
     let mut out = OpenOptions::new()
@@ -91,9 +103,8 @@ pub fn record(
     writeln!(out, "{line}").map_err(|e| format!("cannot write {}: {e}", log.display()))
 }
 
-/// `YYYYMMDD-HHMMSS-mmm` (UTC) of a time given in milliseconds since 1970.
-fn stamp(millis: u128) -> String {
-    let secs = (millis / 1000) as i64;
+/// UTC calendar time `(year, month, day, hour, minute, second)` of a Unix time in seconds.
+pub fn civil(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil date from a day count (Howard Hinnant's algorithm).
     let z = days + 719_468;
@@ -105,11 +116,14 @@ fn stamp(millis: u128) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day, rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// `YYYYMMDD-HHMMSS-mmm` (UTC) of a time given in milliseconds since 1970.
+fn stamp(millis: u128) -> String {
+    let (year, month, day, hour, minute, second) = civil((millis / 1000) as i64);
     format!(
-        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{:03}",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60,
+        "{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{:03}",
         millis % 1000
     )
 }

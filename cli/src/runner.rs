@@ -79,6 +79,8 @@ pub enum Verdict {
     Accepted {
         tests: usize,
         max_ms: f64,
+        /// Peak memory over the tests, when the backend can tell (the container can).
+        peak_mb: Option<f64>,
     },
     WrongAnswer {
         test: usize,
@@ -147,6 +149,7 @@ pub fn judge(
         .ok_or("tests.json has no `tests`")?;
     let total = cases.len();
     let mut max_ns = 0u64;
+    let mut max_kb = 0u64;
     for (i, line) in run.lines.iter().enumerate() {
         let parsed: Value = serde_json::from_str(line)
             .map_err(|e| format!("unreadable output of the harness ({e}): {line}"))?;
@@ -172,6 +175,7 @@ pub fn judge(
             });
         }
         max_ns = max_ns.max(ns);
+        max_kb = max_kb.max(parsed.get("kb").and_then(Value::as_u64).unwrap_or(0));
     }
     let done = run.lines.len();
     let stopped = |message: String| Verdict::RuntimeError {
@@ -183,6 +187,7 @@ pub fn judge(
         End::Finished if done == total => Verdict::Accepted {
             tests: total,
             max_ms: max_ns as f64 / 1e6,
+            peak_mb: (max_kb > 0).then(|| max_kb as f64 / 1024.0),
         },
         End::Finished => stopped("the program stopped before the last test".into()),
         End::TimedOut => Verdict::TimeLimit {
@@ -251,8 +256,13 @@ fn shown(value: &Value) -> String {
 /// The text printed for a verdict.
 pub fn render(verdict: &Verdict) -> String {
     match verdict {
-        Verdict::Accepted { tests, max_ms } => {
-            format!("Accepted: {tests}/{tests} tests passed (slowest {max_ms:.2} ms)")
+        Verdict::Accepted {
+            tests,
+            max_ms,
+            peak_mb,
+        } => {
+            let memory = peak_mb.map_or(String::new(), |mb| format!(", peak {mb:.1} MB"));
+            format!("Accepted: {tests}/{tests} tests passed (slowest {max_ms:.2} ms{memory})")
         }
         Verdict::WrongAnswer {
             test,
@@ -320,14 +330,16 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
     backend.prepare()?;
     let build = home.join("build").join(n.to_string());
     assemble(&build, &problem, &answer, &tests_path)?;
-    let verdict = execute(
-        backend,
-        &build,
-        &problem,
-        &tests,
-        problem.limits.unwrap_or(DEFAULT_LIMITS),
+    let limits = problem.limits.unwrap_or(DEFAULT_LIMITS);
+    let verdict = execute(backend, &build, &problem, &tests, limits)?;
+    saves::record(
+        home,
+        n,
+        &open::file_name(&entry.folder),
+        &answer,
+        &verdict,
+        limits,
     )?;
-    saves::record(home, n, &open::file_name(&entry.folder), &answer, &verdict)?;
     Ok(verdict)
 }
 
@@ -386,7 +398,8 @@ mod tests {
             verdict(&[OK0, OK1], End::Finished),
             Verdict::Accepted {
                 tests: 2,
-                max_ms: 2.0
+                max_ms: 2.0,
+                peak_mb: None
             }
         );
     }
