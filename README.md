@@ -2,7 +2,7 @@
 
 > A local LeetCode in the terminal: cleaned test data, Markdown problem sheets, ready-to-fill solution files and a sandboxed runner that judges correctness, time and memory.
 
-**Status: early development.** Nothing below works yet; see the [roadmap](docs/roadmap.md).
+**Status: early development.** The data pipeline and the catalogue commands (`fetch`, `search`, `random`, `show`, `clean`, `reset`) work; solving and judging (`open`, `close`, `test`, `stats`) are still planned. See the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -12,21 +12,21 @@ This project cleans those tests, stores every problem in one language-neutral fo
 
 ## Usage
 
-Planned commands:
+Commands marked *planned* do not exist yet.
 
 | Command | What it does |
 |---|---|
-| `whlah fetch` | Build the local problem data |
-| `whlah search --tag dp --difficulty medium` | Find problems by tag, category, difficulty or text |
-| `whlah random --difficulty easy` | Pick a problem |
+| `whlah fetch [--limit N]` | Build the local problem data into `~/.whlah/data/` (runs the pipeline; `--limit` converts only N problems) |
+| `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine |
+| `whlah random --difficulty easy` | Pick a random problem, with the same filters as `search` |
 | `whlah show <n>` | Open the problem sheet in your editor |
-| `whlah open <n>` | Bring back your saved answer, or create a starter file with the right signature |
-| `whlah close <n>` | Save your answer and remove it from the current folder |
-| `whlah test <n>` | Run every test in a Docker sandbox, report the verdict and save your code |
-| `whlah test <n> --local` | Same, without a container |
-| `whlah clean [--all]` | Remove build files (and the problem data with `--all`) |
-| `whlah reset` | Delete everything, saved answers and history included (asks for confirmation) |
-| `whlah stats [<n>]` | Progress by difficulty and category, or one problem's attempts against its limits |
+| `whlah open <n>` | *Planned.* Bring back your saved answer, or create a starter file with the right signature |
+| `whlah close <n>` | *Planned.* Save your answer and remove it from the current folder |
+| `whlah test <n>` | *Planned.* Run every test in a Docker sandbox, report the verdict and save your code |
+| `whlah test <n> --local` | *Planned.* Same, without a container |
+| `whlah clean [--all]` | Empty build files and caches (with `--all`, also the problem data); your answers and history are kept |
+| `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes` |
+| `whlah stats [<n>]` | *Planned.* Progress by difficulty and category, or one problem's attempts against its limits |
 
 ## How it works
 
@@ -46,7 +46,7 @@ Every problem has a language-neutral signature and JSON tests. Outputs are compa
 
 Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
 
-The data pipeline already runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) (downloaded once into `~/.whlah/cache/doocs/`) on every test and removes the tests on which a trusted solution crashes or disagrees; `--no-differential` skips this step.
+`whlah fetch` runs the pipeline for you from any folder: from `cli/`, `cargo install --path .` then `whlah fetch`. It needs [uv](https://docs.astral.sh/uv/) and finds the pipeline in the checkout the binary was built from (`WHLAH_PIPELINE` points elsewhere). `WHLAH_HOME` moves `~/.whlah`. The pipeline also runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) (downloaded once into `~/.whlah/cache/doocs/`) on every test and removes the tests on which a trusted solution crashes or disagrees; `--no-differential` skips this step.
 
 ## Project structure
 
