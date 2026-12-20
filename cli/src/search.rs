@@ -112,11 +112,17 @@ pub fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// The valid value closest to `wanted`, when it is close enough to be a likely typo.
+/// The valid value closest to `wanted`, when it is close enough to be a likely typo. A
+/// misspelt start of a long value counts too (`dynamc` for `dynamic-programming`), one
+/// edit dearer than the whole value.
 pub fn closest<'a>(wanted: &str, valid: &[&'a str]) -> Option<&'a str> {
     let wanted = normalize(wanted);
-    let best = valid.iter().min_by_key(|v| distance(&wanted, v))?;
-    (distance(&wanted, best) <= (wanted.chars().count() / 3).max(2)).then_some(*best)
+    let cost = |v: &str| {
+        let start: String = v.chars().take(wanted.chars().count()).collect();
+        distance(&wanted, v).min(distance(&wanted, &start) + 1)
+    };
+    let best = valid.iter().min_by_key(|v| cost(v))?;
+    (cost(best) <= (wanted.chars().count() / 3).max(2)).then_some(*best)
 }
 
 /// Refuses a category the catalogue does not have, suggesting the closest one.
@@ -195,9 +201,17 @@ pub fn list(filters: &Filters, limit: Option<usize>) -> Result<(), String> {
 /// The line that ends a listing, on stderr.
 fn count_line(shown: usize, total: usize) -> String {
     if shown < total {
-        format!("{shown} of {total} problem(s)")
+        format!("{shown} of {total} {}", problems(total))
     } else {
-        format!("{total} problem(s)")
+        format!("{total} {}", problems(total))
+    }
+}
+
+fn problems(count: usize) -> &'static str {
+    if count == 1 {
+        "problem"
+    } else {
+        "problems"
     }
 }
 
@@ -370,6 +384,7 @@ mod tests {
             closest("Dynamic Programing", &valid),
             Some("dynamic-programming")
         );
+        assert_eq!(closest("dynamc", &valid), Some("dynamic-programming"));
         assert_eq!(closest("zzzzzzzz", &valid), None);
     }
 
@@ -401,8 +416,9 @@ mod tests {
 
     #[test]
     fn count_line_tells_when_the_limit_cut_the_list() {
-        assert_eq!(count_line(5, 270), "5 of 270 problem(s)");
-        assert_eq!(count_line(6, 6), "6 problem(s)");
+        assert_eq!(count_line(5, 270), "5 of 270 problems");
+        assert_eq!(count_line(6, 6), "6 problems");
+        assert_eq!(count_line(1, 1), "1 problem");
     }
 
     struct ClosedPipe;
