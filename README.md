@@ -2,7 +2,7 @@
 
 > A local LeetCode in the terminal: cleaned test data, Markdown problem sheets, ready-to-fill solution files and a sandboxed runner that judges correctness, time and memory.
 
-**Status: early development.** Every command in the usage table below works, with Odin as the only solution language. See the [roadmap](docs/roadmap.md).
+**Status: early development.** Every command in the usage table below works, in six solution languages: Odin, Python, Rust, C++, Haskell and OCaml. See the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -37,11 +37,24 @@ flowchart LR
   R --> C
 ```
 
-Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Odin is the first language. The format is defined by the JSON Schemas in `schema/` and described in [docs/architecture.md](docs/architecture.md).
+Every problem has a language-neutral signature and JSON tests. Outputs are compared in one place, the CLI. Each solution language only needs an adapter that writes the stub and the harness. Six languages have one: see [Languages](#languages). The format is defined by the JSON Schemas in `schema/` and described in [docs/architecture.md](docs/architecture.md).
+
+## Languages
+
+| Language | Flag | Docker image pins | Toolchain for `--local` |
+|---|---|---|---|
+| Odin | `--odin` | Odin `dev-2026-09` on Debian bookworm | `odin` |
+| Python | `--py` (`--python`) | Python 3.13 | `python3` |
+| Rust | `--rust` | Rust 1.92 | `rustc` |
+| C++ | `--cpp` | GCC 14.3.0 (`-std=c++20 -O2`) | a C++20 compiler (`c++`) |
+| Haskell | `--hs` (`--haskell`) | GHC 9.10.3 | GHC 9.4 or later (`ghc`) |
+| OCaml | `--ocaml` | OCaml 5.3 with flambda | OCaml 5.2 or later (`ocamlopt`) |
+
+Each image is built on demand from the Dockerfile in `adapters/<language>/`, from a base image pinned by digest. `--local` needs only the toolchain of the language you test, not Docker. Each language's conventions are in `adapters/<language>/README.md`.
 
 ## Getting started
 
-Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
+Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker, and for `--local` the toolchain of each language you use (see [Languages](#languages)).
 
 `whlah fetch` runs the pipeline for you from any folder: from `cli/`, `cargo install --path .` then `whlah fetch`. It needs [uv](https://docs.astral.sh/uv/) and finds the pipeline in the checkout the binary was built from (`WHLAH_PIPELINE` points elsewhere). `WHLAH_HOME` moves `~/.whlah`. The pipeline also runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call (on the current dataset it reads all but 594 of its 9,376 lines: 6.3 % unread, or 4.6 % once the 169 lines that state a semantic guarantee no generic parser can check, such as "s is a valid expression", are set apart; `report.json` lists every unread line by kind), and those with several valid answers when the statement promises only one, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) and [walkccc/LeetCode](https://github.com/walkccc/LeetCode) (MIT; each downloaded once into `~/.whlah/cache/doocs/` and `~/.whlah/cache/walkccc/`, pinned by commit and checked against a SHA-256) on every test and removes the tests on which a trusted solution crashes or disagrees (a walkccc solution is used only where it adds no regression, see `docs/architecture.md`); `--no-differential` skips this step. Those solutions are code from the internet, so each run is confined as far as the platform allows. On both macOS and Linux: no network, a throwaway working folder, and limits on CPU time (150 s), size of each file (16 MB), memory (4 GB, polled from outside on macOS) and wall-clock time. Only on macOS: writes are denied outside that folder and forking is denied. On Linux a solution can still write or delete any file you own and fork up to 256 processes (a limit shared with all your processes); a run that cannot be isolated is refused. This is a guard against runaway or careless code on macOS (`sandbox-exec`) and Linux (`unshare`, which must be allowed to create namespaces), not a security boundary against a determined attacker: the pinned, checksummed download is what keeps the code trusted. Windows is not supported. The same runs calibrate the limits written to each `problem.json`: 3 times the slowest test of the fastest trusted Python solution for time (1 to 10 seconds), 4 times its peak memory plus room for the parsed tests for memory (256 MB to 1 GB); problems without a trusted solution get 1000 ms and 256 MB.
 
@@ -66,7 +79,7 @@ Problem data comes from LeetCodeDataset (Apache-2.0) and is built on your machin
 
 ## Roadmap
 
-See [docs/roadmap.md](docs/roadmap.md). Next after the first version: editor integrations (VS Code, Neovim) and more solution languages.
+See [docs/roadmap.md](docs/roadmap.md). Next after the first version: editor integrations (VS Code, Neovim) and more solution languages beyond the six above.
 
 ## License
 
