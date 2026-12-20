@@ -172,6 +172,10 @@ const CHECKERS: &[(&str, Check)] = &[
         matrix_from_sums,
     ),
     ("maximum-split-of-positive-even-integers", even_split),
+    (
+        "subarray-with-elements-greater-than-varying-threshold",
+        varying_threshold_subarray,
+    ),
     ("linked-list-frequency", linked_list_frequency),
 ];
 
@@ -1779,6 +1783,32 @@ fn even_split(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
             && parts.iter().collect::<HashSet<_>>().len() == parts.len()
             && parts.iter().sum::<i64>() == int(&input["finalSum"])?,
     )
+}
+
+/// -1 exactly when the expected answer is -1, else a length k such that some subarray of k
+/// elements has every element greater than threshold / k.
+fn varying_threshold_subarray(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
+    let (k, none) = (int(actual)?, int(expected)? == -1);
+    if k == -1 || none {
+        return Some(k == -1 && none);
+    }
+    let nums = ints(&input["nums"])?;
+    let threshold = i128::from(int(&input["threshold"])?);
+    let len = usize::try_from(k)
+        .ok()
+        .filter(|&k| (1..=nums.len()).contains(&k))?;
+    let mut run = 0;
+    for &n in &nums {
+        run = if i128::from(n) * i128::from(k) > threshold {
+            run + 1
+        } else {
+            0
+        };
+        if run >= len {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// The frequency of each distinct value of the list, in any order.
@@ -3471,6 +3501,24 @@ mod tests {
             json!([]),
             json!([])
         ));
+    }
+
+    #[test]
+    fn varying_threshold_subarray() {
+        let name = "subarray-with-elements-greater-than-varying-threshold";
+        let any = json!({"nums": [6, 5, 6, 5, 8], "threshold": 7});
+        for k in 1..=5 {
+            assert!(ok(name, any.clone(), json!(1), json!(k)));
+        }
+        let input = json!({"nums": [1, 3, 4, 3, 1], "threshold": 6});
+        assert!(ok(name, input.clone(), json!(3), json!(3)));
+        for k in [-1, 0, 1, 2, 4, 5, 6] {
+            assert!(!ok(name, input.clone(), json!(3), json!(k)));
+        }
+        let none = json!({"nums": [1, 1], "threshold": 5});
+        assert!(ok(name, none.clone(), json!(-1), json!(-1)));
+        assert!(!ok(name, none, json!(-1), json!(2)));
+        assert!(!ok(name, input, json!(3), json!("3")));
     }
 
     #[test]
