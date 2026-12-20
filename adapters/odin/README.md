@@ -83,13 +83,15 @@ Two files, both in `package solution`, are assembled with the answer file:
 - `harness/runtime.odin` (static, `odin::RUNTIME` in the CLI): converts JSON to Odin values and back (`int`, `f64`, `bool`, `string`, slices, list and tree nodes; trees are level-order arrays with `null` gaps) and reads the tests file. It never names `ListNode` or `TreeNode`.
 - `main.odin` (generated per problem by `odin::harness`): calls the procedures described above.
 
-The built program takes the path of `tests.json` as its only argument and prints one JSON line per test, in order, as soon as the test finishes:
+The built program takes the path of `tests.json` as its only argument and prints one JSON line per test on its standard output, in order, as soon as the test finishes:
 
 ```json
 {"test":0,"output":[0,1],"ns":1200,"kb":3480}
 ```
 
 `output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory so far (`VmHWM`), present only on Linux, so inside the container. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
+
+The answer may print for debugging. Before the first test, `whlah_load` keeps a copy of the standard output for the result lines and points file descriptor 1 at stderr, so whatever the answer prints (`fmt.println`, libc `printf`) goes to stderr and never mixes with the results. The CLI keeps the last 64 KB of stderr and shows it only with a Runtime Error, where it comes before the crash message; with any other verdict it is dropped.
 
 `reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache) and for 17 other problems of the catalogue. They are the answer file in the tests below and are never shown to users.
 
@@ -119,7 +121,7 @@ A test gets the `limits` of `problem.json`, calibrated by the pipeline (a proble
 
 `checker` comparison modes are not built into the CLI yet, so such problems stop with an error instead of a verdict.
 
-`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. They are never shown to users.
+`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. A sixth, `printing.odin`, is the reference solution with debug prints (one of them shaped like a result line) and must still be accepted. They are never shown to users.
 
 ## Checking the signatures
 
