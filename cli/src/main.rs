@@ -4,6 +4,7 @@ mod fetch;
 mod home;
 mod index;
 mod search;
+mod show;
 
 use std::process::ExitCode;
 
@@ -56,6 +57,11 @@ enum Command {
     Search(FilterArgs),
     /// Print one random problem among those matching the filters
     Random(FilterArgs),
+    /// Open a problem sheet in $VISUAL or $EDITOR
+    Show {
+        /// Problem number
+        n: u32,
+    },
 }
 
 fn main() -> ExitCode {
@@ -64,6 +70,7 @@ fn main() -> ExitCode {
         Command::Fetch { limit } => fetch::run(limit),
         Command::Search(f) => search::search(&f.into()),
         Command::Random(f) => search::random(&f.into()),
+        Command::Show { n } => show::run(n),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

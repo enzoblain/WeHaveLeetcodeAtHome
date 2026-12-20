@@ -387,3 +387,18 @@ def test_every_problem_has_a_category(source: Path, tmp_path: Path):
 def test_statement_hints_choose_the_mode(returns, statement, mode):
     tests = [{"input": {}, "output": [1]}]
     assert detect("p", returns, statement, tests, []).comparison["mode"] == mode
+
+
+def test_build_writes_a_sheet_with_header_statement_examples_and_constraints(
+    source: Path, tmp_path: Path
+):
+    out = tmp_path / "out"
+    build(source, out)
+    sheet = (out / "problems/0001-two-sum/README.md").read_text()
+    assert sheet.startswith("# 1. Two Sum\n")
+    assert "**Difficulty:** Easy" in sheet
+    assert "**Categories:**" in sheet
+    for part in ("Find two.", "Example 1:", "Output: [0,1]", "Constraints:"):
+        assert part in sheet
+    for folder in (out / "problems").iterdir():
+        assert (folder / "README.md").is_file()
