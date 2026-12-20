@@ -81,3 +81,12 @@ def load_solutions(folder: Path, problem_id: int) -> list[str]:
     if not path.exists():
         return []
     return python_solutions(path.read_text(encoding="utf-8"))
+
+
+def readmes(folder: Path) -> list[tuple[int, str]]:
+    """Every (problem id, README) of an extracted folder, by id."""
+    pages = []
+    for path in folder.glob("*.md"):
+        if path.stem.isdigit():
+            pages.append((int(path.stem), path.read_text(encoding="utf-8")))
+    return sorted(pages)

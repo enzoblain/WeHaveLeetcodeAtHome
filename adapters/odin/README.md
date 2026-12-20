@@ -122,7 +122,7 @@ A test gets the `limits` of `problem.json`, calibrated by the pipeline (a proble
 
 Problems whose `comparison` is a `checker` are judged by checkers built into the CLI (`cli/src/checkers.rs`), which check the output against the input instead of a fixed expected value.
 
-`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. `allocating.odin` leaks 8 MB per call and must still be accepted, with a peak of one test. `churning.odin` makes and deletes a 1 MB buffer 1024 times per call (1 GB in all, 1 MB alive) and must be accepted too, since freed memory is reused within a test. A further one, `printing.odin`, is the reference solution with debug prints (one of them shaped like a result line) and must still be accepted. They are never shown to users.
+`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. `allocating.odin` leaks 8 MB per call and must still be accepted, with a peak of one test. `churning.odin` makes and deletes a 1 MB buffer 1024 times per call (1 GB in all, 1 MB alive) and must be accepted too, since freed memory is reused within a test. A further one, `printing.odin`, is the reference solution with debug prints (one of them shaped like a result line) and must still be accepted. `lru-fifo.odin` is an LRU Cache whose `get` does not refresh a key, so it evicts first in, first out: it must get Wrong Answer on the design tests of the catalogue. They are never shown to users.
 
 ## Checking the signatures
 
@@ -135,6 +135,6 @@ cargo test reference_solutions_produce_the_expected_outputs -- --ignored   # bui
 cargo test trees_and_in_place_parameters_round_trip -- --ignored   # tree and in-place conversions
 ```
 
-`cargo test reference_solutions_pass -- --ignored` runs the 21 catalogue references against the calibrated limits of the data built by `whlah fetch` (in Docker, and with the local compiler for the time limit); `cargo test docker_gives_the_six_verdicts -- --ignored` runs the six variants through Docker (it needs Docker running); `the_pipeline_gives_the_verdicts_without_a_container` runs the same variants with the local compiler, without the memory case.
+`cargo test reference_solutions_pass -- --ignored` runs the 21 catalogue references against the calibrated limits of the data built by `whlah fetch` (in Docker, and with the local compiler for the time limit); `cargo test docker_gives_the_six_verdicts -- --ignored` runs the six variants through Docker (it needs Docker running); `the_pipeline_gives_the_verdicts_without_a_container` runs the same variants with the local compiler, without the memory case. `cargo test lru_cache_from_the_catalogue -- --ignored` opens problem 146 of the built data and judges the reference and `lru-fifo.odin`, in Docker and with the local compiler.
 
 The `odin` CI job installs a pinned Odin release and runs every ignored test except the ones that need data built by `whlah fetch` (the sampled catalogue and the reference solutions against the calibrated limits).

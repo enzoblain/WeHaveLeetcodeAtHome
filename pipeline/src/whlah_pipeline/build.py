@@ -1,8 +1,10 @@
 """Convert dataset records into problem folders, validate them and write the report."""
 
 import json
+import re
 import shutil
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,7 +15,10 @@ from .comparison import detect
 from .constraints import Validator, build_validator
 from .constraints import apply as apply_constraints
 from .dataset import records
+from .design import convert as convert_design
+from .design import is_design
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
+from .doocs import python_solutions
 from .examples import merge_examples, parse_examples
 from .inplace import fill_outputs
 from .limits import DEFAULT
@@ -52,6 +57,7 @@ class Report:
     uniqueness_dropped: list[dict] = field(default_factory=list)
     uniqueness_unchecked: list[dict] = field(default_factory=list)
     constant_output: list[dict] = field(default_factory=list)
+    design: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -81,6 +87,11 @@ class Report:
                 "unchecked": self.uniqueness_unchecked,
             },
             "constantOutput": self.constant_output,
+            "design": {
+                "converted": len(self.design),
+                "generatedTests": sum(p["generated"] for p in self.design),
+                "problems": self.design,
+            },
         }
 
 
@@ -267,11 +278,69 @@ def _checker_reason(cleaning: Cleaning | None) -> str:
     return cleaning.reason
 
 
+def _write(out: Path, problem: dict, tests: dict, statement: str) -> str:
+    """Write one problem folder; returns its name."""
+    folder = f"{problem['id']:04d}-{problem['slug']}"
+    target = out / "problems" / folder
+    target.mkdir()
+    (target / "problem.json").write_text(json.dumps(problem, indent=2) + "\n", encoding="utf-8")
+    (target / "tests.json").write_text(json.dumps(tests) + "\n", encoding="utf-8")
+    (target / "README.md").write_text(render_sheet(problem, statement), encoding="utf-8")
+    return folder
+
+
+def _add_designs(
+    report: Report,
+    out: Path,
+    index: list[dict],
+    readmes: list[tuple[int, str]],
+    limit: int | None,
+) -> None:
+    """Convert the design problems of doocs the dataset does not hold (see design.py)."""
+    problem_validator, tests_validator = _validators()
+    known = {entry["id"] for entry in index} | {entry["id"] for entry in report.unconvertible}
+    pages = [(n, text) for n, text in readmes if n not in known and is_design(text)]
+    if limit is not None:
+        pages = pages[: max(limit - report.converted, 0)]
+
+    def one(page: tuple[int, str]):
+        return convert_design(page[1], python_solutions(page[1]), FORMAT_VERSION)
+
+    with ThreadPoolExecutor() as pool:
+        outcomes = list(pool.map(one, pages))
+    for (number, text), outcome in zip(pages, outcomes, strict=True):
+        if outcome.problem is None:
+            slug = re.search(r"leetcode\.com/problems/([a-z0-9-]+)", text)
+            report.unconvertible.append(
+                {"id": number, "slug": slug.group(1) if slug else "", "reason": outcome.reason}
+            )
+            continue
+        problem, tests = outcome.problem, outcome.tests
+        problem_validator.validate(problem)
+        tests_validator.validate(tests)
+        entry = {"id": problem["id"], "slug": problem["slug"]}
+        if outcome.trusted < ENOUGH_SOLUTIONS:
+            report.few_solutions.append(
+                entry | {"solutions": outcome.found, "usable": outcome.trusted}
+            )
+        report.design.append(entry | {"generated": outcome.generated, "tests": len(tests["tests"])})
+        folder = _write(out, problem, tests, outcome.statement)
+        index.append(
+            {k: problem[k] for k in ("id", "slug", "title", "difficulty", "tags", "categories")}
+            | {"folder": folder}
+        )
+        mode = problem["comparison"]["mode"]
+        report.modes[mode] = report.modes.get(mode, 0) + 1
+        report.converted += 1
+        report.with_examples += 1
+
+
 def build(
     source: Path,
     out: Path,
     limit: int | None = None,
     solutions: Callable[[int], list[str]] | None = None,
+    readmes: list[tuple[int, str]] | None = None,
 ) -> Report:
     """Write the first `limit` convertible problems (all when None), by id, into `out`.
 
@@ -281,6 +350,9 @@ def build(
 
     `solutions` gives the Python solutions of a problem id; when set, tests on which they crash
     or disagree are removed (see differential.py).
+
+    `readmes` are the doocs READMEs (id, text); when set, the design problems among them that
+    the dataset lacks are added (see design.py).
 
     Previous problems/, index.json and report.json in `out` are replaced.
 
@@ -356,14 +428,7 @@ def build(
             report.constant_output.append(constant)
         problem_validator.validate(problem)
         tests_validator.validate(tests)
-        folder = f"{problem['id']:04d}-{problem['slug']}"
-        target = out / "problems" / folder
-        target.mkdir()
-        (target / "problem.json").write_text(json.dumps(problem, indent=2) + "\n", encoding="utf-8")
-        (target / "tests.json").write_text(json.dumps(tests) + "\n", encoding="utf-8")
-        (target / "README.md").write_text(
-            render_sheet(problem, record.get("problem_description", "")), encoding="utf-8"
-        )
+        folder = _write(out, problem, tests, record.get("problem_description", ""))
         index.append(
             {k: problem[k] for k in ("id", "slug", "title", "difficulty", "tags", "categories")}
             | {"folder": folder}
@@ -380,6 +445,10 @@ def build(
                     "first": dropped[0],
                 }
             )
+    if readmes is not None:
+        _add_designs(report, out, index, readmes, limit)
+        index.sort(key=lambda entry: entry["id"])
+        report.unconvertible.sort(key=lambda entry: entry["id"])
     (out / "index.json").write_text(
         json.dumps({"formatVersion": FORMAT_VERSION, "problems": index}, indent=2) + "\n",
         encoding="utf-8",

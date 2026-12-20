@@ -896,7 +896,7 @@ mod variants {
         for reference in references {
             let name = reference.file_name().unwrap().to_owned();
             let n: u32 = name.to_str().unwrap()[..4].parse().unwrap();
-            // The schema example LRU Cache is not in the dataset: nothing to calibrate.
+            // A reference of a problem left out of the catalogue has nothing to be judged on.
             let Some(entry) = index.problems.iter().find(|e| e.id == n) else {
                 continue;
             };
@@ -921,6 +921,60 @@ mod variants {
             "only {tested} reference solutions were tested"
         );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// `whlah open 146` gives a starter file for the LRU Cache of the data built by
+    /// `whlah fetch`; the reference cache is then Accepted on its design tests and a cache that
+    /// evicts first in, first out gets Wrong Answer.
+    fn lru_cache_is_judged(backend: &dyn Backend, tag: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-lru-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        crate::open::open_in(&home, &user, 146).unwrap();
+        let answer = user.join("0146-lru-cache.odin");
+        let starter = fs::read_to_string(&answer).unwrap();
+        assert!(starter.contains("lru_cache_create :: proc(capacity: int) -> ^LRUCache {"));
+        let tests: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(real.join("problems/0146-lru-cache/tests.json")).unwrap(),
+        )
+        .unwrap();
+        let count = tests["tests"].as_array().unwrap().len();
+        assert!(count > 10, "only {count} tests");
+        fs::copy(
+            root().join("adapters/odin/reference/0146-lru-cache.odin"),
+            &answer,
+        )
+        .unwrap();
+        let verdict = test_in(backend, &home, &user, 146).unwrap();
+        println!("reference: {}", render(&verdict));
+        assert!(
+            matches!(verdict, Verdict::Accepted { tests, .. } if tests == count),
+            "{verdict:?}"
+        );
+        fs::copy(variant("lru-fifo"), &answer).unwrap();
+        let verdict = test_in(backend, &home, &user, 146).unwrap();
+        println!("first in, first out: {}", render(&verdict));
+        let Verdict::WrongAnswer { input, .. } = verdict else {
+            panic!("{verdict:?}")
+        };
+        assert!(input.get("operations").is_some());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn lru_cache_from_the_catalogue_in_docker() {
+        lru_cache_is_judged(&Docker, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler and the data built by `whlah fetch`"]
+    fn lru_cache_from_the_catalogue_without_a_container() {
+        lru_cache_is_judged(&Local, "local");
     }
 
     #[test]
