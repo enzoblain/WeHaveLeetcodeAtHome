@@ -161,6 +161,7 @@ mod tests {
         let build = temp(&format!("check-{folder}"));
         let problem = problem::load(&data.join("problems").join(folder))?;
         fs::write(build.join(file_name(folder)), odin::starter(&problem)?).unwrap();
+        fs::write(build.join("runtime.odin"), odin::RUNTIME).unwrap();
         fs::write(build.join("main.odin"), odin::harness(&problem)?).unwrap();
         let out = Command::new("odin")
             .arg("check")

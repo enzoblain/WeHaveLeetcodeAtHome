@@ -1,0 +1,228 @@
+package solution
+
+// Runtime of the whlah harness: converts the JSON values of the normalized
+// tests to Odin values and back. The generated `main` (see `cli/src/odin.rs`)
+// uses it; it never names `ListNode` or `TreeNode`, so it compiles whether or
+// not the answer file defines them.
+
+import "base:intrinsics"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:time"
+
+// Reads the tests file given as the first argument and returns its `tests`
+// array. Exits with status 2 when it cannot.
+whlah_load :: proc() -> json.Array {
+	if len(os.args) < 2 {
+		fmt.eprintln("usage: <harness> <tests.json>")
+		os.exit(2)
+	}
+	data, read_err := os.read_entire_file(os.args[1], context.allocator)
+	if read_err != nil {
+		fmt.eprintfln("cannot read %s", os.args[1])
+		os.exit(2)
+	}
+	root, parse_err := json.parse(data)
+	if parse_err != .None {
+		fmt.eprintfln("invalid JSON in %s: %v", os.args[1], parse_err)
+		os.exit(2)
+	}
+	object, is_object := root.(json.Object)
+	if !is_object {
+		fmt.eprintln("tests file is not a JSON object")
+		os.exit(2)
+	}
+	tests, is_array := object["tests"].(json.Array)
+	if !is_array {
+		fmt.eprintln("tests file has no `tests` array")
+		os.exit(2)
+	}
+	return tests
+}
+
+// Writes the result of test `index` as one JSON line: `{"test":0,"output":...,"ns":123}`.
+whlah_emit :: proc(index: int, output: json.Value, elapsed: time.Duration) {
+	line := make(json.Object)
+	line["test"] = json.Integer(index)
+	line["output"] = output
+	line["ns"] = json.Integer(time.duration_nanoseconds(elapsed))
+	data, err := json.marshal(json.Value(line))
+	if err != nil {
+		fmt.eprintfln("cannot write the output of test %d: %v", index, err)
+		os.exit(2)
+	}
+	fmt.println(string(data))
+}
+
+// Stops the harness on an operation name the generated `main` does not know.
+whlah_unknown_operation :: proc(op: json.Value) {
+	fmt.eprintfln("unknown operation %v", op)
+	os.exit(2)
+}
+
+whlah_to_int :: proc(v: json.Value) -> int {
+	#partial switch n in v {
+	case json.Integer:
+		return int(n)
+	case json.Float:
+		return int(n)
+	}
+	fmt.eprintln("expected an integer in the tests")
+	os.exit(2)
+}
+
+whlah_to_f64 :: proc(v: json.Value) -> f64 {
+	#partial switch n in v {
+	case json.Integer:
+		return f64(n)
+	case json.Float:
+		return f64(n)
+	}
+	fmt.eprintln("expected a number in the tests")
+	os.exit(2)
+}
+
+// Converts a JSON value to the Odin type `T`: `int`, `f64`, `bool`, `string`,
+// `[]T`, and pointers to list nodes (`val`, `next`) or tree nodes (`val`,
+// `left`, `right`). Trees are level-order arrays with `null` gaps.
+whlah_decode :: proc(v: json.Value, $T: typeid) -> T {
+	when T == int {
+		return whlah_to_int(v)
+	} else when T == f64 {
+		return whlah_to_f64(v)
+	} else when T == bool {
+		b, _ := v.(json.Boolean)
+		return b
+	} else when T == string {
+		s, _ := v.(json.String)
+		return s
+	} else when intrinsics.type_is_slice(T) {
+		items, _ := v.(json.Array)
+		out := make(T, len(items))
+		for item, i in items {
+			out[i] = whlah_decode(item, intrinsics.type_elem_type(T))
+		}
+		return out
+	} else when intrinsics.type_is_pointer(T) {
+		N :: intrinsics.type_elem_type(T)
+		items, _ := v.(json.Array)
+		when intrinsics.type_has_field(N, "next") {
+			return whlah_list_from(items, N)
+		} else {
+			return whlah_tree_from(items, N)
+		}
+	} else {
+		#panic("whlah: unsupported type")
+	}
+}
+
+// Converts an Odin value to JSON, the inverse of `whlah_decode`.
+whlah_encode :: proc(x: $T) -> json.Value {
+	when T == int {
+		return json.Integer(x)
+	} else when T == f64 {
+		return json.Float(x)
+	} else when T == bool {
+		return json.Boolean(x)
+	} else when T == string {
+		return json.String(x)
+	} else when intrinsics.type_is_slice(T) {
+		out := make(json.Array, len(x))
+		for item, i in x {
+			out[i] = whlah_encode(item)
+		}
+		return out
+	} else when intrinsics.type_is_pointer(T) {
+		when intrinsics.type_has_field(intrinsics.type_elem_type(T), "next") {
+			return whlah_list_to(x)
+		} else {
+			return whlah_tree_to(x)
+		}
+	} else {
+		#panic("whlah: unsupported type")
+	}
+}
+
+whlah_list_from :: proc(items: json.Array, $N: typeid) -> ^N {
+	head: ^N
+	tail: ^N
+	for item in items {
+		node := new(N)
+		node.val = whlah_to_int(item)
+		if tail == nil {
+			head = node
+		} else {
+			tail.next = node
+		}
+		tail = node
+	}
+	return head
+}
+
+whlah_list_to :: proc(head: ^$N) -> json.Value {
+	out := make(json.Array, 0, 16)
+	for node := head; node != nil; node = node.next {
+		append(&out, json.Integer(node.val))
+	}
+	return out
+}
+
+whlah_tree_from :: proc(items: json.Array, $N: typeid) -> ^N {
+	if len(items) == 0 {
+		return nil
+	}
+	root := new(N)
+	root.val = whlah_to_int(items[0])
+	queue := make([dynamic]^N)
+	append(&queue, root)
+	next := 1
+	for head := 0; head < len(queue) && next < len(items); head += 1 {
+		node := queue[head]
+		for side in 0 ..< 2 {
+			if next >= len(items) {
+				break
+			}
+			item := items[next]
+			next += 1
+			if _, is_null := item.(json.Null); is_null {
+				continue
+			}
+			child := new(N)
+			child.val = whlah_to_int(item)
+			append(&queue, child)
+			if side == 0 {
+				node.left = child
+			} else {
+				node.right = child
+			}
+		}
+	}
+	return root
+}
+
+whlah_tree_to :: proc(root: ^$N) -> json.Value {
+	out := make(json.Array, 0, 16)
+	if root == nil {
+		return out
+	}
+	queue := make([dynamic]^N)
+	append(&queue, root)
+	for head := 0; head < len(queue); head += 1 {
+		node := queue[head]
+		if node == nil {
+			append(&out, json.Null{})
+			continue
+		}
+		append(&out, json.Integer(node.val))
+		append(&queue, node.left)
+		append(&queue, node.right)
+	}
+	for len(out) > 0 {
+		if _, is_null := out[len(out) - 1].(json.Null); !is_null {
+			break
+		}
+		pop(&out)
+	}
+	return out
+}
