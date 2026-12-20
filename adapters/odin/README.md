@@ -91,7 +91,7 @@ The built program takes the path of `tests.json` as its only argument and prints
 
 `output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
 
-`reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache). They are the answer file in the tests below and are never shown to users.
+`reference/` holds reference solutions for the three schema examples (Two Sum, Reverse Linked List, LRU Cache) and for 17 other problems of the catalogue. They are the answer file in the tests below and are never shown to users.
 
 ## Running in Docker
 
@@ -107,7 +107,7 @@ The user's folder is never written to. Two containers are started from the image
 - **compile**: `src/` mounted read-only, `out/` writable, no network, 2 GB, 2 CPUs; a failure is a *Compile Error* and shows the compiler's messages.
 - **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap.
 
-Without calibrated `limits` in `problem.json` (task 3.4) a test gets 1000 ms and 256 MB. The first failing test decides the verdict:
+A test gets the `limits` of `problem.json`, calibrated by the pipeline (a problem without them gets 1000 ms and 256 MB). The first failing test decides the verdict:
 
 | Verdict | When |
 |---|---|
@@ -132,6 +132,6 @@ cargo test reference_solutions_produce_the_expected_outputs -- --ignored   # bui
 cargo test trees_and_in_place_parameters_round_trip -- --ignored   # tree and in-place conversions
 ```
 
-`cargo test docker_gives_the_six_verdicts -- --ignored` runs the six variants through Docker (it needs Docker running); `the_pipeline_gives_the_verdicts_without_a_container` runs the same variants with the local compiler, without the memory case.
+`cargo test reference_solutions_pass -- --ignored` runs the 20 catalogue references against the calibrated limits of the data built by `whlah fetch` (in Docker, and with the local compiler for the time limit); `cargo test docker_gives_the_six_verdicts -- --ignored` runs the six variants through Docker (it needs Docker running); `the_pipeline_gives_the_verdicts_without_a_container` runs the same variants with the local compiler, without the memory case.
 
-The `odin` CI job installs a pinned Odin release and runs every ignored test except the sampled catalogue, which needs data built by `whlah fetch`.
+The `odin` CI job installs a pinned Odin release and runs every ignored test except the ones that need data built by `whlah fetch` (the sampled catalogue and the reference solutions against the calibrated limits).
