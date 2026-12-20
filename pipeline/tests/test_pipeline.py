@@ -296,6 +296,11 @@ def test_python_solutions_are_read_from_the_python_tabs():
     assert python_solutions(readme) == ["A = 1\n", "B = 2\n"]
 
 
+def test_empty_python_blocks_are_no_solution():
+    readme = "#### Python3\n\n```python\n\n```\n\n<!-- tabs:end -->\n"
+    assert python_solutions(readme) == []
+
+
 def test_build_removes_tests_with_doocs_solutions(source: Path, tmp_path: Path):
     solutions = {1: [GOOD, GOOD.replace("[0, 1]", "[0, 1] if target in (6, 9) else [9, 9]")]}
     out = tmp_path / "out"

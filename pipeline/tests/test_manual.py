@@ -144,6 +144,31 @@ def test_stray_escaped_returns_are_removed(tmp_path: Path):
         (1282, {"groupSizes": [2, 1, 2]}, {"groupSizes": [1, 2, 3]}),
         (1576, {"s": "?zs"}, {"s": "zz?z"}),
         (1968, {"nums": [1, 2, 3]}, {"nums": [7, 7, 7]}),
+        (701, {"root": [4, 2, 7, 1, 3], "val": 5}, {"root": [4, 2, 7, 1, 3], "val": 3}),
+        (701, {"root": [], "val": 5}, {"root": [4, 5, 7], "val": 1}),
+        (
+            889,
+            {"preorder": [1, 2, 4, 5, 3, 6, 7], "postorder": [4, 5, 2, 6, 7, 3, 1]},
+            {"preorder": [1, 3, 2, 5, 4, 6], "postorder": [3, 4, 5, 2, 6, 1]},
+        ),
+        (1382, {"root": [1, None, 2, None, 3, None, 4]}, {"root": [2, 3, 1]}),
+        (1382, {"root": [2, 1, 3]}, {"root": [5, 3, 6, 2, 4, None, None, 1, None, None, None, 8]}),
+        (1982, {"n": 3, "sums": [-3, -2, -1, 0, 0, 1, 2, 3]}, {"n": 5, "sums": [0] * 20}),
+        (1982, {"n": 2, "sums": [0, 0, 0, 0]}, {"n": 2, "sums": [0, 1, 2, 4]}),
+        (2097, {"pairs": [[5, 1], [4, 5], [11, 9], [9, 4]]}, {"pairs": [[1, 2], [2, 1], [3, 4]]}),
+        (2097, {"pairs": [[1, 2], [2, 1]]}, {"pairs": [[1, 2], [1, 3]]}),
+        (2122, {"nums": [2, 10, 6, 4, 8, 12]}, {"nums": [1, 2, 3, 4, 5, 6]}),
+        (
+            3311,
+            {"n": 4, "edges": [[0, 1], [0, 2], [1, 3], [2, 3]]},
+            {"n": 4, "edges": [[0, 1], [1, 2], [2, 3], [3, 0], [0, 2]]},
+        ),
+        (3311, {"n": 3, "edges": [[0, 1], [1, 2]]}, {"n": 4, "edges": [[0, 1], [0, 2], [0, 3]]}),
+        (
+            3311,
+            {"n": 6, "edges": [[0, 1], [1, 2], [3, 4], [4, 5], [0, 3], [1, 4], [2, 5]]},
+            {"n": 6, "edges": [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]]},
+        ),
     ],
 )
 def test_promises_reject_inputs_without_a_valid_answer(problem_id, valid, invalid):
@@ -155,6 +180,7 @@ def test_promises_reject_inputs_without_a_valid_answer(problem_id, valid, invali
 
 def test_every_promise_is_tested():
     tested = {888, 922, 969, 984, 1042, 1054, 1282, 1576, 1968}
+    tested |= {701, 889, 1382, 1982, 2097, 2122, 3311}
     assert set(PROMISES) == tested
 
 
