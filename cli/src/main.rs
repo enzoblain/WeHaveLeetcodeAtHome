@@ -1,5 +1,6 @@
 //! The `whlah` command line.
 
+mod checkers;
 mod clean;
 mod compare;
 mod docker;

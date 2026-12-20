@@ -7,7 +7,8 @@ import pytest
 
 from whlah_pipeline.build import build
 from whlah_pipeline.dataset import records
-from whlah_pipeline.manual import MANUAL, manual_validator
+from whlah_pipeline.manual import MANUAL, PROMISES, manual_validator, promise_validator
+from whlah_pipeline.outputs import checker_outputs
 
 
 def rejects(problem_id: int, **inputs) -> bool:
@@ -125,3 +126,58 @@ def test_stray_escaped_returns_are_removed(tmp_path: Path):
     assert "\\r" not in record["problem_description"]
     report = build(source, out)
     assert report.with_examples == 1
+
+
+@pytest.mark.parametrize(
+    ("problem_id", "valid", "invalid"),
+    [
+        (888, {"aliceSizes": [1, 2, 5], "bobSizes": [2, 4]}, {"aliceSizes": [2], "bobSizes": [1]}),
+        (922, {"nums": [4, 2, 5, 7]}, {"nums": [2, 4, 6, 1]}),
+        (969, {"arr": [3, 2, 4, 1]}, {"arr": [3, 1, 1]}),
+        (984, {"a": 4, "b": 1}, {"a": 0, "b": 5}),
+        (
+            1042,
+            {"n": 3, "paths": [[1, 2], [2, 3]]},
+            {"n": 5, "paths": [[1, 2], [1, 3], [1, 4], [1, 5]]},
+        ),
+        (1054, {"barcodes": [1, 1, 2]}, {"barcodes": [1, 1, 1, 2]}),
+        (1282, {"groupSizes": [2, 1, 2]}, {"groupSizes": [1, 2, 3]}),
+        (1576, {"s": "?zs"}, {"s": "zz?z"}),
+        (1968, {"nums": [1, 2, 3]}, {"nums": [7, 7, 7]}),
+    ],
+)
+def test_promises_reject_inputs_without_a_valid_answer(problem_id, valid, invalid):
+    validator, dropped = promise_validator(problem_id, [])
+    assert validator is not None and dropped == []
+    assert validator.rejection(valid) is None
+    assert validator.rejection(invalid) is not None
+
+
+def test_every_promise_is_tested():
+    tested = {888, 922, 969, 984, 1042, 1054, 1282, 1576, 1968}
+    assert set(PROMISES) == tested
+
+
+def test_checker_outputs_run_the_solutions_of_checker_problems(tmp_path):
+    for name, mode in (
+        ("0001-a", {"mode": "exact"}),
+        ("0002-b", {"mode": "checker", "checker": "b"}),
+    ):
+        folder = tmp_path / "problems" / name
+        folder.mkdir(parents=True)
+        signature = {
+            "kind": "function",
+            "name": "f",
+            "params": [{"name": "n", "type": "int"}],
+            "returns": "int",
+        }
+        problem = {"id": int(name[:4]), "signature": signature, "comparison": mode}
+        (folder / "problem.json").write_text(json.dumps(problem))
+        (folder / "tests.json").write_text(
+            json.dumps({"tests": [{"input": {"n": 2}, "output": 4}]})
+        )
+    code = "class Solution:\n    def f(self, n: int) -> int:\n        return n * 3\n"
+    result = checker_outputs(tmp_path, lambda problem_id: [code])
+    [problem] = result["problems"]
+    assert problem["folder"] == "0002-b" and problem["checker"] == "b"
+    assert problem["solutions"][0]["results"][0]["output"] == 6

@@ -175,8 +175,8 @@ jobs:
 
   # The Odin adapter: the generated starter and harness files compile with the
   # Odin compiler, and the reference solutions produce the expected outputs on
-  # the schema examples. The sampled-catalogue and calibrated-limits tests
-  # need data built by `whlah fetch`, so they are skipped here.
+  # the schema examples. The sampled-catalogue, calibrated-limits and doocs-checker
+  # tests need data built by `whlah fetch` and `pipeline outputs`, so they are skipped here.
   odin:
     needs: changes
     if: needs.changes.outputs.odin == 'true'
@@ -206,7 +206,7 @@ jobs:
           workspaces: cli
       - name: Check generated files and run the reference solutions
         working-directory: cli
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers
 
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
