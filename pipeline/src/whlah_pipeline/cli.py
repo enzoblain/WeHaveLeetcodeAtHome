@@ -68,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
         f"the constraints in {len(report.constraints_rejected)} problems; "
         f"{len(report.constraints_unread)} problems have constraints the parser could not read"
     )
+    print(
+        f"{sum(p['count'] for p in report.uniqueness_dropped)} tests broke the uniqueness "
+        f"their statement promises in {len(report.uniqueness_dropped)} problems; "
+        f"{len(report.uniqueness_unchecked)} promises are not checked"
+    )
     modes = ", ".join(f"{count} {mode}" for mode, count in sorted(report.modes.items()))
     print(f"comparison modes: {modes or 'none'}")
     print(

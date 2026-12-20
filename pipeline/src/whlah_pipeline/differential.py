@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .comparison import detect, lenient, matches
+from .comparison import Detection, detect, lenient, matches
 from .limits import DEFAULT, Limits, calibrate
 from .signature import Signature
 
@@ -96,13 +96,15 @@ def clean(
     solutions: list[str],
     slug: str = "problem",
     statement: str = "",
+    forced: dict | None = None,
 ) -> Cleaning:
     """Detect the comparison mode, then drop the tests a trusted solution crashes or fails on.
 
     Solutions are trusted when they pass the official examples under the loosest mode of the
     return type (see comparison.lenient). Official examples are never dropped. Without
     MIN_SOLUTIONS trusted solutions the tests are returned unchanged; with a checker mode only
-    crashes drop a test, since another output may be valid too.
+    crashes drop a test, since another output may be valid too. `forced` (`{"comparison",
+    "reason"}`) replaces the detected mode when the uniqueness check already chose one.
     """
     with ThreadPoolExecutor() as pool:
         runs = list(pool.map(lambda code: run_solution(code, signature, tests), solutions))
@@ -113,7 +115,11 @@ def clean(
     ]
     trusted = [run["results"] for run in trusted_runs]
     sane = sum(_sane(results, tests) for results in loaded) - len(trusted)
-    detection = detect(slug, signature.returns, statement, tests, trusted, sane)
+    detection = (
+        Detection(forced["comparison"], forced["reason"])
+        if forced
+        else detect(slug, signature.returns, statement, tests, trusted, sane)
+    )
     comparison = detection.comparison
     cleaning = Cleaning(
         tests, len(solutions), len(trusted), comparison=comparison, reason=detection.checker_reason
