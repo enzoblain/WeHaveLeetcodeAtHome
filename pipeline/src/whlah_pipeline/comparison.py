@@ -29,6 +29,12 @@ _SEVERAL_ANSWERS = re.compile(
     re.I,
 )
 
+# Problems with several valid answers whose statement does not say so, by slug, and why. With
+# a single trusted solution the split between valid answers cannot be seen in the runs.
+IMPLIED_CHECKERS: dict[str, str] = {
+    "longest-palindromic-substring": "several substrings can share the longest length",
+}
+
 
 def list_depth(returns: str) -> int:
     """How many list levels a return type has (`list<list<int>>` is 2); nodes count for none."""
@@ -131,6 +137,8 @@ def detect(
     """
     if "float" in returns:
         return Detection(lenient(returns))
+    if slug in IMPLIED_CHECKERS:
+        return Detection({"mode": "checker", "checker": slug}, IMPLIED_CHECKERS[slug])
     if _SEVERAL_ANSWERS.search(statement):
         return Detection({"mode": "checker", "checker": slug}, "the statement accepts any answer")
     candidates = _candidates(returns, bool(_ANY_ORDER.search(statement)))

@@ -21,6 +21,7 @@ BROKEN: dict[int, tuple[frozenset[int] | None, str]] = {
     591: (None, "the statement lost its HTML tags, so the example inputs lost theirs"),
     616: (None, "the statement lost its HTML tags, so the <b> tags of the outputs are missing"),
     758: (None, "the statement lost its HTML tags, so the <b> tags of the outputs are missing"),
+    999: (frozenset({2}), "the first row of example 2's board has 7 squares, not 8"),
     1730: (frozenset({4}), "the expected output of example 4 does not match its grid"),
 }
 

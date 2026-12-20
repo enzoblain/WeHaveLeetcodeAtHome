@@ -109,6 +109,10 @@ const CHECKERS: &[(&str, Check)] = &[
     ("find-the-shortest-superstring", shortest_superstring),
     ("longest-duplicate-substring", longest_duplicate_substring),
     (
+        "longest-palindromic-substring",
+        longest_palindromic_substring,
+    ),
+    (
         "shortest-common-supersequence",
         shortest_common_supersequence,
     ),
@@ -1127,6 +1131,12 @@ fn longest_duplicate_substring(input: &Value, expected: &Value, actual: &Value) 
     let out = text(actual)?;
     let twice = s.find(out).is_some_and(|i| s[i + 1..].contains(out));
     Some(out.len() == text(expected)?.len() && twice)
+}
+
+fn longest_palindromic_substring(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
+    let out = text(actual)?;
+    let palindrome = out.chars().eq(out.chars().rev());
+    Some(out.len() == text(expected)?.len() && palindrome && text(&input["s"])?.contains(out))
 }
 
 fn shortest_common_supersequence(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
@@ -2627,6 +2637,18 @@ mod tests {
         assert!(ok(name, json!({"s": "abab"}), json!("ab"), json!("ab")));
         assert!(ok(name, json!({"s": "abcd"}), json!(""), json!("")));
         assert!(!ok(name, json!({"s": "abcd"}), json!(""), json!("a")));
+    }
+
+    #[test]
+    fn longest_palindromic_substring() {
+        let name = "longest-palindromic-substring";
+        let input = json!({"s": "babad"});
+        assert!(ok(name, input.clone(), json!("bab"), json!("bab")));
+        assert!(ok(name, input.clone(), json!("bab"), json!("aba")));
+        assert!(!ok(name, input.clone(), json!("bab"), json!("b")));
+        assert!(!ok(name, input.clone(), json!("bab"), json!("bad")));
+        assert!(!ok(name, input.clone(), json!("bab"), json!("cdc")));
+        assert!(!ok(name, input, json!("bab"), json!(3)));
     }
 
     #[test]
