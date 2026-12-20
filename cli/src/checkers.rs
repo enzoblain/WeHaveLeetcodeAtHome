@@ -507,12 +507,16 @@ fn longest_happy_string(input: &Value, expected: &Value, actual: &Value) -> Opti
     )
 }
 
-/// Replays the operations on the stream 1..=n: they must leave exactly `target` on the stack.
+/// Replays the operations on the stream 1..=n: they must leave exactly `target` on the stack,
+/// and none may follow the moment the stack first equals `target`.
 fn stack_operations(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
     let target = ints(&input["target"])?;
     let n = int(&input["n"])?;
     let (mut stack, mut next) = (Vec::new(), 1);
     for op in texts(actual)? {
+        if stack == target {
+            return Some(false);
+        }
         match op {
             "Push" if next <= n => {
                 stack.push(next);
@@ -1061,6 +1065,15 @@ mod tests {
         let input = json!({"target": [1, 3], "n": 3});
         let expected = json!(["Push", "Push", "Pop", "Push"]);
         assert!(ok(name, input.clone(), expected.clone(), expected.clone()));
+        // Nothing may follow once the stack equals the target, even a Push undone by a Pop.
+        let one = json!({"target": [1], "n": 2});
+        assert!(ok(name, one.clone(), json!(["Push"]), json!(["Push"])));
+        assert!(!ok(
+            name,
+            one,
+            json!(["Push"]),
+            json!(["Push", "Push", "Pop"])
+        ));
         assert!(!ok(
             name,
             input.clone(),
