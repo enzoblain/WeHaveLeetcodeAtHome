@@ -36,11 +36,15 @@ def download(folder: Path) -> None:
 
 
 def python_solutions(readme: str) -> list[str]:
-    """Return the code of every Python3 block of a problem README."""
+    """Return the code of every non-empty Python3 block of a problem README.
+
+    Premium problems can have an empty block, which is no solution.
+    """
     return [
         block.group(1)
         for tab in _PYTHON_TAB.finditer(readme)
         for block in _FENCE.finditer(tab.group(1))
+        if block.group(1).strip()
     ]
 
 
