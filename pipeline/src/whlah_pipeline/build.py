@@ -47,6 +47,7 @@ class Report:
     modes: dict[str, int] = field(default_factory=dict)
     needs_checker: list[dict] = field(default_factory=list)
     failing_solutions: list[dict] = field(default_factory=list)
+    walkccc_excluded: list[dict] = field(default_factory=list)
     with_validator: int = 0
     with_manual_validator: int = 0
     constraints_rejected: list[dict] = field(default_factory=list)
@@ -72,6 +73,7 @@ class Report:
             "comparisonModes": self.modes,
             "needsChecker": self.needs_checker,
             "failingSolutions": self.failing_solutions,
+            "walkcccExcluded": self.walkccc_excluded,
             "withValidator": self.with_validator,
             "withManualValidator": self.with_manual_validator,
             "constraintsRejected": self.constraints_rejected,
@@ -153,6 +155,10 @@ def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
     if cleaning.usable < ENOUGH_SOLUTIONS:
         report.few_solutions.append(
             entry | {"solutions": cleaning.found, "usable": cleaning.usable}
+        )
+    if cleaning.excluded:
+        report.walkccc_excluded.append(
+            entry | {"count": len(cleaning.excluded), "solutions": cleaning.excluded}
         )
     if cleaning.failing:
         report.failing_solutions.append(
@@ -341,6 +347,7 @@ def build(
     limit: int | None = None,
     solutions: Callable[[int], list[str]] | None = None,
     readmes: list[tuple[int, str]] | None = None,
+    second: Callable[[int], list[str]] | None = None,
 ) -> Report:
     """Write the first `limit` convertible problems (all when None), by id, into `out`.
 
@@ -349,7 +356,8 @@ def build(
     always kept.
 
     `solutions` gives the Python solutions of a problem id; when set, tests on which they crash
-    or disagree are removed (see differential.py).
+    or disagree are removed (see differential.py). `second` gives the solutions of the second
+    source (walkccc), used as `clean` says.
 
     `readmes` are the doocs READMEs (id, text); when set, the design problems among them that
     the dataset lacks are added (see design.py).
@@ -402,6 +410,7 @@ def build(
                 problem["slug"],
                 record.get("problem_description", ""),
                 forced,
+                second(problem["id"]) if second else None,
             )
             if not cleaning.tests:
                 report.unconvertible.append(

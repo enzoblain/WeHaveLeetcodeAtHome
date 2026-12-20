@@ -1,10 +1,9 @@
 """Download doocs/leetcode and extract the Python solutions of each problem."""
 
-import hashlib
 import re
-import tarfile
-import urllib.request
 from pathlib import Path
+
+from . import archive
 
 # Pinned so that a build is reproducible and a repository update cannot silently change the data.
 REVISION = "3a58f9be78c0a1513a3396c937e6a1a666548891"
@@ -15,19 +14,6 @@ _README = re.compile(r"^[^/]+/solution/\d{4}-\d{4}/(\d{4})\.[^/]+/README_EN\.md$
 _PYTHON_TAB = re.compile(r"^#### Python3\s*$(.*?)(?=^#### |^<!-- tabs:end -->)", re.M | re.S)
 _FENCE = re.compile(r"^```python\n(.*?)^```", re.M | re.S)
 _MARKER = ".complete"
-
-
-class _Hashing:
-    """File-like wrapper that feeds everything read from `source` to `digest`."""
-
-    def __init__(self, source, digest) -> None:
-        self._source = source
-        self._digest = digest
-
-    def read(self, size: int = -1) -> bytes:
-        chunk = self._source.read(size)
-        self._digest.update(chunk)
-        return chunk
 
 
 def download(folder: Path) -> None:
@@ -41,22 +27,11 @@ def download(folder: Path) -> None:
     """
     if (folder / _MARKER).exists():
         return
+    files = archive.fetch(
+        _URL.format(rev=REVISION), ARCHIVE_SHA256, lambda name: bool(_README.match(name)), "doocs"
+    )
     folder.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(_URL.format(rev=REVISION))
-    digest = hashlib.sha256()
-    pages: dict[int, bytes] = {}
-    with urllib.request.urlopen(request, timeout=120) as response:
-        # Hash every byte read, then the rest of the stream the tar reader leaves unread.
-        stream = _Hashing(response, digest)
-        with tarfile.open(fileobj=stream, mode="r|gz") as archive:
-            for member in archive:
-                found = _README.match(member.name) if member.isfile() else None
-                if found and (data := archive.extractfile(member)):
-                    pages[int(found.group(1))] = data.read()
-        while stream.read(1 << 20):
-            pass
-    if digest.hexdigest() != ARCHIVE_SHA256:
-        raise OSError(f"doocs archive checksum mismatch: got {digest.hexdigest()}")
+    pages = {int(_README.match(name).group(1)): data for name, data in files.items()}
     for number, data in pages.items():
         (folder / f"{number}.md").write_bytes(data)
     (folder / _MARKER).write_text(REVISION + "\n", encoding="utf-8")

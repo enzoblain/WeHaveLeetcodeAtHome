@@ -115,7 +115,11 @@ def encode(value, type_):
             out.pop()
         return out
     elif type_.startswith("list<"):
-        if isinstance(value, list | tuple):
+        # LeetCode serializes any ordered iterable as a list: dict views, generators, map,
+        # itertools results. Sets, dicts and strings have no list order of their own.
+        if not isinstance(value, str | bytes | dict | set | frozenset) and hasattr(
+            value, "__iter__"
+        ):
             return [encode(v, type_[5:-1]) for v in value]
     raise ValueError(f"result {str(value)[:40]!r} is not a {type_}")
 

@@ -24,6 +24,10 @@ MIN_SOLUTIONS = 1
 ENOUGH_SOLUTIONS = 2
 TEST_LIMIT_SECONDS = 2.0
 RUN_LIMIT_SECONDS = 120.0
+# A second source may cost a problem at most a fifth of its tests; beyond that it is ignored there.
+MIN_SECOND_KEPT = 0.8
+DISAGREES = "disagrees with the expected output"
+SECOND_DISAGREES = "a second-source solution disagrees with the expected output"
 # Inputs and outputs quoted in the report are cut past this many characters of JSON.
 EXCERPT_CHARS = 300
 _RUNNER = Path(__file__).with_name("_runner.py")
@@ -36,7 +40,8 @@ class Cleaning:
     `limits` are calibrated on the trusted solutions (see limits.py).
     `failing` says why each loaded solution that still fails a kept test under `comparison`
     (timeouts aside) fails (see `_failing`); `reason` says why a checker is needed when
-    `comparison` is one.
+    `comparison` is one. `excluded` lists the second-source solutions left out, each as
+    `{"solution": number from 1, "reason"}`.
     """
 
     tests: list[dict]
@@ -47,6 +52,7 @@ class Cleaning:
     reason: str | None = None
     failing: list[dict] = field(default_factory=list)
     limits: Limits = DEFAULT
+    excluded: list[dict] = field(default_factory=list)
 
 
 def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
@@ -89,6 +95,46 @@ def _sane(results: list[dict], tests: list[dict]) -> bool:
     )
 
 
+def _keep(
+    tests: list[dict], runs: list[list[dict]], disagree: list[str], comparison: dict
+) -> tuple[list[int], list[str]]:
+    """Indexes of the tests every run passes (or times out on), and why each other test goes.
+
+    `disagree[k]` is the reason given when run `k` returns another output than the expected one.
+    Official examples are always kept.
+    """
+    keep, removed = [], []
+    for i, test in enumerate(tests):
+        bad = [
+            run[i]["error"] if run[i]["status"] == "crash" else reason
+            for run, reason in zip(runs, disagree, strict=True)
+            if run[i]["status"] != "timeout" and not _passes(run[i], test, comparison)
+        ]
+        if bad and not test.get("official"):
+            removed.append(bad[0])
+        else:
+            keep.append(i)
+    return keep, removed
+
+
+def _excluded(run: dict, tests: list[dict], loose: dict, comparison: dict) -> str | None:
+    """Why a second-source solution is not used on this problem, None when it is."""
+    if "loadError" in run:
+        return f"does not load: {run['loadError']}"
+    crash = next((r for r in run["results"] if r["status"] == "crash"), None)
+    if crash:
+        return f"crashes: {crash['error']}"
+    if not _trusted(run["results"], tests, loose):
+        return (
+            "fails the official examples"
+            if any(t.get("official") for t in tests)
+            else ("fails most tests")
+        )
+    if comparison["mode"] == "checker":
+        return "the problem needs a checker, whose answers only the doocs solutions are checked on"
+    return None
+
+
 def clean(
     signature: Signature,
     tests: list[dict],
@@ -96,6 +142,7 @@ def clean(
     slug: str = "problem",
     statement: str = "",
     forced: dict | None = None,
+    second: list[str] | None = None,
 ) -> Cleaning:
     """Detect the comparison mode, then drop the tests a trusted solution crashes or fails on.
 
@@ -104,9 +151,19 @@ def clean(
     MIN_SOLUTIONS trusted solutions the tests are returned unchanged; with a checker mode only
     crashes drop a test, since another output may be valid too. `forced` (`{"comparison",
     "reason"}`) replaces the detected mode when the uniqueness check already chose one.
+
+    `second` are the solutions of a second source (walkccc). They never choose the mode, never
+    count in `failing` and are used only when none of them crashes, fails the examples or meets
+    a checker mode, and when together they keep MIN_SECOND_KEPT of the tests the first source
+    keeps; every one left out is in `excluded` with its reason. A test they disagree on is
+    dropped.
     """
+    second = second or []
     with ThreadPoolExecutor() as pool:
-        runs = list(pool.map(lambda code: run_solution(code, signature, tests), solutions))
+        everything = list(
+            pool.map(lambda code: run_solution(code, signature, tests), solutions + second)
+        )
+    runs, second_runs = everything[: len(solutions)], everything[len(solutions) :]
     loose = lenient(signature.returns)
     loaded = [run["results"] for run in runs if "results" in run]
     numbers = [number for number, run in enumerate(runs, 1) if "results" in run]
@@ -122,25 +179,38 @@ def clean(
     )
     comparison = detection.comparison
     cleaning = Cleaning(
-        tests, len(solutions), len(trusted), comparison=comparison, reason=detection.checker_reason
+        tests,
+        len(solutions) + len(second),
+        len(trusted),
+        comparison=comparison,
+        reason=detection.checker_reason,
     )
-    if len(trusted) < MIN_SOLUTIONS:
+    used: list[tuple[int, dict]] = []
+    for number, run in enumerate(second_runs, 1):
+        if reason := _excluded(run, tests, loose, comparison):
+            cleaning.excluded.append({"solution": number, "reason": reason})
+        else:
+            used.append((number, run))
+    own = DISAGREES
+    alone, _ = _keep(tests, trusted, [own] * len(trusted), comparison)
+    if used:
+        runs_used = trusted + [run["results"] for _, run in used]
+        reasons = [own] * len(trusted) + [SECOND_DISAGREES] * len(used)
+        keep, removed = _keep(tests, runs_used, reasons, comparison)
+        if len(keep) < MIN_SECOND_KEPT * len(alone):
+            reason = f"would leave {len(keep)} of the {len(alone)} tests kept without it"
+            cleaning.excluded += [{"solution": n, "reason": reason} for n, _ in used]
+            used = []
+    if len(trusted) + len(used) < MIN_SOLUTIONS:
         cleaning.failing = _failing(numbers, loaded, tests, comparison)
         return cleaning
-    keep, removed = [], []
-    for i, test in enumerate(tests):
-        bad = [
-            run[i]["error"] if run[i]["status"] == "crash" else "disagrees with the expected output"
-            for run in trusted
-            if run[i]["status"] != "timeout" and not _passes(run[i], test, comparison)
-        ]
-        if bad and not test.get("official"):
-            removed.append(bad[0])
-        else:
-            keep.append(i)
+    if not used:
+        keep, removed = _keep(tests, trusted, [own] * len(trusted), comparison)
+    cleaning.usable = len(trusted) + len(used)
     cleaning.tests, cleaning.removed = [tests[i] for i in keep], removed
     size = len(json.dumps(cleaning.tests))
-    cleaning.limits = calibrate(trusted_runs, keep, size)
+    # Limits stay calibrated on doocs where it has a trusted solution, as before this source.
+    cleaning.limits = calibrate(trusted_runs or [run for _, run in used], keep, size)
     cleaning.failing = _failing(
         numbers, [[r[i] for i in keep] for r in loaded], cleaning.tests, comparison
     )

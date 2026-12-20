@@ -614,3 +614,82 @@ def test_fill_outputs_trusts_only_solutions_matching_the_examples():
     assert fill_outputs(sig, tests, [sort], "rotate").dropped == [
         "no trusted solution gives the mutated parameter"
     ]
+
+
+def _ten_tests():
+    official = [{"input": {"nums": [2, 7], "target": 9}, "output": [0, 1], "official": True}]
+    return official + [
+        {"input": {"nums": [n, n], "target": 2 * n}, "output": [0, 1]} for n in range(9)
+    ]
+
+
+def _wrong_on(*values: int) -> str:
+    return GOOD.replace("return [0, 1]", f"return [1, 1] if nums[0] in {values} else [0, 1]")
+
+
+def test_a_second_source_counts_and_drops_the_tests_it_disagrees_on():
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], second=[GOOD, _wrong_on(3)])
+    assert (result.found, result.usable, result.excluded) == (3, 3, [])
+    assert len(result.tests) == 9
+    assert result.removed == ["a second-source solution disagrees with the expected output"]
+    assert result.failing == []
+
+
+def test_a_second_source_alone_cleans_a_problem_without_doocs():
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [], second=[GOOD, GOOD])
+    assert (result.usable, len(result.tests)) == (2, 10)
+
+
+def test_a_second_source_that_crashes_or_fails_the_examples_is_excluded():
+    crashing = GOOD.replace("return [0, 1]", "return nums[5] if nums[0] == 4 else [0, 1]")
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], second=[crashing, BROKEN, "x("])
+    assert (result.usable, len(result.tests), result.removed, result.failing) == (1, 10, [], [])
+    assert [(e["solution"], e["reason"].split(":")[0]) for e in result.excluded] == [
+        (1, "crashes"),
+        (2, "fails the official examples"),
+        (3, "does not load"),
+    ]
+
+
+def test_a_second_source_costing_over_a_fifth_of_the_tests_is_ignored():
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], second=[_wrong_on(3, 4, 5)])
+    assert (result.usable, len(result.tests), result.removed) == (1, 10, [])
+    assert result.excluded == [
+        {"solution": 1, "reason": "would leave 7 of the 10 tests kept without it"}
+    ]
+
+
+def test_a_second_source_never_meets_a_checker_mode():
+    forced = {"comparison": {"mode": "checker", "checker": "two-sum"}, "reason": "any answer"}
+    result = clean(TWO_SUM_SIGNATURE, _ten_tests(), [GOOD], forced=forced, second=[GOOD])
+    assert result.comparison["mode"] == "checker"
+    assert result.usable == 1
+    assert result.excluded[0]["reason"].startswith("the problem needs a checker")
+
+
+def test_ordered_iterables_are_returned_as_lists():
+    code = (
+        "class Solution:\n    def twoSum(self, nums, target):\n"
+        "        return {0: 0, 1: 1}.values()\n"
+    )
+    gen = (
+        "class Solution:\n    def twoSum(self, nums, target):\n        return (i for i in (0, 1))\n"
+    )
+    tests = _ten_tests()[:1]
+    for solution in (code, gen):
+        assert run_solution(solution, TWO_SUM_SIGNATURE, tests)["results"][0]["output"] == [0, 1]
+    unordered = "class Solution:\n    def twoSum(self, nums, target):\n        return {0, 1}\n"
+    assert run_solution(unordered, TWO_SUM_SIGNATURE, tests)["results"][0]["status"] == "crash"
+
+
+def test_build_reports_the_excluded_walkccc_solutions(source: Path, tmp_path: Path):
+    report = build(
+        source,
+        tmp_path / "out",
+        solutions=lambda i: [GOOD] if i == 1 else [],
+        second=lambda i: [GOOD, CRASHING] if i == 1 else [],
+    )
+    excluded = report.to_json()["walkcccExcluded"]
+    assert [(p["id"], p["count"]) for p in excluded] == [(1, 1)]
+    assert excluded[0]["solutions"][0]["solution"] == 2
+    assert report.failing_solutions == []
