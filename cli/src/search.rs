@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::checkers;
 use crate::home;
 use crate::index::{self, Entry};
 use crate::problem::{self, Comparison};
@@ -68,7 +69,9 @@ pub fn filter<'a>(problems: &'a [Entry], filters: &Filters) -> Vec<&'a Entry> {
 /// A problem whose `problem.json` cannot be read stays visible: `test` reports that error.
 fn not_judged(data: &Path, entry: &Entry) -> bool {
     problem::load(&data.join("problems").join(&entry.folder))
-        .is_ok_and(|p| matches!(p.comparison, Comparison::Checker { .. }))
+        .is_ok_and(|p| {
+            matches!(&p.comparison, Comparison::Checker { checker } if !checkers::is_built_in(checker))
+        })
 }
 
 /// The problems to list: those passing the filters, without the unjudgeable ones unless `all`.
@@ -281,10 +284,15 @@ mod tests {
             r#"{ "mode": "unordered", "levels": 1 }"#,
             r#"{ "mode": "checker", "checker": "x" }"#,
         );
-        fs::write(problems.join("0089/problem.json"), checker).unwrap();
+        fs::write(problems.join("0089/problem.json"), &checker).unwrap();
+        // A problem whose checker is built in is judged, so it is always listed.
+        fs::create_dir_all(problems.join("0210")).unwrap();
+        let built_in = checker.replace(r#""checker": "x""#, r#""checker": "course-schedule-ii""#);
+        fs::write(problems.join("0210/problem.json"), built_in).unwrap();
         let all = vec![
             entry(1, "Two Sum", "easy", &[], &[]),
             entry(89, "Gray Code", "medium", &[], &[]),
+            entry(210, "Course Schedule II", "medium", &[], &[]),
         ];
         let shown = |all_flag| {
             let f = Filters {
@@ -296,8 +304,8 @@ mod tests {
                 .map(|e| e.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shown(false), [1]);
-        assert_eq!(shown(true), [1, 89]);
+        assert_eq!(shown(false), [1, 210]);
+        assert_eq!(shown(true), [1, 89, 210]);
         fs::remove_dir_all(&data).unwrap();
     }
 }

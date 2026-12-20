@@ -2,15 +2,23 @@
 
 use serde_json::Value;
 
+use crate::checkers;
 use crate::problem::{Comparison, Problem, Signature};
 
 /// True when `actual` matches `expected` under the problem's comparison mode.
 ///
-/// For design problems the mode applies to each operation's output. Errors for a
-/// `checker` mode, whose checkers are not built into the CLI yet.
-pub fn matches(problem: &Problem, expected: &Value, actual: &Value) -> Result<bool, String> {
+/// For design problems the mode applies to each operation's output. A `checker` mode is
+/// judged by the built-in checker of that name, which also reads the test `input`; errors
+/// when no such checker is built in.
+pub fn matches(
+    problem: &Problem,
+    input: &Value,
+    expected: &Value,
+    actual: &Value,
+) -> Result<bool, String> {
     if let Comparison::Checker { checker } = &problem.comparison {
-        return Err(format!("no checker named `{checker}` is built in yet"));
+        return checkers::check(checker, input, expected, actual)
+            .ok_or_else(|| format!("no checker named `{checker}` is built in yet"));
     }
     if matches!(problem.signature, Signature::Design { .. }) {
         return Ok(match (expected, actual) {
@@ -98,50 +106,87 @@ mod tests {
     #[test]
     fn exact_keeps_the_order() {
         let p = problem(Comparison::Exact, false);
-        assert!(matches(&p, &json!([0, 1]), &json!([0, 1])).unwrap());
-        assert!(!matches(&p, &json!([0, 1]), &json!([1, 0])).unwrap());
+        assert!(matches(&p, &Value::Null, &json!([0, 1]), &json!([0, 1])).unwrap());
+        assert!(!matches(&p, &Value::Null, &json!([0, 1]), &json!([1, 0])).unwrap());
     }
 
     #[test]
     fn unordered_frees_only_the_given_levels() {
         let one = problem(Comparison::Unordered { levels: 1 }, false);
-        assert!(matches(&one, &json!([0, 1]), &json!([1, 0])).unwrap());
-        assert!(!matches(&one, &json!([[1, 2], [3]]), &json!([[3], [2, 1]])).unwrap());
+        assert!(matches(&one, &Value::Null, &json!([0, 1]), &json!([1, 0])).unwrap());
+        assert!(!matches(
+            &one,
+            &Value::Null,
+            &json!([[1, 2], [3]]),
+            &json!([[3], [2, 1]])
+        )
+        .unwrap());
         let two = problem(Comparison::Unordered { levels: 2 }, false);
-        assert!(matches(&two, &json!([[1, 2], [3]]), &json!([[3], [2, 1]])).unwrap());
-        assert!(!matches(&two, &json!([[1, 2], [3]]), &json!([[3], [2, 2]])).unwrap());
+        assert!(matches(
+            &two,
+            &Value::Null,
+            &json!([[1, 2], [3]]),
+            &json!([[3], [2, 1]])
+        )
+        .unwrap());
+        assert!(!matches(
+            &two,
+            &Value::Null,
+            &json!([[1, 2], [3]]),
+            &json!([[3], [2, 2]])
+        )
+        .unwrap());
     }
 
     #[test]
     fn unordered_counts_duplicates() {
         let p = problem(Comparison::Unordered { levels: 1 }, false);
-        assert!(!matches(&p, &json!([1, 1, 2]), &json!([1, 2, 2])).unwrap());
+        assert!(!matches(&p, &Value::Null, &json!([1, 1, 2]), &json!([1, 2, 2])).unwrap());
     }
 
     #[test]
     fn float_uses_a_relative_tolerance() {
         let p = problem(Comparison::Float { tolerance: 1e-5 }, false);
-        assert!(matches(&p, &json!(2.5), &json!(2.500001)).unwrap());
-        assert!(!matches(&p, &json!(2.5), &json!(2.51)).unwrap());
-        assert!(matches(&p, &json!([1.0, 2]), &json!([1.0000001, 2])).unwrap());
-        assert!(!matches(&p, &json!([1.0, 2]), &json!([1.0, 3])).unwrap());
+        assert!(matches(&p, &Value::Null, &json!(2.5), &json!(2.500001)).unwrap());
+        assert!(!matches(&p, &Value::Null, &json!(2.5), &json!(2.51)).unwrap());
+        assert!(matches(&p, &Value::Null, &json!([1.0, 2]), &json!([1.0000001, 2])).unwrap());
+        assert!(!matches(&p, &Value::Null, &json!([1.0, 2]), &json!([1.0, 3])).unwrap());
     }
 
     #[test]
     fn design_outputs_are_compared_per_operation() {
         let p = problem(Comparison::Exact, true);
-        assert!(matches(&p, &json!([null, 1, -1]), &json!([null, 1, -1])).unwrap());
-        assert!(!matches(&p, &json!([null, 1, -1]), &json!([null, 1])).unwrap());
+        assert!(matches(
+            &p,
+            &Value::Null,
+            &json!([null, 1, -1]),
+            &json!([null, 1, -1])
+        )
+        .unwrap());
+        assert!(!matches(&p, &Value::Null, &json!([null, 1, -1]), &json!([null, 1])).unwrap());
     }
 
     #[test]
-    fn a_checker_mode_is_an_error() {
+    fn an_unknown_checker_is_an_error() {
         let p = problem(
             Comparison::Checker {
                 checker: "x".into(),
             },
             false,
         );
-        assert!(matches(&p, &json!(1), &json!(1)).is_err());
+        assert!(matches(&p, &Value::Null, &json!(1), &json!(1)).is_err());
+    }
+
+    #[test]
+    fn a_built_in_checker_reads_the_input() {
+        let p = problem(
+            Comparison::Checker {
+                checker: "gray-code".into(),
+            },
+            false,
+        );
+        let n = json!({"n": 1});
+        assert!(matches(&p, &n, &json!([0, 1]), &json!([0, 1])).unwrap());
+        assert!(!matches(&p, &n, &json!([0, 1]), &json!([1, 0])).unwrap());
     }
 }

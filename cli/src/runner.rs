@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::checkers;
 use crate::compare;
 use crate::docker::Docker;
 use crate::home;
@@ -167,7 +168,7 @@ pub fn judge(
             .get(i)
             .ok_or("the harness printed more results than there are tests")?;
         let got = parsed.get("output").cloned().unwrap_or(Value::Null);
-        if !compare::matches(problem, &case["output"], &got)? {
+        if !compare::matches(problem, &case["input"], &case["output"], &got)? {
             return Ok(Verdict::WrongAnswer {
                 test: i + 1,
                 tests: total,
@@ -366,7 +367,11 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
     .map_err(|e| format!("invalid {}: {e}", tests_path.display()))?;
     let limits = problem.limits.unwrap_or(DEFAULT_LIMITS);
     // No checker yet: nothing to compile or run, but the work is still kept.
-    let verdict = if let Comparison::Checker { checker } = &problem.comparison {
+    let missing = match &problem.comparison {
+        Comparison::Checker { checker } if !checkers::is_built_in(checker) => Some(checker),
+        _ => None,
+    };
+    let verdict = if let Some(checker) = missing {
         Verdict::NotJudged {
             checker: checker.clone(),
         }
@@ -430,6 +435,27 @@ mod tests {
 
     fn verdict(lines: &[&str], end: End) -> Verdict {
         judge(&two_sum(), &tests(), &run_of(lines, end), LIMITS).unwrap()
+    }
+
+    #[test]
+    fn a_built_in_checker_judges_the_output_from_the_input() {
+        let mut problem = two_sum();
+        problem.comparison = Comparison::Checker {
+            checker: "find-indices-with-index-and-value-difference-i".into(),
+        };
+        let tests = json!({"tests": [{
+            "input": {"nums": [5, 1, 4, 1], "indexDifference": 2, "valueDifference": 4},
+            "output": [0, 3],
+        }]});
+        let judged = |line: &str| judge(&problem, &tests, &run_of(&[line], End::Finished), LIMITS);
+        assert!(matches!(
+            judged(r#"{"test":0,"output":[3,0],"ns":1}"#),
+            Ok(Verdict::Accepted { .. })
+        ));
+        assert!(matches!(
+            judged(r#"{"test":0,"output":[0,1],"ns":1}"#),
+            Ok(Verdict::WrongAnswer { .. })
+        ));
     }
 
     const OK0: &str = r#"{"test":0,"output":[1,0],"ns":2000000}"#;
