@@ -11,6 +11,7 @@ The build executes code it did not write, so each run gets, as far as the platfo
 If no isolation is available the run is refused, never done unprotected.
 """
 
+import functools
 import os
 import resource
 import shutil
@@ -59,12 +60,25 @@ def _limits() -> None:
         resource.setrlimit(resource.RLIMIT_NPROC, (MAX_PROCESSES, MAX_PROCESSES))
 
 
+@functools.cache
+def _check_unshare(unshare: str) -> None:
+    """Fail loudly, with the reason, where namespaces are forbidden (containers, hardened kernels)."""
+    probe = subprocess.run(
+        [unshare, "--net", "--map-root-user", "true"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        raise SandboxUnavailable(
+            f"unshare cannot create a network namespace: {probe.stderr.strip()}"
+        )
+
+
 def _command(argv: list[str], work: str) -> list[str]:
     if sys.platform == "darwin":
         if not shutil.which("sandbox-exec"):
             raise SandboxUnavailable("sandbox-exec is missing")
         return ["sandbox-exec", "-p", _PROFILE.format(work=work), *argv]
     if sys.platform.startswith("linux") and (unshare := shutil.which("unshare")):
+        _check_unshare(unshare)
         return [unshare, "--net", "--map-root-user", *argv]
     raise SandboxUnavailable("needs sandbox-exec (macOS) or unshare (Linux)")
 
