@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::home;
 use crate::index::{self, Entry};
+use crate::language::{self, LANGUAGES};
 use crate::saves::civil;
 
 /// One line of `runs.jsonl`. Fields a run did not produce are `None`.
@@ -19,6 +20,8 @@ pub struct Attempt {
     /// Unix time in seconds.
     pub at: i64,
     pub verdict: String,
+    /// Short name of the language (`odin`); runs recorded before it was written have none.
+    pub language: Option<String>,
     /// Slowest test, in milliseconds (accepted runs only).
     pub max_ms: Option<f64>,
     /// Peak memory, in megabytes (accepted runs on a backend that measures it).
@@ -41,6 +44,7 @@ pub fn parse_runs(text: &str) -> Vec<Attempt> {
             Some(Attempt {
                 at: v["at"].as_i64()?,
                 verdict: v["verdict"].as_str()?.to_string(),
+                language: v["language"].as_str().map(str::to_string),
                 max_ms: v["maxMs"].as_f64(),
                 peak_mb: v["peakMb"].as_f64(),
                 limit_ms: v["limitMs"].as_u64(),
@@ -91,6 +95,26 @@ fn table(rows: &BTreeMap<String, (usize, usize)>, order: &[&str]) -> String {
         .collect()
 }
 
+/// Problems solved per language, in the order of [`LANGUAGES`], then unknown ids.
+fn language_table(solved: &BTreeMap<String, usize>) -> String {
+    let mut rows: Vec<(usize, String, usize)> = solved
+        .iter()
+        .map(|(id, count)| {
+            let position = LANGUAGES
+                .iter()
+                .position(|l| l.id == id)
+                .unwrap_or(LANGUAGES.len());
+            let name = language::by_id(id).map_or(id.clone(), |l| l.name.to_string());
+            (position, name, *count)
+        })
+        .collect();
+    rows.sort();
+    let width = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
+    rows.iter()
+        .map(|(_, name, count)| format!("  {name:<width$}  {count} solved\n"))
+        .collect()
+}
+
 /// The text of `whlah stats`; `now` is a Unix time in seconds.
 pub fn overview(home: &Path, entries: &[Entry], now: i64) -> String {
     let mut by_difficulty: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -98,9 +122,18 @@ pub fn overview(home: &Path, entries: &[Entry], now: i64) -> String {
     let mut unsolved = Vec::new();
     let mut days = BTreeSet::new();
     let mut solved = 0;
+    let mut by_language: BTreeMap<String, usize> = BTreeMap::new();
     for e in entries {
         let attempts = load_attempts(home, e.id);
         let done = attempts.iter().any(Attempt::accepted);
+        let languages: BTreeSet<&str> = attempts
+            .iter()
+            .filter(|a| a.accepted())
+            .filter_map(|a| a.language.as_deref())
+            .collect();
+        for id in languages {
+            *by_language.entry(id.to_string()).or_default() += 1;
+        }
         solved += usize::from(done);
         if !attempts.is_empty() && !done {
             unsolved.push((e, attempts.len()));
@@ -119,6 +152,10 @@ pub fn overview(home: &Path, entries: &[Entry], now: i64) -> String {
     out += &table(&by_difficulty, &["easy", "medium", "hard"]);
     out += "\nBy category\n";
     out += &table(&by_category, &[]);
+    if !by_language.is_empty() {
+        out += "\nBy language\n";
+        out += &language_table(&by_language);
+    }
     out += &format!("\nAttempted, not solved: {}\n", unsolved.len());
     for (e, count) in unsolved {
         let plural = if count == 1 { "" } else { "s" };
@@ -282,6 +319,22 @@ Attempted, not solved: 1
 Day streak: 3 days (UTC)
 ";
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn the_overview_counts_solved_problems_per_language() {
+        let lang = |at, verdict, id: &str| line(at, verdict, &format!(",\"language\":\"{id}\""));
+        let one = lang(NOW, "accepted", "odin") + &lang(NOW, "accepted", "rust");
+        let two = lang(NOW, "accepted", "odin") + &lang(NOW, "accepted", "odin");
+        let three = lang(NOW, "wrong-answer", "python");
+        let home = fixture("languages", &[(1, &one), (2, &two), (3, &three)]);
+        let text = overview(&home, &entries(), NOW);
+        fs::remove_dir_all(&home).unwrap();
+        assert!(
+            text.contains("\nBy language\n  Odin  2 solved\n  Rust  1 solved\n\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Python"));
     }
 
     #[test]

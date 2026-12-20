@@ -352,6 +352,16 @@ pub fn starter(problem: &Problem) -> Result<String, String> {
     Ok(out)
 }
 
+/// The Odin target of the container, which has the architecture of the host. Odin's own
+/// detection picks x86-64 in the arm64 image and fails at link time, so it is given explicitly.
+pub fn container_target() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "-target:linux_arm64"
+    } else {
+        "-target:linux_amd64"
+    }
+}
+
 /// The harness runtime shared by every problem: JSON conversion helpers that the
 /// generated `main` relies on. It goes next to the answer file and `main.odin`.
 pub const RUNTIME: &str = include_str!("../../adapters/odin/harness/runtime.odin");
