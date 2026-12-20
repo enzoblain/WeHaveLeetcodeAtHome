@@ -23,7 +23,7 @@ use crate::index;
 use crate::local::Local;
 use crate::odin;
 use crate::open;
-use crate::problem::{self, Limits, Problem};
+use crate::problem::{self, Comparison, Limits, Problem};
 use crate::saves;
 
 /// Limits of a problem whose `problem.json` has none (data built before limits existed).
@@ -111,6 +111,11 @@ pub enum Verdict {
     },
     CompileError {
         message: String,
+    },
+    /// The problem accepts any valid answer and its checker is not built in yet, so the
+    /// answer was saved but not run.
+    NotJudged {
+        checker: String,
     },
 }
 
@@ -320,6 +325,10 @@ pub fn render(verdict: &Verdict) -> String {
             message,
         } => format!("Runtime Error on test {test}/{tests}\n{}", indent(message)),
         Verdict::CompileError { message } => format!("Compile Error\n{}", indent(message)),
+        Verdict::NotJudged { checker } => format!(
+            "Not judged: this problem accepts any valid answer and its checker `{checker}` \
+             is not built in yet.\nYour code was saved and recorded in the history."
+        ),
     }
 }
 
@@ -355,11 +364,18 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
             .map_err(|e| format!("cannot read {}: {e}", tests_path.display()))?,
     )
     .map_err(|e| format!("invalid {}: {e}", tests_path.display()))?;
-    backend.prepare()?;
-    let build = home.join("build").join(n.to_string());
-    assemble(&build, &problem, &answer, &tests_path)?;
     let limits = problem.limits.unwrap_or(DEFAULT_LIMITS);
-    let verdict = execute(backend, &build, &problem, &tests, limits)?;
+    // No checker yet: nothing to compile or run, but the work is still kept.
+    let verdict = if let Comparison::Checker { checker } = &problem.comparison {
+        Verdict::NotJudged {
+            checker: checker.clone(),
+        }
+    } else {
+        backend.prepare()?;
+        let build = home.join("build").join(n.to_string());
+        assemble(&build, &problem, &answer, &tests_path)?;
+        execute(backend, &build, &problem, &tests, limits)?
+    };
     saves::record(
         home,
         n,
@@ -627,6 +643,43 @@ mod variants {
             "accepted" => root().join("adapters/odin/reference/0001-two-sum.odin"),
             other => root().join(format!("adapters/odin/variants/{other}.odin")),
         }
+    }
+
+    /// A backend that must never be used: a problem without a checker is not compiled.
+    struct Unused;
+    impl Backend for Unused {
+        fn prepare(&self) -> Result<(), String> {
+            panic!("prepare called")
+        }
+        fn compile(&self, _: &Path) -> Result<Compiled, String> {
+            panic!("compile called")
+        }
+        fn run(&self, _: &Path, _: Limits) -> Result<Run, String> {
+            panic!("run called")
+        }
+    }
+
+    #[test]
+    fn a_checker_problem_is_saved_and_recorded_but_not_judged() {
+        let (home, user) = setup("checker", &variant("accepted"));
+        let file = home.join("data/problems/0001-two-sum/problem.json");
+        let text = fs::read_to_string(&file).unwrap().replace(
+            r#"{ "mode": "unordered", "levels": 1 }"#,
+            r#"{ "mode": "checker", "checker": "any-order" }"#,
+        );
+        fs::write(&file, text).unwrap();
+        let verdict = test_in(&Unused, &home, &user, 1).unwrap();
+        assert_eq!(
+            verdict,
+            Verdict::NotJudged {
+                checker: "any-order".into()
+            }
+        );
+        assert!(render(&verdict).starts_with("Not judged"));
+        assert!(home.join("solutions/odin/0001-two-sum.odin").is_file());
+        let log = fs::read_to_string(home.join("history/1/runs.jsonl")).unwrap();
+        assert!(log.contains("\"not-judged\""));
+        fs::remove_dir_all(home.parent().unwrap()).unwrap();
     }
 
     /// Asserts the verdict of a variant and that the user folder still holds only the answer.

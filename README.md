@@ -15,7 +15,7 @@ This project cleans those tests, stores every problem in one language-neutral fo
 | Command | What it does |
 |---|---|
 | `whlah fetch [--limit N]` | Build the local problem data into `~/.whlah/data/` (runs the pipeline; `--limit` converts only N problems) |
-| `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine |
+| `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine. Problems judged by a checker that is not built in yet are hidden unless `--all` (`random` too); `whlah test` saves them and says "Not judged" |
 | `whlah random --difficulty easy` | Pick a random problem, with the same filters as `search` |
 | `whlah show <n>` | Open the problem sheet in your editor |
 | `whlah open <n>` | Create the Odin starter file (`0001-two-sum.odin`) in the current folder, with the procedure to fill in; if you saved an answer before, it is restored instead. An existing file is never overwritten; one that differs from your last save is kept with a warning |
