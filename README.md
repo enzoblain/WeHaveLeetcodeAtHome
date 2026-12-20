@@ -16,7 +16,7 @@ Planned commands:
 
 | Command | What it does |
 |---|---|
-| `whlah fetch` | Build the local problem data |
+| `whlah fetch [--limit N]` | Build the local problem data into `~/.whlah/data/` (runs the pipeline; `--limit` converts only N problems) |
 | `whlah search --tag dp --difficulty medium` | Find problems by tag, category, difficulty or text |
 | `whlah random --difficulty easy` | Pick a problem |
 | `whlah show <n>` | Open the problem sheet in your editor |
@@ -46,7 +46,7 @@ Every problem has a language-neutral signature and JSON tests. Outputs are compa
 
 Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
 
-The data pipeline already runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) (downloaded once into `~/.whlah/cache/doocs/`) on every test and removes the tests on which a trusted solution crashes or disagrees; `--no-differential` skips this step.
+`whlah fetch` runs the pipeline for you from any folder: from `cli/`, `cargo install --path .` then `whlah fetch`. It needs [uv](https://docs.astral.sh/uv/) and finds the pipeline in the checkout the binary was built from (`WHLAH_PIPELINE` points elsewhere). `WHLAH_HOME` moves `~/.whlah`. The pipeline also runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) (downloaded once into `~/.whlah/cache/doocs/`) on every test and removes the tests on which a trusted solution crashes or disagrees; `--no-differential` skips this step.
 
 ## Project structure
 
