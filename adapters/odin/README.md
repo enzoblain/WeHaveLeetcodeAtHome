@@ -118,7 +118,7 @@ A test gets the `limits` of `problem.json`, calibrated by the pipeline (a proble
 | Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (status 137) |
 | Runtime Error | the program crashes (failed bounds check, assertion, stack overflow) or stops early; shows its message |
 | Compile Error | the answer does not compile |
-| Not judged | the problem's `checker` comparison mode has no built-in checker; the code is still saved and recorded, and `search` / `random` hide such problems unless `--all` |
+| Not judged | the problem's `checker` comparison mode has no built-in checker; the code is still saved and recorded, and `list` / `random` hide such problems unless `--all` |
 
 Problems whose `comparison` is a `checker` are judged by checkers built into the CLI (`cli/src/checkers.rs`), which check the output against the input instead of a fixed expected value.
 
