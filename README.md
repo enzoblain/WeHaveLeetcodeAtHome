@@ -65,4 +65,4 @@ See [docs/roadmap.md](docs/roadmap.md). Next after the first version: editor int
 
 ## License
 
-To be decided.
+Released under the [MIT License](LICENSE).
