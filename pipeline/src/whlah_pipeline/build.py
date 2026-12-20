@@ -15,6 +15,7 @@ from .constraints import build_validator
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
+from .manual import manual_validator
 from .signature import Unconvertible, parse_signature
 from .values import parse_tests
 
@@ -36,6 +37,7 @@ class Report:
     needs_checker: list[dict] = field(default_factory=list)
     failing_solutions: list[dict] = field(default_factory=list)
     with_validator: int = 0
+    with_manual_validator: int = 0
     constraints_rejected: list[dict] = field(default_factory=list)
     constraints_unread: list[dict] = field(default_factory=list)
     constraints_discarded: list[dict] = field(default_factory=list)
@@ -56,6 +58,7 @@ class Report:
             "needsChecker": self.needs_checker,
             "failingSolutions": self.failing_solutions,
             "withValidator": self.with_validator,
+            "withManualValidator": self.with_manual_validator,
             "constraintsRejected": self.constraints_rejected,
             "constraintsUnread": self.constraints_unread,
             "constraintsDiscarded": self.constraints_discarded,
@@ -148,11 +151,18 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
     report.constraint_lines_unread += parsed.unread_lines
     if parsed.discarded:
         report.constraints_discarded.append(entry | {"clauses": parsed.discarded})
-    if parsed.validator is None:
-        report.constraints_unread.append(entry | {"reason": parsed.unreadable})
-        return
+    validator = parsed.validator
+    if validator is None:
+        # The parser could not read the section: fall back on the hand-written clauses.
+        validator, dropped = manual_validator(problem["id"], examples)
+        if dropped:
+            report.constraints_discarded.append(entry | {"clauses": dropped, "manual": True})
+        if validator is None:
+            report.constraints_unread.append(entry | {"reason": parsed.unreadable})
+            return
+        report.with_manual_validator += 1
     report.with_validator += 1
-    kept, rejected = apply_constraints(parsed.validator, tests["tests"])
+    kept, rejected = apply_constraints(validator, tests["tests"])
     if rejected:
         tests["tests"] = kept
         report.constraints_rejected.append(
