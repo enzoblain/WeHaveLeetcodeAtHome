@@ -14,6 +14,7 @@ from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
 from whlah_pipeline.limits import DEFAULT, Limits, calibrate
 from whlah_pipeline.signature import Unconvertible, parse_signature
+from whlah_pipeline.unencodable import constant_output
 
 TWO_SUM = (
     "class Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        "
@@ -125,7 +126,13 @@ def test_build_writes_valid_folders_and_reports(source: Path, tmp_path: Path):
     assert report.dropped_tests[0]["count"] == 2
     index = json.loads((out / "index.json").read_text())
     assert [p["folder"] for p in index["problems"]] == folders
-    assert json.loads((out / "report.json").read_text())["converted"] == 3
+    written = json.loads((out / "report.json").read_text())
+    assert written["converted"] == 3
+    # Both Two Sum tests of the fixture expect [0, 1], and nothing explains it.
+    assert [(c["slug"], c["count"], c["output"]) for c in written["constantOutput"]] == [
+        ("two-sum", 2, [0, 1])
+    ]
+    assert written["constantOutput"][0]["reason"].startswith("not explained")
 
 
 def test_limit_counts_converted_problems(source: Path, tmp_path: Path):
@@ -462,3 +469,19 @@ def test_unencodable_problems_are_rejected(qid):
     )
     with pytest.raises(Unconvertible, match=r"\w"):
         convert(rec)
+
+
+@pytest.mark.parametrize("qid", [877, 2396])
+def test_known_constant_answers_are_explained(qid):
+    tests = [{"input": {"n": n}, "output": qid == 877} for n in range(4, 8)]
+    entry = constant_output({"id": qid, "slug": "x"}, tests)
+    assert entry is not None
+    assert entry["count"] == 4 and entry["output"] == (qid == 877)
+    assert not entry["reason"].startswith("not explained")
+
+
+def test_varied_or_single_outputs_are_not_constant():
+    problem = {"id": 1, "slug": "x"}
+    assert constant_output(problem, [{"input": {}, "output": [1]}]) is None
+    varied = [{"input": {}, "output": [1, 2]}, {"input": {}, "output": [2, 1]}]
+    assert constant_output(problem, varied) is None

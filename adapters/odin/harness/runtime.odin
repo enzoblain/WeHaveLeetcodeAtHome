@@ -9,6 +9,7 @@ import "base:intrinsics"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
+import "core:mem/tlsf"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -62,11 +63,14 @@ whlah_load :: proc() -> json.Array {
 // any memory limit anyway.
 WHLAH_ARENA_BYTES :: 4 << 30
 
-// The memory of one test: a bump arena over an anonymous mapping. Unmapping it
-// gives every page back to the system, the solution's leaks included.
+// The memory of one test: a TLSF heap over an anonymous mapping. Memory freed
+// during the test is reused, as with the default heap (a bump arena never
+// reuses it, so an answer that makes and deletes temporary slices in a loop
+// would run out); unmapping the region after the test gives every page back to
+// the system, the solution's leaks included.
 Whlah_Arena :: struct {
 	region: []byte,
-	arena:  mem.Arena,
+	heap:   tlsf.Allocator,
 }
 
 // Starts the memory accounting of one test: maps its arena (the caller makes
@@ -83,8 +87,11 @@ whlah_begin_test :: proc(a: ^Whlah_Arena) {
 		base := posix.mmap(nil, uint(size), {.READ, .WRITE}, {.ANONYMOUS, .PRIVATE})
 		if base != posix.MAP_FAILED {
 			a.region = ([^]byte)(base)[:size]
-			mem.arena_init(&a.arena, a.region)
-			break
+			if tlsf.init_from_buffer(&a.heap, a.region) == .None {
+				break
+			}
+			posix.munmap(base, uint(size))
+			a.region = nil
 		}
 		size /= 2
 	}
@@ -99,7 +106,7 @@ whlah_begin_test :: proc(a: ^Whlah_Arena) {
 }
 
 whlah_arena_allocator :: proc(a: ^Whlah_Arena) -> mem.Allocator {
-	return mem.arena_allocator(&a.arena)
+	return tlsf.allocator(&a.heap)
 }
 
 // Releases the memory of the test.

@@ -748,6 +748,18 @@ mod variants {
                 assert!((8.0..20.0).contains(&mb), "peak {mb} MB is not per test");
             }
         });
+        // 1 GB made and deleted per call, 1 MB alive: freed memory is reused within a test.
+        check(backend, "churning", |v| {
+            let Verdict::Accepted {
+                tests: 4, peak_mb, ..
+            } = v
+            else {
+                panic!("{v:?}")
+            };
+            if let Some(mb) = peak_mb {
+                assert!(mb < 20.0, "peak {mb} MB: freed memory is not reused");
+            }
+        });
         check(backend, "wrong", |v| {
             let Verdict::WrongAnswer {
                 expected,

@@ -89,7 +89,7 @@ The built program takes the path of `tests.json` as its only argument and prints
 {"test":0,"output":[0,1],"ns":1200,"kb":3480}
 ```
 
-`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory of that test alone (`VmHWM`, reset before each test), present only on Linux, so inside the container. Each test runs in its own arena, unmapped afterwards, so memory a solution leaks in one test does not count in the next. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
+`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory of that test alone (`VmHWM`, reset before each test), present only on Linux, so inside the container. Each test runs in its own memory region, a TLSF heap over a mapping unmapped afterwards: memory freed during a test is reused, as with the default heap, and memory a solution leaks in one test does not count in the next. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
 
 The answer may print for debugging. Before the first test, `whlah_load` keeps a copy of the standard output for the result lines and points file descriptor 1 at stderr, so whatever the answer prints (`fmt.println`, libc `printf`) goes to stderr and never mixes with the results. The CLI keeps the last 64 KB of stderr and shows it only with a Runtime Error, where it comes before the crash message; with any other verdict it is dropped.
 
@@ -121,7 +121,7 @@ A test gets the `limits` of `problem.json`, calibrated by the pipeline (a proble
 
 `checker` comparison modes are not built into the CLI yet, so such problems stop with an error instead of a verdict.
 
-`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. `allocating.odin` leaks 8 MB per call and must still be accepted, with a peak of one test. A further one, `printing.odin`, is the reference solution with debug prints (one of them shaped like a result line) and must still be accepted. They are never shown to users.
+`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. `allocating.odin` leaks 8 MB per call and must still be accepted, with a peak of one test. `churning.odin` makes and deletes a 1 MB buffer 1024 times per call (1 GB in all, 1 MB alive) and must be accepted too, since freed memory is reused within a test. A further one, `printing.odin`, is the reference solution with debug prints (one of them shaped like a result line) and must still be accepted. They are never shown to users.
 
 ## Checking the signatures
 
