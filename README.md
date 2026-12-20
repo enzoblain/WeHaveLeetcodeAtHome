@@ -25,6 +25,16 @@ This project cleans those tests, stores every problem in one language-neutral fo
 | `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes`. `clean` and `reset` refuse a folder that `whlah fetch` has not marked (`.whlah-home`) or that contains your own home folder; run `whlah fetch` once in an older home to mark it |
 | `whlah stats [<n>]` | Without a number: problems solved out of the catalogue by difficulty and category, the problems solved in each language, attempted but unsolved problems, and the day streak (UTC days in a row, ending today or yesterday, with at least one `whlah test`). With a number: every attempt of that problem with its verdict, and for accepted runs the time and memory of the worst test with their percentage of the problem's limits. For Odin, memory is known only for runs in Docker; Python measures it with `tracemalloc` everywhere, Rust with a counting allocator, C++ with a counting `operator new`, Haskell from the RTS statistics and OCaml from the `Gc` statistics, everywhere. Reads `~/.whlah/history/` |
 
+### Global options and exit codes
+
+`--color auto|always|never` (default `auto`: colors only on a terminal, and not when `NO_COLOR` is set) colors the verdicts and errors. `whlah completions bash|zsh|fish` prints a completion script. Every command's `--help` ends with examples.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success, or the answer is Accepted |
+| 1 | Any other verdict (`whlah test`) |
+| 2 | Usage or system error |
+
 ## How it works
 
 ```mermaid
