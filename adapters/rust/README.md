@@ -1,0 +1,59 @@
+# Rust adapter
+
+How a neutral signature becomes Rust. The translation is done by the CLI (`cli/src/rust.rs`); this page is the contract the harness, the starter file and the user's answer share. Choose it with `--rust` on `open`, `test` and `close`.
+
+## Files
+
+`whlah open <n> --rust` writes one file in the current folder, named after the problem folder: `0001-two-sum.rs`. It looks like the LeetCode starter: the node definitions it uses, commented out, and `impl Solution` (or the design struct) whose methods are `todo!()`, so the file compiles as written. `whlah test <n>` copies it into the build folder next to the harness: `whlah_runtime.rs` (static) and `main.rs` (generated for the problem), which `include!`s the answer.
+
+## Names and types
+
+Method and parameter names are LeetCode's in snake case, as LeetCode writes them for Rust (`twoSum` → `two_sum`, `isValidBST` → `is_valid_bst`); a keyword becomes a raw identifier (`r#type`, `r#move`). Struct names are kept (`LRUCache`). The harness calls by position, so parameter names may be changed.
+
+| Neutral | Rust |
+|---|---|
+| `int` | `i64` (LeetCode uses `i32` for most problems; the neutral format does not tell `int` from `long`, and values above 2^53 must stay exact) |
+| `float` | `f64` |
+| `bool` | `bool` |
+| `string` | `String` |
+| `list<T>` | `Vec<T>` |
+| `ListNode` | `Option<Box<ListNode>>` (`None` for an empty list) |
+| `TreeNode` | `Option<Rc<RefCell<TreeNode>>>` (`None` for an empty tree) |
+| `void` | no result |
+
+`ListNode`, `TreeNode` (with `val: i64` and `new`), `Rc`, `RefCell` and, for function problems, `struct Solution` are given by the harness, as on LeetCode: the starter shows the node definitions in comments, and defining them again in the answer is an error. The answer is compiled in a module of its own, so its `use` lines never clash with the harness.
+
+## Problems
+
+- **Function**: `impl Solution` with one associated `pub fn`; the harness calls `Solution::name(...)` once per test.
+- **In place** (`mutates` in `problem.json`): the parameter to modify is `&mut T` (`nums1: &mut Vec<i64>`), as on LeetCode, and the method returns nothing; the harness reads that argument after the call.
+- **Design**: `struct Name {}` with `fn new(...) -> Self` and one method per operation. The starter has `&self`, as LeetCode does; change it to `&mut self` when the struct changes. The harness makes the struct for the first operation of a test and calls the methods in order (`null` in the output for `new` and the methods that return nothing).
+
+## The harness
+
+`harness/runtime.rs` is static (`rust::RUNTIME`): the node types, a small JSON reader (numbers keep their text, so integers stay exact) and writer, the counting allocator and the test loop. The generated `main.rs` includes it, puts the answer in a module, and adds `whlah_case`, which reads one test's arguments into the Rust types and calls the answer through `whlah_measure`. Only the standard library is used.
+
+- **Compile**: `rustc --edition 2021 -O -C debuginfo=0 --crate-name harness --remap-path-prefix=<src>/= <src>/main.rs -o <out>/harness`. Warnings are silenced; errors name the answer's file without the build folder (`0001-two-sum.rs:3:32`). A type error in the answer, or a signature changed so that the harness's call no longer fits, is a *Compile Error*.
+- **Run**: `<out>/harness <tests.json>` prints one JSON line per test, as the Odin harness does:
+
+```json
+{"test":0,"output":[0,1],"ns":1200,"kb":3}
+```
+
+`ns` is the time of the call alone (`Instant`), inputs being built before and the result written after. `kb` is the peak of the memory the answer allocated during that test, from a counting `#[global_allocator]` that wraps the system allocator: the peak is reset before each test and what was alive before (inputs, leaks of earlier tests) is subtracted, so tests do not add up; it is measured in Docker and with `--local` alike, and an answer that allocates nothing shows no peak. The Docker memory limit (or the resident-size check of `--local`) is still the one that gives Memory Limit Exceeded.
+
+Whatever the answer prints goes to stderr (file descriptor 1 is pointed there before the tests start; the results keep a copy of the real standard output), so it never mixes with the results; the CLI shows it only with a Runtime Error. A panic stops the program with status 1 and its message (`panicked at 0001-two-sum.rs:4:18: index out of bounds...`); a malformed tests file or an unknown operation exits with status 2. The answer runs in a thread with a 512 MB stack, so recursive answers on deep lists and trees work. `-O` turns integer overflow checks off, as in a release build.
+
+## Running in Docker
+
+The image is described by `Dockerfile`: the official `rust:1.92-slim-bookworm`, pinned by digest, with nothing added (its `gcc` links). The CLI builds it on first use and runs the compile and run containers with the same isolation and limits as Odin (see `adapters/odin/README.md`). With `--local`, `rustc` from the `PATH` is used (a recent stable release).
+
+## Tests
+
+`reference/` holds answers to 1 (Two Sum), 21 (lists), 88 (in place), 104 (trees), 146 (LRU Cache) and 2847 (integers above 2^53). `variants/` holds the wrong Two Sum answers (`wrong`, `slow`, `hungry`, `crashing`, `broken`), `printing.rs` (prints, still Accepted) and `lru-fifo.rs` (Wrong Answer on 146). They are never shown to users.
+
+```
+cargo test rust -- --ignored   # in cli/: needs rustc, Docker running and the data built by `whlah fetch`
+```
+
+`rust_gives_the_six_verdicts_in_docker` and `..._without_a_container` judge the variants; `rust_references_from_the_catalogue_*` open 1 and 146 with `--rust` and judge the references against the calibrated limits; `sampled_catalogue_starters_compile` type-checks (`rustc --emit=metadata`) the starter and harness of 150+ problems of the catalogue (lists, trees, design and every in-place problem included). The `rust` CI job runs them all but the two that need data.

@@ -14,6 +14,7 @@ mod open;
 mod problem;
 mod python;
 mod runner;
+mod rust;
 mod saves;
 mod search;
 mod show;

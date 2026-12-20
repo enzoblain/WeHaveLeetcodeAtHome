@@ -10,6 +10,7 @@ use std::path::Path;
 use crate::odin;
 use crate::problem::Problem;
 use crate::python;
+use crate::rust;
 
 /// The harness files of a problem, as `(file name, text)`.
 pub type HarnessFiles = Vec<(&'static str, String)>;
@@ -91,6 +92,13 @@ fn python_harness(problem: &Problem) -> Result<HarnessFiles, String> {
     Ok(vec![(python::HARNESS_FILE, python::harness(problem)?)])
 }
 
+fn rust_harness(problem: &Problem) -> Result<HarnessFiles, String> {
+    Ok(vec![
+        (rust::RUNTIME_FILE, rust::RUNTIME.to_string()),
+        (rust::MAIN_FILE, rust::harness(problem)?),
+    ])
+}
+
 fn compiled_program(out: &Path, tests: &Path) -> Vec<String> {
     vec![
         out.join("harness").display().to_string(),
@@ -120,7 +128,15 @@ pub static LANGUAGES: [Language; 6] = [
         id: "rust",
         flags: &["rust"],
         extension: "rs",
-        adapter: None,
+        adapter: Some(Adapter {
+            starter: rust::starter,
+            harness: rust_harness,
+            dockerfile: include_str!("../../adapters/rust/Dockerfile"),
+            compile: rust::compile,
+            run: compiled_program,
+            check: &["rustc", "--version"],
+            toolchain: "Rust (`rustc`)",
+        }),
     },
     Language {
         name: "Python",
@@ -255,10 +271,10 @@ mod tests {
 
     #[test]
     fn a_language_not_written_yet_says_so() {
-        let rust = by_id("rust").unwrap();
+        let cpp = by_id("cpp").unwrap();
         assert_eq!(
-            rust.adapter().err().as_deref(),
-            Some("Rust is not available yet")
+            cpp.adapter().err().as_deref(),
+            Some("C++ is not available yet")
         );
         assert!(default().adapter().is_ok());
     }
