@@ -530,6 +530,349 @@ MANUAL: dict[int, list[Clause]] = {
 }
 
 
+def _fair_swap_exists(alice: list, bob: list) -> bool:
+    gap = sum(alice) - sum(bob)
+    owned = set(bob)
+    return gap % 2 == 0 and any(x - gap // 2 in owned for x in alice)
+
+
+def _spread_possible(items: list) -> bool:
+    return not items or max(Counter(items).values()) <= (len(items) + 1) // 2
+
+
+def _groups_possible(sizes: list) -> bool:
+    return all(n % size == 0 for size, n in Counter(sizes).items())
+
+
+def _gardens(n: int, paths: list) -> bool:
+    degree = Counter(g for path in paths for g in path)
+    return all(a != b for a, b in paths) and all(d <= 3 for d in degree.values())
+
+
+def _letters_apart(text: str) -> bool:
+    return all(a != b or a == "?" for a, b in zip(text, text[1:], strict=False))
+
+
+def _tree(level_order: list | None) -> tuple[list, list, list] | None:
+    """Values and children (index or None) of a level-order tree; children follow parents.
+
+    None when values are left over once every node has its two child slots.
+    """
+    values, left, right = [], [], []
+    slots = iter(level_order or [])
+    root = next(slots, None)
+    if root is None:
+        return values, left, right
+    values.append(root)
+    left.append(None)
+    right.append(None)
+    parent = 0
+    while parent < len(values):
+        for side in (left, right):
+            value = next(slots, None)
+            if value is not None:
+                values.append(value)
+                left.append(None)
+                right.append(None)
+                side[parent] = len(values) - 1
+        parent += 1
+    return (values, left, right) if all(v is None for v in slots) else None
+
+
+def _inorder(level_order: list | None) -> list | None:
+    tree = _tree(level_order)
+    if tree is None:
+        return None
+    values, left, right = tree
+    out, stack, node = [], [], 0 if values else None
+    while node is not None or stack:
+        while node is not None:
+            stack.append(node)
+            node = left[node]
+        node = stack.pop()
+        out.append(values[node])
+        node = right[node]
+    return out
+
+
+def _bst(level_order: list | None) -> bool:
+    values = _inorder(level_order)
+    return values is not None and all(a < b for a, b in zip(values, values[1:], strict=False))
+
+
+def _pre_post(preorder: list, postorder: list) -> bool:
+    """Whether some binary tree of distinct values has these preorder and postorder."""
+    if sorted(preorder) != sorted(postorder) or len(set(preorder)) != len(preorder):
+        return False
+    if not preorder:
+        return True
+    if preorder[0] != postorder[-1]:
+        return False
+    if len(preorder) == 1:
+        return True
+    size = postorder.index(preorder[1]) + 1
+    return _pre_post(preorder[1 : size + 1], postorder[:size]) and _pre_post(
+        preorder[size + 1 :], postorder[size:-1]
+    )
+
+
+def _subset_sums(items: list) -> list:
+    sums = [0]
+    for x in items:
+        sums += [s + x for s in sums]
+    return sorted(sums)
+
+
+def _recover_from_sums(n: int, sums: list) -> bool:
+    """Whether `sums` are the subset sums of some n integers (the usual peeling algorithm)."""
+    if len(sums) != 2**n:
+        return False
+    rest, found = sorted(sums), []
+    while len(rest) > 1:
+        gap = rest[1] - rest[0]
+        left = Counter(rest)
+        without, shifted = [], []
+        for x in rest:
+            if not left[x]:
+                continue
+            left[x] -= 1
+            if not left[x + gap]:
+                return False
+            left[x + gap] -= 1
+            without.append(x)
+            shifted.append(x + gap)
+        if 0 in without:
+            found.append(gap)
+            rest = without
+        else:
+            found.append(-gap)
+            rest = shifted
+    return _subset_sums(found) == sorted(sums)
+
+
+def _euler_path(pairs: list) -> bool:
+    """Whether the directed pairs chain into one path using each pair once."""
+    balance: Counter = Counter()
+    links: dict = {}
+    for a, b in pairs:
+        balance[a] += 1
+        balance[b] -= 1
+        links.setdefault(a, set()).add(b)
+        links.setdefault(b, set()).add(a)
+    if sorted(v for v in balance.values() if v) not in ([], [-1, 1]):
+        return False
+    start = next(iter(links), None)
+    seen, stack = {start}, [start]
+    while stack:
+        for nxt in links.get(stack.pop(), ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return start is None or len(seen) == len(links)
+
+
+def _recoverable(nums: list) -> bool:
+    """Whether nums splits into pairs (x - k, x + k) for one k > 0."""
+    nums = sorted(nums)
+    for gap in sorted({high - nums[0] for high in nums[1:]}):
+        if gap <= 0 or gap % 2:
+            continue
+        left = Counter(nums)
+        for x in nums:
+            if left[x] and left[x + gap]:
+                left[x] -= 1
+                left[x + gap] -= 1
+            elif left[x]:
+                break
+        else:
+            return True
+    return False
+
+
+def _grid_layout(n: int, edges: list) -> bool:
+    """Whether the graph is a grid: from a corner and its nearest corner, the BFS distances give
+    each node's cell, which must then match the edges exactly."""
+    links = [set() for _ in range(n)]
+    for a, b in edges:
+        links[a].add(b)
+        links[b].add(a)
+
+    def distances(start: int) -> list:
+        far, queue = [-1] * n, [start]
+        far[start] = 0
+        for node in queue:
+            for nxt in links[node]:
+                if far[nxt] < 0:
+                    far[nxt] = far[node] + 1
+                    queue.append(nxt)
+        return far
+
+    corner = min(range(n), key=lambda v: len(links[v]))
+    from_corner = distances(corner)
+    if len(links[corner]) <= 1:
+        cells = {v: (0, d) for v, d in enumerate(from_corner)}
+    else:
+        others = [v for v in range(n) if len(links[v]) == 2 and v != corner]
+        if not others:
+            return False
+        other = min(others, key=lambda v: from_corner[v])
+        width = from_corner[other] + 1
+        from_other = distances(other)
+        cells = {}
+        for v in range(n):
+            row2, col2 = (
+                from_corner[v] + from_other[v] - (width - 1),
+                from_corner[v] - from_other[v],
+            )
+            cells[v] = (row2 // 2, (col2 + width - 1) // 2) if row2 % 2 == 0 else None
+    if -1 in from_corner or None in cells.values() or len(set(cells.values())) != n:
+        return False
+    at = {cell: v for v, cell in cells.items()}
+    touching = {
+        frozenset((v, at[(row + dr, col + dc)]))
+        for v, (row, col) in cells.items()
+        for dr, dc in ((0, 1), (1, 0))
+        if (row + dr, col + dc) in at
+    }
+    return touching == {frozenset(e) for e in edges}
+
+
+def _complete(level_order: list | None) -> bool:
+    """Whether a level-order tree is complete: every level full but the last, filled from the
+    left, so no node follows a missing one in breadth-first order."""
+    tree = _tree(level_order)
+    if tree is None:
+        return False
+    _, left, right = tree
+    slots = [child is not None for pair in zip(left, right, strict=True) for child in pair]
+    while slots and not slots[-1]:
+        slots.pop()
+    return all(slots)
+
+
+def _set_mismatch(nums: list) -> bool:
+    """1..n with one value repeated in place of one missing value."""
+    counts = Counter(nums)
+    return _ints(nums, 1, len(nums)) and sorted(counts.values()) == [1] * (len(nums) - 2) + [2]
+
+
+def _n_repeated(nums: list) -> bool:
+    """2n values: n + 1 distinct ones, one of them n times."""
+    counts = Counter(nums)
+    half = len(nums) // 2
+    return len(nums) % 2 == 0 and len(counts) == half + 1 and max(counts.values()) == half
+
+
+def _progression_minus_one(arr: list) -> bool:
+    """An arithmetic progression with one value, neither the first nor the last, removed."""
+    total = arr[-1] - arr[0] if len(arr) >= 3 else None
+    if total is None or total % len(arr):
+        return False
+    step = total // len(arr)
+    gaps = [b - a for a, b in zip(arr, arr[1:], strict=False)]
+    if step == 0:
+        return not any(gaps)
+    return sorted(gaps) == sorted([step] * (len(gaps) - 1) + [2 * step])
+
+
+def _goal_command(text: str) -> bool:
+    return re.fullmatch(r"(?:G|\(\)|\(al\))+", text) is not None
+
+
+def _nested_parentheses(text: str) -> bool:
+    return re.fullmatch(r"[a-z()]*", text) is not None and _balanced(text)
+
+
+# Guarantees a statement gives on top of its bounds, often that a valid answer exists. A
+# checker relies on them, so they apply whether or not the Constraints section was parsed.
+PROMISES: dict[int, list[Clause]] = {
+    888: [
+        ("a fair swap exists", lambda i: _fair_swap_exists(i["aliceSizes"], i["bobSizes"])),
+    ],
+    922: [
+        (
+            "half of nums is even",
+            lambda i: 2 * sum(x % 2 == 0 for x in i["nums"]) == len(i["nums"]),
+        ),
+    ],
+    969: [
+        (
+            "arr is a permutation of 1..n",
+            lambda i: sorted(i["arr"]) == list(range(1, len(i["arr"]) + 1)),
+        ),
+    ],
+    984: [
+        (
+            "max(a, b) <= 2 * (min(a, b) + 1)",
+            lambda i: max(i["a"], i["b"]) <= 2 * min(i["a"], i["b"]) + 2,
+        )
+    ],
+    1042: [("no self path, at most 3 paths per garden", lambda i: _gardens(i["n"], i["paths"]))],
+    1054: [
+        (
+            "an arrangement without equal neighbours exists",
+            lambda i: _spread_possible(i["barcodes"]),
+        )
+    ],
+    1282: [("a valid grouping exists", lambda i: _groups_possible(i["groupSizes"]))],
+    1576: [("no two equal letters are adjacent", lambda i: _letters_apart(i["s"]))],
+    1968: [("nums are distinct", lambda i: len(set(i["nums"])) == len(i["nums"]))],
+    701: [
+        (
+            "root is a binary search tree without val",
+            lambda i: _bst(i["root"]) and i["val"] not in _nodes(i["root"]),
+        )
+    ],
+    889: [
+        (
+            "preorder and postorder are traversals of one tree",
+            lambda i: _pre_post(i["preorder"], i["postorder"]),
+        )
+    ],
+    1382: [
+        (
+            "root is a binary search tree",
+            lambda i: (values := _inorder(i["root"])) is not None and _sorted(values),
+        )
+    ],
+    1982: [
+        ("sums are the subset sums of n integers", lambda i: _recover_from_sums(i["n"], i["sums"]))
+    ],
+    2097: [("a valid arrangement exists", lambda i: _euler_path(i["pairs"]))],
+    2122: [("a valid original array exists", lambda i: _recoverable(i["nums"]))],
+    3311: [("the edges form a grid", lambda i: _grid_layout(i["n"], i["edges"]))],
+    # Promises that make the answer unique: tests breaking them split the doocs solutions.
+    151: [
+        ("s has letters, digits and spaces", lambda i: re.fullmatch(r"[A-Za-z0-9 ]+", i["s"])),
+        ("s has at least one word", lambda i: i["s"].strip()),
+    ],
+    222: [("the tree is complete", lambda i: _complete(i["root"]))],
+    742: [
+        (
+            "root is a tree of unique values holding k",
+            lambda i: (
+                _tree(i["root"]) is not None
+                and len(set(_nodes(i["root"]))) == len(_nodes(i["root"]))
+                and i["k"] in _nodes(i["root"])
+            ),
+        )
+    ],
+    645: [("nums is 1..n with one value repeated", lambda i: _set_mismatch(i["nums"]))],
+    779: [
+        ("1 <= n <= 30", lambda i: _between(i["n"], 1, 30)),
+        ("1 <= k <= 2**(n - 1)", lambda i: _between(i["k"], 1, 2 ** (i["n"] - 1))),
+    ],
+    961: [("n + 1 values, one of them n times", lambda i: _n_repeated(i["nums"]))],
+    1190: [
+        ("s has lowercase letters and balanced parentheses", lambda i: _nested_parentheses(i["s"]))
+    ],
+    1228: [
+        ("arr is a progression missing one inner value", lambda i: _progression_minus_one(i["arr"]))
+    ],
+    1678: [("command is made of G, () and (al)", lambda i: _goal_command(i["command"]))],
+}
+
+
 @dataclass
 class HandClause:
     """A hand-written clause, with the interface of `constraints.Clause`."""
@@ -549,8 +892,12 @@ def manual_validator(problem_id: int, examples: list[dict]) -> tuple[Validator |
     in `constraints.build_validator`. Returns (None, dropped) when the problem has no
     hand-written clause left.
     """
+    return _validator(MANUAL.get(problem_id, []), examples)
+
+
+def _validator(clauses: list[Clause], examples: list[dict]) -> tuple[Validator | None, list[str]]:
     kept, dropped = [], []
-    for text, check in MANUAL.get(problem_id, []):
+    for text, check in clauses:
         clause = HandClause(text, check)
         try:
             accepted = all(clause.holds(e["input"]) for e in examples)
@@ -559,3 +906,11 @@ def manual_validator(problem_id: int, examples: list[dict]) -> tuple[Validator |
         (kept if accepted else dropped).append(clause)
     validator = Validator(kept) if kept else None
     return validator, [c.text for c in dropped]
+
+
+def promise_validator(problem_id: int, examples: list[dict]) -> tuple[Validator | None, list[str]]:
+    """The validator of the promises of `problem_id` (see PROMISES) and the clauses dropped.
+
+    Clauses are dropped as in `manual_validator`; (None, dropped) when none is left.
+    """
+    return _validator(PROMISES.get(problem_id, []), examples)

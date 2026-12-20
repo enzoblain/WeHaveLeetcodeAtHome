@@ -1,6 +1,7 @@
-"""Command line of the pipeline: `pipeline build`."""
+"""Command line of the pipeline: `pipeline build` and `pipeline outputs`."""
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ from .build import build
 from .dataset import download
 from .doocs import download as download_doocs
 from .doocs import load_solutions
+from .outputs import checker_outputs
 
 
 def _home() -> Path:
@@ -31,7 +33,21 @@ def main(argv: list[str] | None = None) -> int:
     cmd.add_argument(
         "--no-differential", action="store_true", help="skip the cleaning with doocs solutions"
     )
+    out_cmd = sub.add_parser(
+        "outputs", help="run the doocs solutions of the checker problems and save their outputs"
+    )
+    out_cmd.add_argument("--data", type=Path, help="data folder (default: $WHLAH_HOME/data)")
+    out_cmd.add_argument(
+        "--doocs",
+        type=Path,
+        help="folder of the doocs solutions (default: $WHLAH_HOME/cache/doocs)",
+    )
+    out_cmd.add_argument(
+        "--out", type=Path, help="output file (default: <data>/checker-outputs.json)"
+    )
     args = parser.parse_args(argv)
+    if args.command == "outputs":
+        return _outputs(args)
 
     source = args.source or _home() / "cache"
     out = args.out or _home() / "data"
@@ -68,6 +84,11 @@ def main(argv: list[str] | None = None) -> int:
         f"the constraints in {len(report.constraints_rejected)} problems; "
         f"{len(report.constraints_unread)} problems have constraints the parser could not read"
     )
+    print(
+        f"{sum(p['count'] for p in report.uniqueness_dropped)} tests broke the uniqueness "
+        f"their statement promises in {len(report.uniqueness_dropped)} problems; "
+        f"{len(report.uniqueness_unchecked)} promises are not checked"
+    )
     modes = ", ".join(f"{count} {mode}" for mode, count in sorted(report.modes.items()))
     print(f"comparison modes: {modes or 'none'}")
     print(
@@ -75,6 +96,18 @@ def main(argv: list[str] | None = None) -> int:
         f"{len(report.failing_solutions)} problems keep failing doocs solutions"
     )
     print(f"details in {out / 'report.json'}")
+    return 0
+
+
+def _outputs(args: argparse.Namespace) -> int:
+    data = args.data or _home() / "data"
+    doocs = args.doocs or _home() / "cache" / "doocs"
+    download_doocs(doocs)
+    out = args.out or data / "checker-outputs.json"
+    result = checker_outputs(data, lambda problem_id: load_solutions(doocs, problem_id))
+    out.write_text(json.dumps(result))
+    runs = sum(len(p["solutions"]) for p in result["problems"])
+    print(f"{runs} doocs solutions of {len(result['problems'])} checker problems run; see {out}")
     return 0
 
 

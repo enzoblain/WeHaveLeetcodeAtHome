@@ -1,5 +1,6 @@
 //! The `whlah` command line.
 
+mod checkers;
 mod clean;
 mod compare;
 mod docker;
@@ -42,6 +43,9 @@ struct FilterArgs {
     /// Keep problems whose title, slug or number contains this text
     #[arg(long)]
     text: Option<String>,
+    /// Also keep problems that cannot be judged yet (their checker is not built in)
+    #[arg(long)]
+    all: bool,
 }
 
 impl From<FilterArgs> for search::Filters {
@@ -51,6 +55,7 @@ impl From<FilterArgs> for search::Filters {
             category: a.category,
             difficulty: a.difficulty,
             text: a.text,
+            all: a.all,
         }
     }
 }

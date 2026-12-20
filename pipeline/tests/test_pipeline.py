@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from whlah_pipeline.build import build
+from whlah_pipeline.build import build, convert
 from whlah_pipeline.cli import main
 from whlah_pipeline.comparison import detect, lenient, matches
 from whlah_pipeline.differential import clean, run_solution
@@ -14,6 +14,7 @@ from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
 from whlah_pipeline.limits import DEFAULT, Limits, calibrate
 from whlah_pipeline.signature import Unconvertible, parse_signature
+from whlah_pipeline.unencodable import constant_output
 
 TWO_SUM = (
     "class Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        "
@@ -125,7 +126,13 @@ def test_build_writes_valid_folders_and_reports(source: Path, tmp_path: Path):
     assert report.dropped_tests[0]["count"] == 2
     index = json.loads((out / "index.json").read_text())
     assert [p["folder"] for p in index["problems"]] == folders
-    assert json.loads((out / "report.json").read_text())["converted"] == 3
+    written = json.loads((out / "report.json").read_text())
+    assert written["converted"] == 3
+    # Both Two Sum tests of the fixture expect [0, 1], and nothing explains it.
+    assert [(c["slug"], c["count"], c["output"]) for c in written["constantOutput"]] == [
+        ("two-sum", 2, [0, 1])
+    ]
+    assert written["constantOutput"][0]["reason"].startswith("not explained")
 
 
 def test_limit_counts_converted_problems(source: Path, tmp_path: Path):
@@ -165,6 +172,18 @@ def test_examples_are_parsed_and_merged():
     ]
     existing = [{"input": examples[1]["input"], "output": False}, {"input": {}, "output": True}]
     assert merge_examples(existing, examples) == [*examples, existing[1]]
+
+
+def test_broken_official_examples_are_skipped():
+    sig = parse_signature(
+        "class Solution:\n    def getFood(self, grid: List[List[str]]) -> int:\n   ",
+        "Solution().getFood",
+    )
+    blocks = [f'Example {n}:\n\nInput: grid = [["*"]]\nOutput: {n}\n\n' for n in range(1, 5)]
+    statement = "Intro\n\n" + "".join(blocks)
+    assert [e["output"] for e in parse_examples(statement, sig)] == [1, 2, 3, 4]
+    assert [e["output"] for e in parse_examples(statement, sig, 1730)] == [1, 2, 3]
+    assert parse_examples(statement, sig, 591) == []
 
 
 GOOD = "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]\n"
@@ -294,6 +313,11 @@ def test_python_solutions_are_read_from_the_python_tabs():
         "```python\nB = 2\n```\n\n#### Java\n\n```java\nC\n```\n\n<!-- tabs:end -->\n"
     )
     assert python_solutions(readme) == ["A = 1\n", "B = 2\n"]
+
+
+def test_empty_python_blocks_are_no_solution():
+    readme = "#### Python3\n\n```python\n\n```\n\n<!-- tabs:end -->\n"
+    assert python_solutions(readme) == []
 
 
 def test_build_removes_tests_with_doocs_solutions(source: Path, tmp_path: Path):
@@ -433,3 +457,31 @@ def test_the_runner_measures_time_and_memory():
     result = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])
     assert result["results"][0]["ms"] >= 0
     assert result["peakKb"] >= 0
+
+
+@pytest.mark.parametrize("qid", [141, 160, 278])
+def test_unencodable_problems_are_rejected(qid):
+    rec = record(
+        qid,
+        "x",
+        "class Solution:\n    def f(self, n: int) -> bool:\n        ",
+        "def check(candidate):\n    assert candidate(n = 1) == False\n",
+    )
+    with pytest.raises(Unconvertible, match=r"\w"):
+        convert(rec)
+
+
+@pytest.mark.parametrize("qid", [877, 2396])
+def test_known_constant_answers_are_explained(qid):
+    tests = [{"input": {"n": n}, "output": qid == 877} for n in range(4, 8)]
+    entry = constant_output({"id": qid, "slug": "x"}, tests)
+    assert entry is not None
+    assert entry["count"] == 4 and entry["output"] == (qid == 877)
+    assert not entry["reason"].startswith("not explained")
+
+
+def test_varied_or_single_outputs_are_not_constant():
+    problem = {"id": 1, "slug": "x"}
+    assert constant_output(problem, [{"input": {}, "output": [1]}]) is None
+    varied = [{"input": {}, "output": [1, 2]}, {"input": {}, "output": [2, 1]}]
+    assert constant_output(problem, varied) is None

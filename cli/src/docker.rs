@@ -119,6 +119,16 @@ fn mount(host: &Path, container: &str, read_only: bool) -> String {
     format!("{}:{container}{suffix}", host.display())
 }
 
+/// The Odin target of the container, which has the architecture of the host. Odin's own
+/// detection picks x86-64 in the arm64 image and fails at link time, so it is given explicitly.
+fn container_target() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "-target:linux_arm64"
+    } else {
+        "-target:linux_amd64"
+    }
+}
+
 impl Backend for Docker {
     fn prepare(&self) -> Result<(), String> {
         check_daemon()?;
@@ -161,6 +171,7 @@ impl Backend for Docker {
             "build",
             "/work/src",
             "-out:/work/out/harness",
+            container_target(),
         ])
         .output()
         .map_err(|e| format!("cannot run `docker`: {e}"))?;

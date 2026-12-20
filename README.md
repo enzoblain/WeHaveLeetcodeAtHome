@@ -15,14 +15,14 @@ This project cleans those tests, stores every problem in one language-neutral fo
 | Command | What it does |
 |---|---|
 | `whlah fetch [--limit N]` | Build the local problem data into `~/.whlah/data/` (runs the pipeline; `--limit` converts only N problems) |
-| `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine |
+| `whlah search --tag dp --difficulty medium` | Find problems by `--tag` (`dp` = dynamic-programming), `--category`, `--difficulty` or `--text` (title, slug or number); filters combine. Problems that accept any valid answer are judged by a checker built into the CLI; those whose checker is not built in yet are hidden unless `--all` (`random` too); `whlah test` saves them and says "Not judged" |
 | `whlah random --difficulty easy` | Pick a random problem, with the same filters as `search` |
 | `whlah show <n>` | Open the problem sheet in your editor |
 | `whlah open <n>` | Create the Odin starter file (`0001-two-sum.odin`) in the current folder, with the procedure to fill in; if you saved an answer before, it is restored instead. An existing file is never overwritten; one that differs from your last save is kept with a warning |
 | `whlah close <n>` | Save your answer to `~/.whlah/solutions/odin/`, then remove it from the current folder |
 | `whlah test <n>` | Compile `0001-two-sum.odin` from the current folder and run every test in a Docker container (no network, bounded CPU and memory), then print the verdict: Accepted, Wrong Answer (with input, expected and got), Time Limit Exceeded, Memory Limit Exceeded, Runtime Error or Compile Error. Needs Docker running; the first run builds the image. `whlah test <n> --local` skips the container and uses the `odin` compiler on your machine: no isolation, and the time and memory limits are approximate. Files go to `~/.whlah/build/<n>/`, never to your folder; exit status 0 only when Accepted. What your answer prints is not judged: it is shown only with a Runtime Error. Every run saves your code to `~/.whlah/solutions/odin/`, adds a dated copy with its verdict to `~/.whlah/history/<n>/` and one line to `~/.whlah/history/<n>/runs.jsonl` |
 | `whlah clean [--all]` | Empty build files and caches (with `--all`, also the problem data); your answers and history are kept |
-| `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes` |
+| `whlah reset [--yes]` | Delete everything in `~/.whlah`, saved answers and history included; asks you to type `reset` unless `--yes`. `clean` and `reset` refuse a folder that `whlah fetch` has not marked (`.whlah-home`) or that contains your own home folder; run `whlah fetch` once in an older home to mark it |
 | `whlah stats [<n>]` | Without a number: problems solved out of the catalogue by difficulty and category, attempted but unsolved problems, and the day streak (UTC days in a row, ending today or yesterday, with at least one `whlah test`). With a number: every attempt of that problem with its verdict, and for accepted runs the time and memory of the worst test with their percentage of the problem's limits. Memory is known only for runs in Docker. Reads `~/.whlah/history/` |
 
 ## How it works
@@ -43,7 +43,7 @@ Every problem has a language-neutral signature and JSON tests. Outputs are compa
 
 Prerequisites, once the first components land: Rust, Python with [uv](https://docs.astral.sh/uv/), Docker and [Odin](https://odin-lang.org/).
 
-`whlah fetch` runs the pipeline for you from any folder: from `cli/`, `cargo install --path .` then `whlah fetch`. It needs [uv](https://docs.astral.sh/uv/) and finds the pipeline in the checkout the binary was built from (`WHLAH_PIPELINE` points elsewhere). `WHLAH_HOME` moves `~/.whlah`. The pipeline also runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) (downloaded once into `~/.whlah/cache/doocs/`) on every test and removes the tests on which a trusted solution crashes or disagrees; `--no-differential` skips this step. The same runs calibrate the limits written to each `problem.json`: 3 times the slowest test of the fastest trusted Python solution for time (1 to 10 seconds), 4 times its peak memory plus room for the parsed tests for memory (256 MB to 1 GB); problems without a trusted solution get 1000 ms and 256 MB.
+`whlah fetch` runs the pipeline for you from any folder: from `cli/`, `cargo install --path .` then `whlah fetch`. It needs [uv](https://docs.astral.sh/uv/) and finds the pipeline in the checkout the binary was built from (`WHLAH_PIPELINE` points elsewhere). `WHLAH_HOME` moves `~/.whlah`. The pipeline also runs on its own: from `pipeline/`, `uv run pipeline build --limit 50` downloads LeetCodeDataset (once, into `~/.whlah/cache/`) and writes 50 problems, `index.json` and `report.json` into `~/.whlah/data/`. Without `--limit` it converts everything. It drops the tests that break the Constraints section of the statement, read into a validator at build time without any network call, and those with several valid answers when the statement promises only one, then runs the Python solutions of [doocs/leetcode](https://github.com/doocs/leetcode) (downloaded once into `~/.whlah/cache/doocs/`) on every test and removes the tests on which a trusted solution crashes or disagrees; `--no-differential` skips this step. The same runs calibrate the limits written to each `problem.json`: 3 times the slowest test of the fastest trusted Python solution for time (1 to 10 seconds), 4 times its peak memory plus room for the parsed tests for memory (256 MB to 1 GB); problems without a trusted solution get 1000 ms and 256 MB.
 
 ## Project structure
 
@@ -65,4 +65,4 @@ See [docs/roadmap.md](docs/roadmap.md). Next after the first version: editor int
 
 ## License
 
-To be decided.
+Released under the [MIT License](LICENSE).

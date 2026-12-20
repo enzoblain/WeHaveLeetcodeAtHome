@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::checkers;
 use crate::compare;
 use crate::docker::Docker;
 use crate::home;
@@ -23,7 +24,7 @@ use crate::index;
 use crate::local::Local;
 use crate::odin;
 use crate::open;
-use crate::problem::{self, Limits, Problem};
+use crate::problem::{self, Comparison, Limits, Problem};
 use crate::saves;
 
 /// Limits of a problem whose `problem.json` has none (data built before limits existed).
@@ -112,6 +113,11 @@ pub enum Verdict {
     CompileError {
         message: String,
     },
+    /// The problem accepts any valid answer and its checker is not built in yet, so the
+    /// answer was saved but not run.
+    NotJudged {
+        checker: String,
+    },
 }
 
 /// Writes the harness, the tests and a copy of the answer into a fresh `build` folder.
@@ -162,7 +168,7 @@ pub fn judge(
             .get(i)
             .ok_or("the harness printed more results than there are tests")?;
         let got = parsed.get("output").cloned().unwrap_or(Value::Null);
-        if !compare::matches(problem, &case["output"], &got)? {
+        if !compare::matches(problem, &case["input"], &case["output"], &got)? {
             return Ok(Verdict::WrongAnswer {
                 test: i + 1,
                 tests: total,
@@ -320,6 +326,10 @@ pub fn render(verdict: &Verdict) -> String {
             message,
         } => format!("Runtime Error on test {test}/{tests}\n{}", indent(message)),
         Verdict::CompileError { message } => format!("Compile Error\n{}", indent(message)),
+        Verdict::NotJudged { checker } => format!(
+            "Not judged: this problem accepts any valid answer and its checker `{checker}` \
+             is not built in yet.\nYour code was saved and recorded in the history."
+        ),
     }
 }
 
@@ -355,11 +365,22 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
             .map_err(|e| format!("cannot read {}: {e}", tests_path.display()))?,
     )
     .map_err(|e| format!("invalid {}: {e}", tests_path.display()))?;
-    backend.prepare()?;
-    let build = home.join("build").join(n.to_string());
-    assemble(&build, &problem, &answer, &tests_path)?;
     let limits = problem.limits.unwrap_or(DEFAULT_LIMITS);
-    let verdict = execute(backend, &build, &problem, &tests, limits)?;
+    // No checker yet: nothing to compile or run, but the work is still kept.
+    let missing = match &problem.comparison {
+        Comparison::Checker { checker } if !checkers::is_built_in(checker) => Some(checker),
+        _ => None,
+    };
+    let verdict = if let Some(checker) = missing {
+        Verdict::NotJudged {
+            checker: checker.clone(),
+        }
+    } else {
+        backend.prepare()?;
+        let build = home.join("build").join(n.to_string());
+        assemble(&build, &problem, &answer, &tests_path)?;
+        execute(backend, &build, &problem, &tests, limits)?
+    };
     saves::record(
         home,
         n,
@@ -414,6 +435,27 @@ mod tests {
 
     fn verdict(lines: &[&str], end: End) -> Verdict {
         judge(&two_sum(), &tests(), &run_of(lines, end), LIMITS).unwrap()
+    }
+
+    #[test]
+    fn a_built_in_checker_judges_the_output_from_the_input() {
+        let mut problem = two_sum();
+        problem.comparison = Comparison::Checker {
+            checker: "find-indices-with-index-and-value-difference-i".into(),
+        };
+        let tests = json!({"tests": [{
+            "input": {"nums": [5, 1, 4, 1], "indexDifference": 2, "valueDifference": 4},
+            "output": [0, 3],
+        }]});
+        let judged = |line: &str| judge(&problem, &tests, &run_of(&[line], End::Finished), LIMITS);
+        assert!(matches!(
+            judged(r#"{"test":0,"output":[3,0],"ns":1}"#),
+            Ok(Verdict::Accepted { .. })
+        ));
+        assert!(matches!(
+            judged(r#"{"test":0,"output":[0,1],"ns":1}"#),
+            Ok(Verdict::WrongAnswer { .. })
+        ));
     }
 
     const OK0: &str = r#"{"test":0,"output":[1,0],"ns":2000000}"#;
@@ -629,6 +671,43 @@ mod variants {
         }
     }
 
+    /// A backend that must never be used: a problem without a checker is not compiled.
+    struct Unused;
+    impl Backend for Unused {
+        fn prepare(&self) -> Result<(), String> {
+            panic!("prepare called")
+        }
+        fn compile(&self, _: &Path) -> Result<Compiled, String> {
+            panic!("compile called")
+        }
+        fn run(&self, _: &Path, _: Limits) -> Result<Run, String> {
+            panic!("run called")
+        }
+    }
+
+    #[test]
+    fn a_checker_problem_is_saved_and_recorded_but_not_judged() {
+        let (home, user) = setup("checker", &variant("accepted"));
+        let file = home.join("data/problems/0001-two-sum/problem.json");
+        let text = fs::read_to_string(&file).unwrap().replace(
+            r#"{ "mode": "unordered", "levels": 1 }"#,
+            r#"{ "mode": "checker", "checker": "any-order" }"#,
+        );
+        fs::write(&file, text).unwrap();
+        let verdict = test_in(&Unused, &home, &user, 1).unwrap();
+        assert_eq!(
+            verdict,
+            Verdict::NotJudged {
+                checker: "any-order".into()
+            }
+        );
+        assert!(render(&verdict).starts_with("Not judged"));
+        assert!(home.join("solutions/odin/0001-two-sum.odin").is_file());
+        let log = fs::read_to_string(home.join("history/1/runs.jsonl")).unwrap();
+        assert!(log.contains("\"not-judged\""));
+        fs::remove_dir_all(home.parent().unwrap()).unwrap();
+    }
+
     /// Asserts the verdict of a variant and that the user folder still holds only the answer.
     fn check(backend: &dyn Backend, name: &str, expected: impl FnOnce(Verdict)) {
         let (home, user) = setup(name, &variant(name));
@@ -655,6 +734,31 @@ mod variants {
         // Printing to stdout, even a line shaped like a result, changes nothing.
         check(backend, "printing", |v| {
             assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
+        });
+        // 8 MB leaked per call: each test has its own memory, so the tests do not add up.
+        check(backend, "allocating", |v| {
+            let Verdict::Accepted {
+                tests: 4, peak_mb, ..
+            } = v
+            else {
+                panic!("{v:?}")
+            };
+            // Only the container measures the peak (see `kb` in the Odin README).
+            if let Some(mb) = peak_mb {
+                assert!((8.0..20.0).contains(&mb), "peak {mb} MB is not per test");
+            }
+        });
+        // 1 GB made and deleted per call, 1 MB alive: freed memory is reused within a test.
+        check(backend, "churning", |v| {
+            let Verdict::Accepted {
+                tests: 4, peak_mb, ..
+            } = v
+            else {
+                panic!("{v:?}")
+            };
+            if let Some(mb) = peak_mb {
+                assert!(mb < 20.0, "peak {mb} MB: freed memory is not reused");
+            }
         });
         check(backend, "wrong", |v| {
             let Verdict::WrongAnswer {

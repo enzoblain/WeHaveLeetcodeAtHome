@@ -10,15 +10,18 @@ from jsonschema import Draft202012Validator
 
 from .categories import categorize
 from .comparison import detect
+from .constraints import Validator, build_validator
 from .constraints import apply as apply_constraints
-from .constraints import build_validator
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
 from .limits import DEFAULT
-from .manual import manual_validator
+from .manual import manual_validator, promise_validator
 from .sheet import render_sheet
 from .signature import Unconvertible, parse_signature
+from .unencodable import constant_output
+from .unencodable import reason as unencodable_reason
+from .uniqueness import check as check_uniqueness
 from .values import parse_tests
 
 FORMAT_VERSION = 1
@@ -45,6 +48,9 @@ class Report:
     constraints_discarded: list[dict] = field(default_factory=list)
     constraint_lines: int = 0
     constraint_lines_unread: int = 0
+    uniqueness_dropped: list[dict] = field(default_factory=list)
+    uniqueness_unchecked: list[dict] = field(default_factory=list)
+    constant_output: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -68,6 +74,12 @@ class Report:
                 "total": self.constraint_lines,
                 "unread": self.constraint_lines_unread,
             },
+            "uniqueness": {
+                "dropped": self.uniqueness_dropped,
+                "total": sum(p["count"] for p in self.uniqueness_dropped),
+                "unchecked": self.uniqueness_unchecked,
+            },
+            "constantOutput": self.constant_output,
         }
 
 
@@ -84,6 +96,9 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
     Raises:
         Unconvertible: if the problem or all of its tests cannot be converted.
     """
+    why = unencodable_reason(record["question_id"])
+    if why:
+        raise Unconvertible(why)
     signature = parse_signature(record["starter_code"], record["entry_point"])
     try:
         tests, dropped = parse_tests(record["test"], signature)
@@ -91,7 +106,9 @@ def convert(record: dict) -> tuple[dict, dict, list[str]]:
         raise Unconvertible(str(error)) from error
     if not tests:
         raise Unconvertible(f"no test converts, first reason: {dropped[0] if dropped else 'none'}")
-    examples = parse_examples(record.get("problem_description", ""), signature)
+    examples = parse_examples(
+        record.get("problem_description", ""), signature, record["question_id"]
+    )
     tests = merge_examples(tests, examples)
     slug = record["task_id"]
     problem = {
@@ -161,8 +178,19 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
             report.constraints_discarded.append(entry | {"clauses": dropped, "manual": True})
         if validator is None:
             report.constraints_unread.append(entry | {"reason": parsed.unreadable})
-            return
-        report.with_manual_validator += 1
+        else:
+            report.with_manual_validator += 1
+    promises, dropped = promise_validator(problem["id"], examples)
+    if dropped:
+        report.constraints_discarded.append(entry | {"clauses": dropped, "promise": True})
+    if promises is not None:
+        validator = (
+            Validator(validator.clauses + promises.clauses, validator.node_params)
+            if validator
+            else promises
+        )
+    if validator is None:
+        return
     report.with_validator += 1
     kept, rejected = apply_constraints(validator, tests["tests"])
     if rejected:
@@ -170,6 +198,34 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
         report.constraints_rejected.append(
             entry | {"count": len(rejected), "of": len(kept) + len(rejected), "first": rejected[0]}
         )
+
+
+def _check_uniqueness(report: Report, record: dict, problem: dict, tests: dict) -> dict | None:
+    """Drop the tests that break the statement's uniqueness promise (see uniqueness.py).
+
+    Returns the comparison the problem must use instead of the detected one, if any.
+    """
+    entry = {"id": problem["id"], "slug": problem["slug"]}
+    outcome = check_uniqueness(
+        problem["id"], problem["slug"], record.get("problem_description", ""), tests["tests"]
+    )
+    if outcome.unchecked_reason:
+        report.uniqueness_unchecked.append(entry | {"reason": outcome.unchecked_reason})
+    if outcome.dropped or outcome.official_broken:
+        report.uniqueness_dropped.append(
+            entry
+            | {
+                "count": outcome.dropped,
+                "of": len(tests["tests"]),
+                "officialBroken": outcome.official_broken,
+                "first": outcome.first,
+            }
+        )
+    tests["tests"] = outcome.tests
+    if outcome.comparison is not None:
+        problem["comparison"] = outcome.comparison
+        return {"comparison": outcome.comparison, "reason": outcome.reason}
+    return None
 
 
 def _checker_reason(cleaning: Cleaning | None) -> str:
@@ -186,8 +242,9 @@ def build(
 ) -> Report:
     """Write the first `limit` convertible problems (all when None), by id, into `out`.
 
-    Tests that break the constraints of the statement are dropped first (see constraints.py);
-    official examples are always kept.
+    Tests that break the constraints of the statement are dropped first (see constraints.py),
+    then those that break its uniqueness promise (see uniqueness.py); official examples are
+    always kept.
 
     `solutions` gives the Python solutions of a problem id; when set, tests on which they crash
     or disagree are removed (see differential.py).
@@ -214,6 +271,16 @@ def build(
             )
             continue
         _check_constraints(report, record, problem, tests)
+        forced = _check_uniqueness(report, record, problem, tests)
+        if not tests["tests"]:
+            report.unconvertible.append(
+                {
+                    "id": problem["id"],
+                    "slug": problem["slug"],
+                    "reason": "every test breaks the uniqueness the statement promises",
+                }
+            )
+            continue
         cleaning = None
         if solutions is not None:
             cleaning = clean(
@@ -222,6 +289,7 @@ def build(
                 solutions(problem["id"]),
                 problem["slug"],
                 record.get("problem_description", ""),
+                forced,
             )
             if not cleaning.tests:
                 report.unconvertible.append(
@@ -240,9 +308,12 @@ def build(
         mode = problem["comparison"]["mode"]
         report.modes[mode] = report.modes.get(mode, 0) + 1
         if mode == "checker":
+            reason = forced["reason"] if forced and forced["reason"] else _checker_reason(cleaning)
             report.needs_checker.append(
-                {"id": problem["id"], "slug": problem["slug"], "reason": _checker_reason(cleaning)}
+                {"id": problem["id"], "slug": problem["slug"], "reason": reason}
             )
+        if constant := constant_output(problem, tests["tests"]):
+            report.constant_output.append(constant)
         problem_validator.validate(problem)
         tests_validator.validate(tests)
         folder = f"{problem['id']:04d}-{problem['slug']}"

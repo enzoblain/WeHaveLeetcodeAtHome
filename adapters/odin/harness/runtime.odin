@@ -8,6 +8,8 @@ package solution
 import "base:intrinsics"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
+import "core:mem/tlsf"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -54,6 +56,62 @@ whlah_load :: proc() -> json.Array {
 		os.exit(2)
 	}
 	return tests
+}
+
+// Address space reserved for the memory of one test. Pages cost nothing until
+// touched, so this is no memory use; a test needing more than this is far over
+// any memory limit anyway.
+WHLAH_ARENA_BYTES :: 4 << 30
+
+// The memory of one test: a TLSF heap over an anonymous mapping. Memory freed
+// during the test is reused, as with the default heap (a bump arena never
+// reuses it, so an answer that makes and deletes temporary slices in a loop
+// would run out); unmapping the region after the test gives every page back to
+// the system, the solution's leaks included.
+Whlah_Arena :: struct {
+	region: []byte,
+	heap:   tlsf.Allocator,
+}
+
+// Starts the memory accounting of one test: maps its arena (the caller makes
+// `whlah_arena_allocator` the context allocator and calls `whlah_end_test`
+// after the test) and resets the kernel's peak resident size (`VmHWM`), so
+// `whlah_peak_kb` reports this test alone. Where `/proc` cannot be written the
+// peak stays cumulative.
+whlah_begin_test :: proc(a: ^Whlah_Arena) {
+	// A crash must stay quick: a core file would include the whole arena mapping.
+	no_core := posix.rlimit{0, 0}
+	posix.setrlimit(.CORE, &no_core)
+	size := WHLAH_ARENA_BYTES
+	for size >= 1 << 20 {
+		base := posix.mmap(nil, uint(size), {.READ, .WRITE}, {.ANONYMOUS, .PRIVATE})
+		if base != posix.MAP_FAILED {
+			a.region = ([^]byte)(base)[:size]
+			if tlsf.init_from_buffer(&a.heap, a.region) == .None {
+				break
+			}
+			posix.munmap(base, uint(size))
+			a.region = nil
+		}
+		size /= 2
+	}
+	if a.region == nil {
+		fmt.eprintln("cannot allocate the memory of the test")
+		os.exit(2)
+	}
+	if fd, err := os.open("/proc/self/clear_refs", {.Write}); err == nil {
+		os.write_string(fd, "5")
+		os.close(fd)
+	}
+}
+
+whlah_arena_allocator :: proc(a: ^Whlah_Arena) -> mem.Allocator {
+	return tlsf.allocator(&a.heap)
+}
+
+// Releases the memory of the test.
+whlah_end_test :: proc(a: ^Whlah_Arena) {
+	posix.munmap(raw_data(a.region), uint(len(a.region)))
 }
 
 // Peak resident memory of this process in kilobytes (`VmHWM`), or 0 where
