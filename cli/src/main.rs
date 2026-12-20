@@ -11,6 +11,7 @@ mod odin;
 mod open;
 mod problem;
 mod runner;
+mod saves;
 mod search;
 mod show;
 
@@ -70,8 +71,13 @@ enum Command {
         /// Problem number
         n: u32,
     },
-    /// Create the Odin starter file of a problem in the current folder
+    /// Restore the latest saved answer of a problem, or create its Odin starter file, in the current folder
     Open {
+        /// Problem number
+        n: u32,
+    },
+    /// Save the answer of a problem, then remove its file from the current folder
+    Close {
         /// Problem number
         n: u32,
     },
@@ -116,6 +122,7 @@ fn main() -> ExitCode {
         Command::Random(f) => search::random(&f.into()),
         Command::Show { n } => show::run(n),
         Command::Open { n } => open::run(n),
+        Command::Close { n } => open::close(n),
         Command::Clean { all } => clean::clean(all),
         Command::Reset { yes } => clean::reset(yes),
     };

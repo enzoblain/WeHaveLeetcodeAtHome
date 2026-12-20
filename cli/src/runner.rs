@@ -23,6 +23,7 @@ use crate::local::Local;
 use crate::odin;
 use crate::open;
 use crate::problem::{self, Limits, Problem};
+use crate::saves;
 
 /// Limits of a problem whose `problem.json` has none (data built before limits existed).
 const DEFAULT_LIMITS: Limits = Limits {
@@ -319,13 +320,15 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
     backend.prepare()?;
     let build = home.join("build").join(n.to_string());
     assemble(&build, &problem, &answer, &tests_path)?;
-    execute(
+    let verdict = execute(
         backend,
         &build,
         &problem,
         &tests,
         problem.limits.unwrap_or(DEFAULT_LIMITS),
-    )
+    )?;
+    saves::record(home, n, &open::file_name(&entry.folder), &answer, &verdict)?;
+    Ok(verdict)
 }
 
 /// `whlah test <n>`: tests the answer in the current folder and prints the verdict.
