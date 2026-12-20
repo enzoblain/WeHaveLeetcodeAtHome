@@ -3,11 +3,14 @@
 //!
 //! Nothing isolates the answer here, and the limits are approximate: the time limit is
 //! checked on the wall clock and the memory limit by sampling the resident size of the
-//! process, so a program can overshoot briefly before it is stopped.
+//! process, so a program can overshoot briefly before it is stopped. The peak resident
+//! size the kernel recorded for the program is checked once it exits, so a short burst
+//! the samples missed still gets Memory Limit Exceeded.
 
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,6 +39,45 @@ fn resident_mb(pid: u32) -> Option<u64> {
         .ok()?;
     let kb: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
     Some(kb / 1024)
+}
+
+/// Layout of `struct rusage` on 64-bit Linux and macOS: two `timeval`s, then `ru_maxrss`
+/// and the other counters, all word sized.
+#[repr(C)]
+#[derive(Default)]
+struct Rusage {
+    times: [i64; 4],
+    maxrss: i64,
+    rest: [i64; 13],
+}
+
+extern "C" {
+    fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Rusage) -> i32;
+}
+
+/// Unit of `ru_maxrss` in bytes: bytes on macOS, kilobytes elsewhere.
+const MAXRSS_UNIT: u64 = if cfg!(target_os = "macos") { 1 } else { 1024 };
+
+/// Waits for the child like `Child::wait` and also returns its peak resident memory in
+/// megabytes, which the kernel tracks from the start of the process.
+fn wait_with_peak(pid: u32) -> Result<(ExitStatus, u64), String> {
+    let mut status = 0;
+    let mut usage = Rusage::default();
+    loop {
+        // SAFETY: `status` and `usage` are valid for writes and `usage` matches the C layout.
+        let r = unsafe { wait4(pid as i32, &mut status, 0, &mut usage) };
+        if r == pid as i32 {
+            break;
+        }
+        if r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return Err(format!(
+                "the program failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    let bytes = usage.maxrss.max(0) as u64 * MAXRSS_UNIT;
+    Ok((ExitStatus::from_raw(status), bytes / (1024 * 1024)))
 }
 
 impl Backend for Local {
@@ -126,9 +168,11 @@ impl Backend for Local {
                 }
             }
         }
-        let status = child
-            .wait()
-            .map_err(|e| format!("the program failed: {e}"))?;
+        // `wait4` reaps the child, so `Child::wait` must not be called after it.
+        let (status, peak_mb) = wait_with_peak(pid)?;
+        if stopped.is_none() && peak_mb > limits.memory_mb {
+            stopped = Some(End::OutOfMemory);
+        }
         let _ = stdout_reader.join();
         let stderr = stderr_reader.join().unwrap_or_default();
         let end = match stopped {
@@ -150,6 +194,16 @@ mod tests {
     #[test]
     fn the_resident_memory_of_this_process_is_readable() {
         assert!(resident_mb(std::process::id()).is_some_and(|mb| mb > 0));
+    }
+
+    #[test]
+    fn the_peak_of_a_child_is_measured_after_it_exits() {
+        let child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
+        let (status, peak) = wait_with_peak(child.id()).unwrap();
+        // Already reaped by `wait4`; forgetting the handle avoids a second wait.
+        std::mem::forget(child);
+        assert_eq!(status.code(), Some(3));
+        assert!(peak > 0);
     }
 
     #[test]
