@@ -1,0 +1,696 @@
+//! `whlah test <n>`: assembling the build folder, running the answer and judging it.
+//!
+//! The build folder `<home>/build/<n>/` is rebuilt on every run and never touches the
+//! user's folder, which keeps only the answer file:
+//!
+//! ```text
+//! src/<answer>.odin  copy of the answer       src/runtime.odin, src/main.odin  harness
+//! out/harness        compiled program         tests.json                       the tests
+//! ```
+//!
+//! How the program is compiled and run is a [`Backend`] (Docker today).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::compare;
+use crate::docker::Docker;
+use crate::home;
+use crate::index;
+use crate::odin;
+use crate::open;
+use crate::problem::{self, Limits, Problem};
+
+/// Limits used until the problem has calibrated ones (task 3.4).
+const DEFAULT_LIMITS: Limits = Limits {
+    time_ms: 1000,
+    memory_mb: 256,
+};
+
+/// Longest value shown in a verdict, in characters.
+const SHOWN: usize = 300;
+
+/// Result of compiling the answer.
+#[derive(Debug, PartialEq)]
+pub enum Compiled {
+    Ok,
+    /// The compiler's messages.
+    Failed(String),
+}
+
+/// How the program ended.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    /// Exited with status 0.
+    Finished,
+    /// Killed because a test took longer than its limit.
+    TimedOut,
+    /// Killed for using more memory than its limit.
+    OutOfMemory,
+    /// Crashed or exited with an error; `code` is `None` when killed by a signal.
+    Crashed { code: Option<i32>, stderr: String },
+}
+
+/// What the program printed (one JSON line per finished test) and how it ended.
+#[derive(Debug, PartialEq)]
+pub struct Run {
+    pub lines: Vec<String>,
+    pub end: End,
+}
+
+/// Compiles and runs the assembled build folder under the limits.
+pub trait Backend {
+    /// Checks that the backend can work (Docker running, image built).
+    fn prepare(&self) -> Result<(), String>;
+    /// Builds `<build>/src` into `<build>/out/harness`.
+    fn compile(&self, build: &Path) -> Result<Compiled, String>;
+    /// Runs `<build>/out/harness <build>/tests.json`, stopping it when a test exceeds
+    /// `limits`. Errors only when the backend itself fails.
+    fn run(&self, build: &Path, limits: Limits) -> Result<Run, String>;
+}
+
+/// The judgement of one run. Test numbers start at 1.
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    Accepted {
+        tests: usize,
+        max_ms: f64,
+    },
+    WrongAnswer {
+        test: usize,
+        tests: usize,
+        input: Value,
+        expected: Value,
+        got: Value,
+    },
+    TimeLimit {
+        test: usize,
+        tests: usize,
+        limit_ms: u64,
+    },
+    MemoryLimit {
+        test: usize,
+        tests: usize,
+        limit_mb: u64,
+    },
+    RuntimeError {
+        test: usize,
+        tests: usize,
+        message: String,
+    },
+    CompileError {
+        message: String,
+    },
+}
+
+/// Writes the harness, the tests and a copy of the answer into a fresh `build` folder.
+pub fn assemble(
+    build: &Path,
+    problem: &Problem,
+    answer: &Path,
+    tests: &Path,
+) -> Result<(), String> {
+    let src = build.join("src");
+    let fail = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
+    if build.exists() {
+        fs::remove_dir_all(build).map_err(|e| fail("clear the build folder", e))?;
+    }
+    fs::create_dir_all(&src).map_err(|e| fail("create the build folder", e))?;
+    fs::create_dir_all(build.join("out")).map_err(|e| fail("create the build folder", e))?;
+    let name = answer.file_name().ok_or("the answer has no file name")?;
+    fs::copy(answer, src.join(name)).map_err(|e| fail("copy the answer", e))?;
+    fs::write(src.join("runtime.odin"), odin::RUNTIME).map_err(|e| fail("write the harness", e))?;
+    fs::write(
+        src.join("main.odin"),
+        odin::harness(problem).map_err(|e| format!("problem {}: {e}", problem.id))?,
+    )
+    .map_err(|e| fail("write the harness", e))?;
+    fs::copy(tests, build.join("tests.json")).map_err(|e| fail("copy the tests", e))?;
+    Ok(())
+}
+
+/// Judges a run against the tests: the first failing test decides the verdict.
+///
+/// Errors when the program's output cannot be read or a comparison cannot be made.
+pub fn judge(
+    problem: &Problem,
+    tests: &Value,
+    run: &Run,
+    limits: Limits,
+) -> Result<Verdict, String> {
+    let cases = tests["tests"]
+        .as_array()
+        .ok_or("tests.json has no `tests`")?;
+    let total = cases.len();
+    let mut max_ns = 0u64;
+    for (i, line) in run.lines.iter().enumerate() {
+        let parsed: Value = serde_json::from_str(line)
+            .map_err(|e| format!("unreadable output of the harness ({e}): {line}"))?;
+        let case = cases
+            .get(i)
+            .ok_or("the harness printed more results than there are tests")?;
+        let got = parsed.get("output").cloned().unwrap_or(Value::Null);
+        if !compare::matches(problem, &case["output"], &got)? {
+            return Ok(Verdict::WrongAnswer {
+                test: i + 1,
+                tests: total,
+                input: case["input"].clone(),
+                expected: case["output"].clone(),
+                got,
+            });
+        }
+        let ns = parsed.get("ns").and_then(Value::as_u64).unwrap_or(0);
+        if ns > limits.time_ms.saturating_mul(1_000_000) {
+            return Ok(Verdict::TimeLimit {
+                test: i + 1,
+                tests: total,
+                limit_ms: limits.time_ms,
+            });
+        }
+        max_ns = max_ns.max(ns);
+    }
+    let done = run.lines.len();
+    let stopped = |message: String| Verdict::RuntimeError {
+        test: done + 1,
+        tests: total,
+        message,
+    };
+    Ok(match &run.end {
+        End::Finished if done == total => Verdict::Accepted {
+            tests: total,
+            max_ms: max_ns as f64 / 1e6,
+        },
+        End::Finished => stopped("the program stopped before the last test".into()),
+        End::TimedOut => Verdict::TimeLimit {
+            test: done + 1,
+            tests: total,
+            limit_ms: limits.time_ms,
+        },
+        End::OutOfMemory => Verdict::MemoryLimit {
+            test: done + 1,
+            tests: total,
+            limit_mb: limits.memory_mb,
+        },
+        // The harness exits with 2 for a malformed tests file, which is ours to fix.
+        End::Crashed {
+            code: Some(2),
+            stderr,
+        } => return Err(format!("the harness failed: {}", stderr.trim())),
+        End::Crashed { code, stderr } => stopped(crash_message(*code, stderr)),
+    })
+}
+
+/// A readable reason for a crash: the program's last words, or the signal.
+fn crash_message(code: Option<i32>, stderr: &str) -> String {
+    let text = stderr.trim();
+    let signal = match code {
+        Some(132) => Some("illegal instruction"),
+        Some(133) => Some("trap (a failed assertion or out-of-bounds access)"),
+        Some(134) => Some("abort"),
+        Some(136) => Some("arithmetic error (division by zero)"),
+        Some(139) => Some("segmentation fault (invalid memory access or stack overflow)"),
+        _ => None,
+    };
+    match (text.is_empty(), signal, code) {
+        (false, _, _) => text.to_string(),
+        (true, Some(s), _) => s.to_string(),
+        (true, None, Some(c)) => format!("the program exited with status {c}"),
+        (true, None, None) => "the program was killed by a signal".to_string(),
+    }
+}
+
+/// Compiles and runs an assembled build folder and returns the verdict.
+pub fn execute(
+    backend: &dyn Backend,
+    build: &Path,
+    problem: &Problem,
+    tests: &Value,
+    limits: Limits,
+) -> Result<Verdict, String> {
+    match backend.compile(build)? {
+        Compiled::Ok => {}
+        Compiled::Failed(message) => return Ok(Verdict::CompileError { message }),
+    }
+    let run = backend.run(build, limits)?;
+    judge(problem, tests, &run, limits)
+}
+
+fn shown(value: &Value) -> String {
+    let text = value.to_string();
+    if text.chars().count() <= SHOWN {
+        return text;
+    }
+    let cut: String = text.chars().take(SHOWN).collect();
+    format!("{cut}... ({} characters)", text.chars().count())
+}
+
+/// The text printed for a verdict.
+pub fn render(verdict: &Verdict) -> String {
+    match verdict {
+        Verdict::Accepted { tests, max_ms } => {
+            format!("Accepted: {tests}/{tests} tests passed (slowest {max_ms:.2} ms)")
+        }
+        Verdict::WrongAnswer {
+            test,
+            tests,
+            input,
+            expected,
+            got,
+        } => format!(
+            "Wrong Answer on test {test}/{tests}\n  input:    {}\n  expected: {}\n  got:      {}",
+            shown(input),
+            shown(expected),
+            shown(got)
+        ),
+        Verdict::TimeLimit {
+            test,
+            tests,
+            limit_ms,
+        } => format!("Time Limit Exceeded on test {test}/{tests} (limit {limit_ms} ms)"),
+        Verdict::MemoryLimit {
+            test,
+            tests,
+            limit_mb,
+        } => format!("Memory Limit Exceeded on test {test}/{tests} (limit {limit_mb} MB)"),
+        Verdict::RuntimeError {
+            test,
+            tests,
+            message,
+        } => format!("Runtime Error on test {test}/{tests}\n{}", indent(message)),
+        Verdict::CompileError { message } => format!("Compile Error\n{}", indent(message)),
+    }
+}
+
+fn indent(text: &str) -> String {
+    text.trim_end()
+        .lines()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Tests the answer of problem `n` found in `dir`, using `home` for data and build files.
+pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result<Verdict, String> {
+    let data = home.join("data");
+    let index = index::load(&data)?;
+    let entry = index
+        .problems
+        .iter()
+        .find(|e| e.id == n)
+        .ok_or_else(|| format!("no problem {n} in the catalogue"))?;
+    let folder = data.join("problems").join(&entry.folder);
+    let problem = problem::load(&folder)?;
+    let answer: PathBuf = dir.join(open::file_name(&entry.folder));
+    if !answer.is_file() {
+        return Err(format!(
+            "no {} in this folder: run `whlah open {n}` first",
+            open::file_name(&entry.folder)
+        ));
+    }
+    let tests_path = folder.join("tests.json");
+    let tests: Value = serde_json::from_str(
+        &fs::read_to_string(&tests_path)
+            .map_err(|e| format!("cannot read {}: {e}", tests_path.display()))?,
+    )
+    .map_err(|e| format!("invalid {}: {e}", tests_path.display()))?;
+    backend.prepare()?;
+    let build = home.join("build").join(n.to_string());
+    assemble(&build, &problem, &answer, &tests_path)?;
+    execute(
+        backend,
+        &build,
+        &problem,
+        &tests,
+        problem.limits.unwrap_or(DEFAULT_LIMITS),
+    )
+}
+
+/// `whlah test <n>`: tests the answer in the current folder and prints the verdict.
+///
+/// Returns whether the answer was accepted.
+pub fn run(n: u32) -> Result<bool, String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
+    let verdict = test_in(&Docker, &home::home()?, &cwd, n)?;
+    println!("{}", render(&verdict));
+    Ok(matches!(verdict, Verdict::Accepted { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn two_sum() -> Problem {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema/examples/0001-two-sum");
+        problem::load(&dir).unwrap()
+    }
+
+    fn tests() -> Value {
+        json!({"tests": [
+            {"input": {"nums": [3, 3], "target": 6}, "output": [0, 1]},
+            {"input": {"nums": [3, 2, 4], "target": 6}, "output": [1, 2]},
+        ]})
+    }
+
+    fn run_of(lines: &[&str], end: End) -> Run {
+        Run {
+            lines: lines.iter().map(|l| l.to_string()).collect(),
+            end,
+        }
+    }
+
+    const LIMITS: Limits = Limits {
+        time_ms: 1000,
+        memory_mb: 256,
+    };
+
+    fn verdict(lines: &[&str], end: End) -> Verdict {
+        judge(&two_sum(), &tests(), &run_of(lines, end), LIMITS).unwrap()
+    }
+
+    const OK0: &str = r#"{"test":0,"output":[1,0],"ns":2000000}"#;
+    const OK1: &str = r#"{"test":1,"output":[1,2],"ns":500000}"#;
+
+    #[test]
+    fn all_tests_passing_is_accepted() {
+        // Two Sum compares indices in any order, so [1,0] matches [0,1].
+        assert_eq!(
+            verdict(&[OK0, OK1], End::Finished),
+            Verdict::Accepted {
+                tests: 2,
+                max_ms: 2.0
+            }
+        );
+    }
+
+    #[test]
+    fn a_wrong_output_names_input_expected_and_got() {
+        let bad = r#"{"test":1,"output":[0,1],"ns":1}"#;
+        let v = verdict(&[OK0, bad], End::Finished);
+        assert_eq!(
+            v,
+            Verdict::WrongAnswer {
+                test: 2,
+                tests: 2,
+                input: json!({"nums": [3, 2, 4], "target": 6}),
+                expected: json!([1, 2]),
+                got: json!([0, 1]),
+            }
+        );
+        let text = render(&v);
+        assert!(text.contains("Wrong Answer on test 2/2"));
+        assert!(text.contains(r#"input:    {"nums":[3,2,4],"target":6}"#));
+        assert!(text.contains("expected: [1,2]"));
+        assert!(text.contains("got:      [0,1]"));
+    }
+
+    #[test]
+    fn a_slow_line_is_a_time_limit() {
+        let slow = r#"{"test":0,"output":[0,1],"ns":1500000000}"#;
+        assert_eq!(
+            verdict(&[slow, OK1], End::Finished),
+            Verdict::TimeLimit {
+                test: 1,
+                tests: 2,
+                limit_ms: 1000
+            }
+        );
+    }
+
+    #[test]
+    fn a_wrong_answer_comes_before_a_slow_one() {
+        let both = r#"{"test":0,"output":[5,5],"ns":1500000000}"#;
+        assert!(matches!(
+            verdict(&[both], End::Finished),
+            Verdict::WrongAnswer { test: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn a_program_that_never_answers_is_a_time_limit_on_the_next_test() {
+        assert_eq!(
+            verdict(&[OK0], End::TimedOut),
+            Verdict::TimeLimit {
+                test: 2,
+                tests: 2,
+                limit_ms: 1000
+            }
+        );
+    }
+
+    #[test]
+    fn a_killed_program_is_a_memory_limit() {
+        assert_eq!(
+            verdict(&[], End::OutOfMemory),
+            Verdict::MemoryLimit {
+                test: 1,
+                tests: 2,
+                limit_mb: 256
+            }
+        );
+    }
+
+    #[test]
+    fn a_crash_is_a_runtime_error_with_its_message() {
+        let crash = End::Crashed {
+            code: Some(133),
+            stderr: "index out of range\n".into(),
+        };
+        assert_eq!(
+            verdict(&[OK0], crash),
+            Verdict::RuntimeError {
+                test: 2,
+                tests: 2,
+                message: "index out of range".into()
+            }
+        );
+        let silent = End::Crashed {
+            code: Some(139),
+            stderr: String::new(),
+        };
+        let Verdict::RuntimeError { message, .. } = verdict(&[], silent) else {
+            panic!("not a runtime error");
+        };
+        assert!(message.contains("segmentation fault"));
+    }
+
+    #[test]
+    fn a_harness_failure_is_an_error_not_a_verdict() {
+        let broken = End::Crashed {
+            code: Some(2),
+            stderr: "invalid JSON".into(),
+        };
+        assert!(judge(&two_sum(), &tests(), &run_of(&[], broken), LIMITS).is_err());
+    }
+
+    #[test]
+    fn stopping_early_without_a_crash_is_a_runtime_error() {
+        assert!(matches!(
+            verdict(&[OK0], End::Finished),
+            Verdict::RuntimeError { test: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn long_values_are_cut() {
+        let long = json!(vec![1234567; 100]);
+        let text = shown(&long);
+        assert!(text.chars().count() < long.to_string().chars().count());
+        assert!(text.contains("characters)"));
+    }
+
+    #[test]
+    fn assembling_copies_the_answer_and_leaves_the_source_alone() {
+        let root = std::env::temp_dir().join(format!("whlah-runner-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let user = root.join("user");
+        fs::create_dir_all(&user).unwrap();
+        let answer = user.join("0001-two-sum.odin");
+        fs::write(&answer, "package solution\n").unwrap();
+        let examples =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema/examples/0001-two-sum");
+        let build = root.join("build/1");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join("stale"), "x").unwrap();
+        assemble(&build, &two_sum(), &answer, &examples.join("tests.json")).unwrap();
+        assert!(!build.join("stale").exists());
+        for f in ["runtime.odin", "main.odin", "0001-two-sum.odin"] {
+            assert!(build.join("src").join(f).is_file(), "{f}");
+        }
+        assert!(build.join("tests.json").is_file() && build.join("out").is_dir());
+        let names: Vec<_> = fs::read_dir(&user).unwrap().collect();
+        assert_eq!(names.len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// End-to-end tests: the six Two Sum variants of `adapters/odin/variants/` (the accepted
+/// one is the reference solution) through the whole pipeline.
+#[cfg(test)]
+mod variants {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
+    /// A home folder holding the Two Sum example as its only problem, and a user folder
+    /// holding the given variant as `0001-two-sum.odin`.
+    fn setup(tag: &str, variant: &Path) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("whlah-variant-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        let problem = home.join("data/problems/0001-two-sum");
+        fs::create_dir_all(&problem).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        let example = root().join("schema/examples/0001-two-sum");
+        for f in ["problem.json", "tests.json"] {
+            fs::copy(example.join(f), problem.join(f)).unwrap();
+        }
+        fs::write(
+            home.join("data/index.json"),
+            r#"{"formatVersion":1,"problems":[{"id":1,"slug":"two-sum","title":"Two Sum","difficulty":"easy","tags":[],"categories":[],"folder":"0001-two-sum"}]}"#,
+        )
+        .unwrap();
+        fs::copy(variant, user.join("0001-two-sum.odin")).unwrap();
+        (home, user)
+    }
+
+    fn variant(name: &str) -> PathBuf {
+        match name {
+            "accepted" => root().join("adapters/odin/reference/0001-two-sum.odin"),
+            other => root().join(format!("adapters/odin/variants/{other}.odin")),
+        }
+    }
+
+    /// Asserts the verdict of a variant and that the user folder still holds only the answer.
+    fn check(backend: &dyn Backend, name: &str, expected: impl FnOnce(Verdict)) {
+        let (home, user) = setup(name, &variant(name));
+        let verdict = test_in(backend, &home, &user, 1).unwrap();
+        let held: Vec<_> = fs::read_dir(&user)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(held, ["0001-two-sum.odin"], "{name} left files behind");
+        assert!(home.join("build/1").is_dir());
+        println!("{name}: {}", render(&verdict));
+        expected(verdict);
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    fn all_variants(backend: &dyn Backend, with_memory: bool) {
+        check(backend, "accepted", |v| {
+            assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
+        });
+        check(backend, "wrong", |v| {
+            let Verdict::WrongAnswer {
+                expected,
+                got,
+                input,
+                ..
+            } = v
+            else {
+                panic!("{v:?}")
+            };
+            assert_eq!(got, serde_json::json!([0, 1]));
+            assert_ne!(expected, got);
+            assert!(input.get("nums").is_some());
+        });
+        check(backend, "slow", |v| {
+            assert!(matches!(v, Verdict::TimeLimit { test: 1, .. }), "{v:?}")
+        });
+        if with_memory {
+            check(backend, "hungry", |v| {
+                assert!(matches!(v, Verdict::MemoryLimit { test: 1, .. }), "{v:?}")
+            });
+        }
+        check(backend, "crashing", |v| {
+            assert!(matches!(v, Verdict::RuntimeError { test: 1, .. }), "{v:?}")
+        });
+        check(backend, "broken", |v| {
+            assert!(matches!(v, Verdict::CompileError { .. }), "{v:?}")
+        });
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn docker_gives_the_six_verdicts() {
+        all_variants(&Docker, true);
+    }
+
+    /// Runs the odin compiler and the program directly: no isolation and no memory limit,
+    /// only to exercise the pipeline where Docker is not available.
+    struct Direct;
+
+    impl Backend for Direct {
+        fn prepare(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn compile(&self, build: &Path) -> Result<Compiled, String> {
+            let out = Command::new("odin")
+                .arg("build")
+                .arg(build.join("src"))
+                .arg(format!("-out:{}", build.join("out/harness").display()))
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok(if out.status.success() {
+                Compiled::Ok
+            } else {
+                Compiled::Failed(String::from_utf8_lossy(&out.stderr).into_owned())
+            })
+        }
+
+        fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
+            let mut child = Command::new(build.join("out/harness"))
+                .arg(build.join("tests.json"))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let started = Instant::now();
+            let budget = Duration::from_millis(limits.time_ms * 4);
+            while child.try_wait().unwrap().is_none() {
+                if started.elapsed() > budget {
+                    child.kill().unwrap();
+                    let out = child.wait_with_output().unwrap();
+                    return Ok(Run {
+                        lines: lines_of(&out.stdout),
+                        end: End::TimedOut,
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let out = child.wait_with_output().unwrap();
+            let end = if out.status.success() {
+                End::Finished
+            } else {
+                End::Crashed {
+                    code: Some(133),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                }
+            };
+            Ok(Run {
+                lines: lines_of(&out.stdout),
+                end,
+            })
+        }
+    }
+
+    fn lines_of(bytes: &[u8]) -> Vec<String> {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler"]
+    fn the_pipeline_gives_the_verdicts_without_a_container() {
+        all_variants(&Direct, false);
+    }
+}

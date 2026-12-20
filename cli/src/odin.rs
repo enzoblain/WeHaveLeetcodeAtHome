@@ -189,7 +189,6 @@ fn param_list(params: &[Param], named: bool) -> Result<String, String> {
 struct Procedure {
     name: String,
     /// The procedure type with blank parameter names, as the harness pins it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pinned: String,
     /// The full declaration with an empty body, as the starter file shows it.
     declaration: String,
@@ -355,8 +354,6 @@ pub fn starter(problem: &Problem) -> Result<String, String> {
 
 /// The harness runtime shared by every problem: JSON conversion helpers that the
 /// generated `main` relies on. It goes next to the answer file and `main.odin`.
-// Only the tests use it until `whlah test` (task 3.3) assembles the build folder.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const RUNTIME: &str = include_str!("../../adapters/odin/harness/runtime.odin");
 
 /// `whlah_a<i> := whlah_decode(<json>, T)` lines for the parameters, read by name
@@ -481,7 +478,6 @@ fn test_body(signature: &Signature) -> Result<String, String> {
 /// It first pins every procedure it calls to the exact type it expects, so an answer
 /// whose signature drifted fails to compile with a clear error.
 // Only the tests call it until `whlah test` (task 3.3) assembles the build folder.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn harness(problem: &Problem) -> Result<String, String> {
     let (_, procs) = procedures(&problem.signature)?;
     let mut out = format!(
@@ -503,7 +499,7 @@ pub fn harness(problem: &Problem) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::problem::{Constructor, Method};
+    use crate::problem::{Comparison, Constructor, Method};
 
     fn param(name: &str, ty: &str) -> Param {
         Param {
@@ -524,6 +520,8 @@ mod tests {
                 returns: returns.into(),
                 mutates: None,
             },
+            comparison: Comparison::Exact,
+            limits: None,
         }
     }
 
@@ -551,6 +549,8 @@ mod tests {
                     },
                 ],
             },
+            comparison: Comparison::Exact,
+            limits: None,
         }
     }
 

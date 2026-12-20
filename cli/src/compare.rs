@@ -1,0 +1,147 @@
+//! Comparing an actual output with the expected one, the same way for every language.
+
+use serde_json::Value;
+
+use crate::problem::{Comparison, Problem, Signature};
+
+/// True when `actual` matches `expected` under the problem's comparison mode.
+///
+/// For design problems the mode applies to each operation's output. Errors for a
+/// `checker` mode, whose checkers are not built into the CLI yet.
+pub fn matches(problem: &Problem, expected: &Value, actual: &Value) -> Result<bool, String> {
+    if let Comparison::Checker { checker } = &problem.comparison {
+        return Err(format!("no checker named `{checker}` is built in yet"));
+    }
+    if matches!(problem.signature, Signature::Design { .. }) {
+        return Ok(match (expected, actual) {
+            (Value::Array(e), Value::Array(a)) => {
+                e.len() == a.len()
+                    && e.iter()
+                        .zip(a)
+                        .all(|(e, a)| same(&problem.comparison, e, a))
+            }
+            _ => false,
+        });
+    }
+    Ok(same(&problem.comparison, expected, actual))
+}
+
+fn same(mode: &Comparison, expected: &Value, actual: &Value) -> bool {
+    match mode {
+        Comparison::Exact | Comparison::Checker { .. } => expected == actual,
+        Comparison::Unordered { levels } => {
+            canonical(expected, *levels) == canonical(actual, *levels)
+        }
+        Comparison::Float { tolerance } => close(expected, actual, *tolerance),
+    }
+}
+
+/// The value with its outermost `levels` list levels sorted, so equal multisets compare equal.
+fn canonical(value: &Value, levels: u32) -> Value {
+    match value {
+        Value::Array(items) if levels > 0 => {
+            let mut items: Vec<Value> = items.iter().map(|v| canonical(v, levels - 1)).collect();
+            items.sort_by_key(|v| v.to_string());
+            Value::Array(items)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Floats within `tolerance * max(1, |expected|)`; every other value exact.
+fn close(expected: &Value, actual: &Value, tolerance: f64) -> bool {
+    match (expected, actual) {
+        (Value::Number(e), Value::Number(a)) if e.is_f64() || a.is_f64() => {
+            match (e.as_f64(), a.as_f64()) {
+                (Some(e), Some(a)) => (a - e).abs() <= tolerance * e.abs().max(1.0),
+                _ => false,
+            }
+        }
+        (Value::Array(e), Value::Array(a)) => {
+            e.len() == a.len() && e.iter().zip(a).all(|(e, a)| close(e, a, tolerance))
+        }
+        _ => expected == actual,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn problem(comparison: Comparison, design: bool) -> Problem {
+        let signature = if design {
+            Signature::Design {
+                class_name: "C".into(),
+                constructor: crate::problem::Constructor { params: vec![] },
+                methods: vec![],
+            }
+        } else {
+            Signature::Function {
+                name: "f".into(),
+                params: vec![],
+                returns: "int".into(),
+                mutates: None,
+            }
+        };
+        Problem {
+            id: 1,
+            slug: "x".into(),
+            title: "X".into(),
+            difficulty: "easy".into(),
+            signature,
+            comparison,
+            limits: None,
+        }
+    }
+
+    #[test]
+    fn exact_keeps_the_order() {
+        let p = problem(Comparison::Exact, false);
+        assert!(matches(&p, &json!([0, 1]), &json!([0, 1])).unwrap());
+        assert!(!matches(&p, &json!([0, 1]), &json!([1, 0])).unwrap());
+    }
+
+    #[test]
+    fn unordered_frees_only_the_given_levels() {
+        let one = problem(Comparison::Unordered { levels: 1 }, false);
+        assert!(matches(&one, &json!([0, 1]), &json!([1, 0])).unwrap());
+        assert!(!matches(&one, &json!([[1, 2], [3]]), &json!([[3], [2, 1]])).unwrap());
+        let two = problem(Comparison::Unordered { levels: 2 }, false);
+        assert!(matches(&two, &json!([[1, 2], [3]]), &json!([[3], [2, 1]])).unwrap());
+        assert!(!matches(&two, &json!([[1, 2], [3]]), &json!([[3], [2, 2]])).unwrap());
+    }
+
+    #[test]
+    fn unordered_counts_duplicates() {
+        let p = problem(Comparison::Unordered { levels: 1 }, false);
+        assert!(!matches(&p, &json!([1, 1, 2]), &json!([1, 2, 2])).unwrap());
+    }
+
+    #[test]
+    fn float_uses_a_relative_tolerance() {
+        let p = problem(Comparison::Float { tolerance: 1e-5 }, false);
+        assert!(matches(&p, &json!(2.5), &json!(2.500001)).unwrap());
+        assert!(!matches(&p, &json!(2.5), &json!(2.51)).unwrap());
+        assert!(matches(&p, &json!([1.0, 2]), &json!([1.0000001, 2])).unwrap());
+        assert!(!matches(&p, &json!([1.0, 2]), &json!([1.0, 3])).unwrap());
+    }
+
+    #[test]
+    fn design_outputs_are_compared_per_operation() {
+        let p = problem(Comparison::Exact, true);
+        assert!(matches(&p, &json!([null, 1, -1]), &json!([null, 1, -1])).unwrap());
+        assert!(!matches(&p, &json!([null, 1, -1]), &json!([null, 1])).unwrap());
+    }
+
+    #[test]
+    fn a_checker_mode_is_an_error() {
+        let p = problem(
+            Comparison::Checker {
+                checker: "x".into(),
+            },
+            false,
+        );
+        assert!(matches(&p, &json!(1), &json!(1)).is_err());
+    }
+}
