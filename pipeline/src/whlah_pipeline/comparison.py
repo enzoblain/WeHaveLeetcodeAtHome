@@ -29,10 +29,13 @@ _SEVERAL_ANSWERS = re.compile(
     re.I,
 )
 
-# Problems with several valid answers whose statement does not say so, by slug, and why. With
+# Problems with several valid answers that the wording above misses, by slug, and why. With
 # a single trusted solution the split between valid answers cannot be seen in the runs.
 IMPLIED_CHECKERS: dict[str, str] = {
     "longest-palindromic-substring": "several substrings can share the longest length",
+    "subarray-with-elements-greater-than-varying-threshold": (
+        "the size of any subarray whose elements exceed threshold / size is accepted"
+    ),
 }
 
 

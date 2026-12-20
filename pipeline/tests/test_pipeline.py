@@ -343,6 +343,10 @@ def test_implied_several_answers_get_a_checker():
     found = detect("longest-palindromic-substring", "string", "", [], [])
     assert found.comparison == {"mode": "checker", "checker": "longest-palindromic-substring"}
     assert found.checker_reason == "several substrings can share the longest length"
+    # "Return the size of any such subarray": several sizes can be valid.
+    slug = "subarray-with-elements-greater-than-varying-threshold"
+    found = detect(slug, "int", "Return the size of any such subarray.", [], [])
+    assert found.comparison == {"mode": "checker", "checker": slug}
 
 
 def test_python_solutions_are_read_from_the_python_tabs():
