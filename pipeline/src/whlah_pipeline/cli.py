@@ -63,7 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     rejected = sum(p["count"] for p in report.constraints_rejected)
     print(
-        f"{report.with_validator} problems have a constraint validator; {rejected} tests broke "
+        f"{report.with_validator} problems have a constraint validator "
+        f"({report.with_manual_validator} hand-written); {rejected} tests broke "
         f"the constraints in {len(report.constraints_rejected)} problems; "
         f"{len(report.constraints_unread)} problems have constraints the parser could not read"
     )
