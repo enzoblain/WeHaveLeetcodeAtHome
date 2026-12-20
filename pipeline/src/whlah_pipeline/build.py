@@ -19,6 +19,7 @@ from .limits import DEFAULT
 from .manual import manual_validator, promise_validator
 from .sheet import render_sheet
 from .signature import Unconvertible, parse_signature
+from .unencodable import constant_output
 from .unencodable import reason as unencodable_reason
 from .uniqueness import check as check_uniqueness
 from .values import parse_tests
@@ -49,6 +50,7 @@ class Report:
     constraint_lines_unread: int = 0
     uniqueness_dropped: list[dict] = field(default_factory=list)
     uniqueness_unchecked: list[dict] = field(default_factory=list)
+    constant_output: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -77,6 +79,7 @@ class Report:
                 "total": sum(p["count"] for p in self.uniqueness_dropped),
                 "unchecked": self.uniqueness_unchecked,
             },
+            "constantOutput": self.constant_output,
         }
 
 
@@ -309,6 +312,8 @@ def build(
             report.needs_checker.append(
                 {"id": problem["id"], "slug": problem["slug"], "reason": reason}
             )
+        if constant := constant_output(problem, tests["tests"]):
+            report.constant_output.append(constant)
         problem_validator.validate(problem)
         tests_validator.validate(tests)
         folder = f"{problem['id']:04d}-{problem['slug']}"
