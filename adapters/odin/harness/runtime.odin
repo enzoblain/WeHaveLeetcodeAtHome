@@ -9,6 +9,8 @@ import "base:intrinsics"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
+import "core:strings"
 import "core:time"
 
 // Reads the tests file given as the first argument and returns its `tests`
@@ -41,12 +43,35 @@ whlah_load :: proc() -> json.Array {
 	return tests
 }
 
-// Writes the result of test `index` as one JSON line: `{"test":0,"output":...,"ns":123}`.
+// Peak resident memory of this process in kilobytes (`VmHWM`), or 0 where
+// `/proc` does not exist (only Linux, so inside the container).
+whlah_peak_kb :: proc() -> int {
+	data, err := os.read_entire_file("/proc/self/status", context.allocator)
+	if err != nil {
+		return 0
+	}
+	defer delete(data)
+	text := string(data)
+	key := "VmHWM:"
+	for line in strings.split_lines_iterator(&text) {
+		if strings.has_prefix(line, key) {
+			value, _ := strconv.parse_int(strings.trim_space(strings.trim_suffix(line[len(key):], "kB")))
+			return value
+		}
+	}
+	return 0
+}
+
+// Writes the result of test `index` as one JSON line: `{"test":0,"output":...,"ns":123,"kb":4096}`;
+// `kb` is left out where the peak memory is unknown.
 whlah_emit :: proc(index: int, output: json.Value, elapsed: time.Duration) {
 	line := make(json.Object)
 	line["test"] = json.Integer(index)
 	line["output"] = output
 	line["ns"] = json.Integer(time.duration_nanoseconds(elapsed))
+	if kb := whlah_peak_kb(); kb > 0 {
+		line["kb"] = json.Integer(kb)
+	}
 	data, err := json.marshal(json.Value(line))
 	if err != nil {
 		fmt.eprintfln("cannot write the output of test %d: %v", index, err)
