@@ -10,6 +10,8 @@ from jsonschema import Draft202012Validator
 
 from .categories import categorize
 from .comparison import detect
+from .constraints import apply as apply_constraints
+from .constraints import build_validator
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
@@ -33,6 +35,12 @@ class Report:
     modes: dict[str, int] = field(default_factory=dict)
     needs_checker: list[dict] = field(default_factory=list)
     failing_solutions: list[dict] = field(default_factory=list)
+    with_validator: int = 0
+    constraints_rejected: list[dict] = field(default_factory=list)
+    constraints_unread: list[dict] = field(default_factory=list)
+    constraints_discarded: list[dict] = field(default_factory=list)
+    constraint_lines: int = 0
+    constraint_lines_unread: int = 0
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -47,6 +55,14 @@ class Report:
             "comparisonModes": self.modes,
             "needsChecker": self.needs_checker,
             "failingSolutions": self.failing_solutions,
+            "withValidator": self.with_validator,
+            "constraintsRejected": self.constraints_rejected,
+            "constraintsUnread": self.constraints_unread,
+            "constraintsDiscarded": self.constraints_discarded,
+            "constraintLines": {
+                "total": self.constraint_lines,
+                "unread": self.constraint_lines_unread,
+            },
         }
 
 
@@ -119,6 +135,31 @@ def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
         )
 
 
+def _check_constraints(report: Report, record: dict, problem: dict, tests: dict) -> None:
+    """Drop the tests that break the statement's constraints and record what happened."""
+    entry = {"id": problem["id"], "slug": problem["slug"]}
+    examples = [t for t in tests["tests"] if t.get("official")]
+    parsed = build_validator(
+        record.get("problem_description", ""),
+        parse_signature(record["starter_code"], record["entry_point"]),
+        examples,
+    )
+    report.constraint_lines += parsed.lines
+    report.constraint_lines_unread += parsed.unread_lines
+    if parsed.discarded:
+        report.constraints_discarded.append(entry | {"clauses": parsed.discarded})
+    if parsed.validator is None:
+        report.constraints_unread.append(entry | {"reason": parsed.unreadable})
+        return
+    report.with_validator += 1
+    kept, rejected = apply_constraints(parsed.validator, tests["tests"])
+    if rejected:
+        tests["tests"] = kept
+        report.constraints_rejected.append(
+            entry | {"count": len(rejected), "of": len(kept) + len(rejected), "first": rejected[0]}
+        )
+
+
 def _checker_reason(cleaning: Cleaning | None) -> str:
     if cleaning is None or cleaning.reason is None:
         return "the statement accepts any answer"
@@ -132,6 +173,9 @@ def build(
     solutions: Callable[[int], list[str]] | None = None,
 ) -> Report:
     """Write the first `limit` convertible problems (all when None), by id, into `out`.
+
+    Tests that break the constraints of the statement are dropped first (see constraints.py);
+    official examples are always kept.
 
     `solutions` gives the Python solutions of a problem id; when set, tests on which they crash
     or disagree are removed (see differential.py).
@@ -157,6 +201,7 @@ def build(
                 {"id": record["question_id"], "slug": record["task_id"], "reason": str(error)}
             )
             continue
+        _check_constraints(report, record, problem, tests)
         cleaning = None
         if solutions is not None:
             cleaning = clean(
