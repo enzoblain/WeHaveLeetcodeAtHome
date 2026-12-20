@@ -52,6 +52,7 @@ pub fn run(limit: Option<u32>) -> Result<(), String> {
             pipeline.display()
         ));
     }
+    home::mark(&home)?;
     let status = Command::new("uv")
         .args(uv_args(&pipeline, &data_dir, limit))
         .env(HOME_VAR, &home)
