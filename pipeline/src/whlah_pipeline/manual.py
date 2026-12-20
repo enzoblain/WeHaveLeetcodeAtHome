@@ -530,6 +530,66 @@ MANUAL: dict[int, list[Clause]] = {
 }
 
 
+def _fair_swap_exists(alice: list, bob: list) -> bool:
+    gap = sum(alice) - sum(bob)
+    owned = set(bob)
+    return gap % 2 == 0 and any(x - gap // 2 in owned for x in alice)
+
+
+def _spread_possible(items: list) -> bool:
+    return not items or max(Counter(items).values()) <= (len(items) + 1) // 2
+
+
+def _groups_possible(sizes: list) -> bool:
+    return all(n % size == 0 for size, n in Counter(sizes).items())
+
+
+def _gardens(n: int, paths: list) -> bool:
+    degree = Counter(g for path in paths for g in path)
+    return all(a != b for a, b in paths) and all(d <= 3 for d in degree.values())
+
+
+def _letters_apart(text: str) -> bool:
+    return all(a != b or a == "?" for a, b in zip(text, text[1:], strict=False))
+
+
+# Guarantees a statement gives on top of its bounds, often that a valid answer exists. A
+# checker relies on them, so they apply whether or not the Constraints section was parsed.
+PROMISES: dict[int, list[Clause]] = {
+    888: [
+        ("a fair swap exists", lambda i: _fair_swap_exists(i["aliceSizes"], i["bobSizes"])),
+    ],
+    922: [
+        (
+            "half of nums is even",
+            lambda i: 2 * sum(x % 2 == 0 for x in i["nums"]) == len(i["nums"]),
+        ),
+    ],
+    969: [
+        (
+            "arr is a permutation of 1..n",
+            lambda i: sorted(i["arr"]) == list(range(1, len(i["arr"]) + 1)),
+        ),
+    ],
+    984: [
+        (
+            "max(a, b) <= 2 * (min(a, b) + 1)",
+            lambda i: max(i["a"], i["b"]) <= 2 * min(i["a"], i["b"]) + 2,
+        )
+    ],
+    1042: [("no self path, at most 3 paths per garden", lambda i: _gardens(i["n"], i["paths"]))],
+    1054: [
+        (
+            "an arrangement without equal neighbours exists",
+            lambda i: _spread_possible(i["barcodes"]),
+        )
+    ],
+    1282: [("a valid grouping exists", lambda i: _groups_possible(i["groupSizes"]))],
+    1576: [("no two equal letters are adjacent", lambda i: _letters_apart(i["s"]))],
+    1968: [("nums are distinct", lambda i: len(set(i["nums"])) == len(i["nums"]))],
+}
+
+
 @dataclass
 class HandClause:
     """A hand-written clause, with the interface of `constraints.Clause`."""
@@ -549,8 +609,12 @@ def manual_validator(problem_id: int, examples: list[dict]) -> tuple[Validator |
     in `constraints.build_validator`. Returns (None, dropped) when the problem has no
     hand-written clause left.
     """
+    return _validator(MANUAL.get(problem_id, []), examples)
+
+
+def _validator(clauses: list[Clause], examples: list[dict]) -> tuple[Validator | None, list[str]]:
     kept, dropped = [], []
-    for text, check in MANUAL.get(problem_id, []):
+    for text, check in clauses:
         clause = HandClause(text, check)
         try:
             accepted = all(clause.holds(e["input"]) for e in examples)
@@ -559,3 +623,11 @@ def manual_validator(problem_id: int, examples: list[dict]) -> tuple[Validator |
         (kept if accepted else dropped).append(clause)
     validator = Validator(kept) if kept else None
     return validator, [c.text for c in dropped]
+
+
+def promise_validator(problem_id: int, examples: list[dict]) -> tuple[Validator | None, list[str]]:
+    """The validator of the promises of `problem_id` (see PROMISES) and the clauses dropped.
+
+    Clauses are dropped as in `manual_validator`; (None, dropped) when none is left.
+    """
+    return _validator(PROMISES.get(problem_id, []), examples)

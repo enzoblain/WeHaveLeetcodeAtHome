@@ -10,13 +10,13 @@ from jsonschema import Draft202012Validator
 
 from .categories import categorize
 from .comparison import detect
+from .constraints import Validator, build_validator
 from .constraints import apply as apply_constraints
-from .constraints import build_validator
 from .dataset import records
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .examples import merge_examples, parse_examples
 from .limits import DEFAULT
-from .manual import manual_validator
+from .manual import manual_validator, promise_validator
 from .sheet import render_sheet
 from .signature import Unconvertible, parse_signature
 from .unencodable import reason as unencodable_reason
@@ -173,8 +173,19 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
             report.constraints_discarded.append(entry | {"clauses": dropped, "manual": True})
         if validator is None:
             report.constraints_unread.append(entry | {"reason": parsed.unreadable})
-            return
-        report.with_manual_validator += 1
+        else:
+            report.with_manual_validator += 1
+    promises, dropped = promise_validator(problem["id"], examples)
+    if dropped:
+        report.constraints_discarded.append(entry | {"clauses": dropped, "promise": True})
+    if promises is not None:
+        validator = (
+            Validator(validator.clauses + promises.clauses, validator.node_params)
+            if validator
+            else promises
+        )
+    if validator is None:
+        return
     report.with_validator += 1
     kept, rejected = apply_constraints(validator, tests["tests"])
     if rejected:
