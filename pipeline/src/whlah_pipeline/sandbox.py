@@ -5,7 +5,8 @@ The build executes code it did not write, so each run gets, as far as the platfo
 - no new process on macOS (the profile denies fork), `RLIMIT_NPROC` on Linux;
 - writes only inside a temporary working folder, deleted afterwards (macOS profile; on Linux the
   folder is the working directory and `RLIMIT_FSIZE` caps what one file can hold);
-- CPU time (`RLIMIT_CPU`), file size (`RLIMIT_FSIZE`) and wall-clock limits;
+- CPU time (`RLIMIT_CPU`), file size (`RLIMIT_FSIZE`) and wall-clock limits, set by a small
+  launcher that execs the code (`preexec_fn` is unsafe while threads run);
 - memory: `RLIMIT_AS` on Linux; macOS refuses it, so the parent polls the resident size and
   kills the process past the limit.
 If no isolation is available the run is refused, never done unprotected.
@@ -13,7 +14,6 @@ If no isolation is available the run is refused, never done unprotected.
 
 import functools
 import os
-import resource
 import shutil
 import subprocess
 import sys
@@ -26,6 +26,7 @@ CPU_LIMIT_SECONDS = 150
 FILE_SIZE_LIMIT_MB = 16
 MAX_PROCESSES = 256
 _POLL_SECONDS = 0.05
+_LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_launcher.py")
 
 _PROFILE = """(version 1)
 (allow default)
@@ -49,17 +50,6 @@ class Outcome:
     stopped: str | None = None
 
 
-def _limits() -> None:
-    """Runs in the child before exec: caps CPU time, file size and, where it works, memory."""
-    resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
-    size = FILE_SIZE_LIMIT_MB << 20
-    resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
-    if sys.platform != "darwin":
-        memory = MEMORY_LIMIT_MB << 20
-        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-        resource.setrlimit(resource.RLIMIT_NPROC, (MAX_PROCESSES, MAX_PROCESSES))
-
-
 @functools.cache
 def _check_unshare(unshare: str) -> None:
     """Fail with the reason where namespaces are forbidden (containers, hardened kernels)."""
@@ -72,7 +62,16 @@ def _check_unshare(unshare: str) -> None:
         )
 
 
+def _launcher(argv: list[str]) -> list[str]:
+    """Wrap `argv` in the launcher, which sets the limits and then execs it."""
+    limits = [CPU_LIMIT_SECONDS, FILE_SIZE_LIMIT_MB << 20]
+    # Linux only: macOS refuses RLIMIT_AS (the parent polls instead) and the profile denies fork.
+    limits += [MEMORY_LIMIT_MB << 20, MAX_PROCESSES] if sys.platform != "darwin" else [0, 0]
+    return [sys.executable, "-S", _LAUNCHER, *map(str, limits), "--", *argv]
+
+
 def _command(argv: list[str], work: str) -> list[str]:
+    argv = _launcher(argv)
     if sys.platform == "darwin":
         if not shutil.which("sandbox-exec"):
             raise SandboxUnavailable("sandbox-exec is missing")
@@ -104,7 +103,6 @@ def run(argv: list[str], stdin: str, timeout: float) -> Outcome:
             text=True,
             cwd=work,
             env={"PATH": os.environ.get("PATH", ""), "HOME": work, "TMPDIR": work},
-            preexec_fn=_limits,
             start_new_session=True,
         )
         stopped: list[str] = []
