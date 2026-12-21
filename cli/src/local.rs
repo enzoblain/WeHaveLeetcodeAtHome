@@ -101,9 +101,10 @@ fn apply_limits(memory_mb: u64) {
     };
     set(RLIMIT_CPU, CPU_SECONDS);
     set(RLIMIT_NPROC, MAX_PROCESSES);
-    // Virtual size is far above resident size (runtimes reserve address space).
+    // Only a backstop, far above the limit: the sampled resident size must report the
+    // Memory Limit first, not a failed allocation inside the program.
     #[cfg(not(target_os = "macos"))]
-    set(RLIMIT_AS, (memory_mb * 4).max(4096) * 1024 * 1024);
+    set(RLIMIT_AS, (memory_mb * 32).max(32768) * 1024 * 1024);
     #[cfg(target_os = "macos")]
     let _ = memory_mb;
 }
