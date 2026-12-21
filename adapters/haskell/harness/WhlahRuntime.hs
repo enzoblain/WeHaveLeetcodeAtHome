@@ -42,7 +42,7 @@ import System.IO
 import System.Mem (getAllocationCounter, performMajorGC)
 import WhlahTypes
 
--- | A tests file the harness cannot read: exit status 2, the CLI's own error.
+-- | A tests file the harness cannot read: exit status 111, the CLI's own error.
 newtype BadTest = BadTest String deriving (Show)
 
 instance Exception BadTest
@@ -383,7 +383,7 @@ measure call = do
 badTests :: String -> IO a
 badTests message = do
   hPutStrLn stderr ("whlah harness: " ++ message)
-  exitWith (ExitFailure 2)
+  exitWith (ExitFailure 111)
 
 -- | Runs every test of the file named on the command line through runCase,
 -- printing one JSON line per test ({"test":0,"output":...,"ns":...,"kb":...}).

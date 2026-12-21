@@ -5,7 +5,7 @@
 
 open Whlah_types
 
-(** A tests file the harness cannot read: exit status 2, the CLI's own error. *)
+(** A tests file the harness cannot read: exit status 111, the CLI's own error. *)
 exception Bad_test of string
 
 let bad message = raise (Bad_test message)
@@ -357,7 +357,7 @@ let measure (call : unit -> 'a) (write : Buffer.t -> 'a -> unit) : outcome =
 
 let bad_tests message =
   prerr_string ("whlah harness: " ^ message ^ "\n");
-  exit 2
+  exit 111
 
 (** Runs every test of the file named on the command line through [run_case],
     printing one JSON line per test ([{"test":0,"output":...,"ns":...,"kb":...}]). *)
