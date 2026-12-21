@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from whlah_pipeline import dataset
 from whlah_pipeline.build import build, convert
 from whlah_pipeline.cli import main
 from whlah_pipeline.comparison import detect, lenient, matches
@@ -90,6 +91,7 @@ def source(tmp_path: Path) -> Path:
     (folder / "LeetCodeDataset-test.jsonl").write_text(
         "\n".join(json.dumps(r) for r in RECORDS[2:]) + "\n", encoding="utf-8"
     )
+    (folder / ".revision").write_text(dataset.REVISION + "\n", encoding="utf-8")
     return folder
 
 
