@@ -21,6 +21,7 @@ from .design import convert as convert_design
 from .differential import ENOUGH_SOLUTIONS, Cleaning, clean
 from .doocs import python_solutions
 from .examples import merge_examples, parse_examples
+from .exponents import restore
 from .inplace import fill_outputs
 from .limits import DEFAULT
 from .manual import manual_validator, promise_validator
@@ -75,6 +76,10 @@ class Report:
     design: list[dict] = field(default_factory=list)
     titles_from_doocs: int = 0
     titles_from_slug: list[dict] = field(default_factory=list)
+    exponents_restored: int = 0
+    exponents_powers: int = 0
+    exponents_confirmed: int = 0
+    exponents_doubtful: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -116,6 +121,13 @@ class Report:
                 "fromDoocs": self.titles_from_doocs,
                 "fromSlug": len(self.titles_from_slug),
                 "rebuiltFromSlug": self.titles_from_slug,
+            },
+            "exponents": {
+                "statementsRestored": self.exponents_restored,
+                "powersRestored": self.exponents_powers,
+                "statementsConfirmed": self.exponents_confirmed,
+                "statementsDoubtful": len(self.exponents_doubtful),
+                "doubtful": self.exponents_doubtful,
             },
             "design": {
                 "converted": len(self.design),
@@ -227,6 +239,21 @@ def _record_cleaning(report: Report, problem: dict, cleaning: Cleaning) -> None:
         )
 
 
+def _restore_exponents(report: Report, record: dict, pages: dict[int, str]) -> dict:
+    """The record with its statement's powers restored from doocs (see exponents.py)."""
+    found = restore(record.get("problem_description", ""), pages.get(record["question_id"]))
+    if found.restored:
+        report.exponents_restored += 1
+        report.exponents_powers += found.restored
+    if found.confirmed:
+        report.exponents_confirmed += 1
+    elif found.doubtful:
+        report.exponents_doubtful.append(
+            {"id": record["question_id"], "slug": record["task_id"], "numbers": found.doubtful}
+        )
+    return record | {"problem_description": found.statement, "powers_confirmed": found.confirmed}
+
+
 def _check_constraints(report: Report, record: dict, problem: dict, tests: dict) -> None:
     """Drop the tests that break the statement's constraints and record what happened."""
     entry = {"id": problem["id"], "slug": problem["slug"]}
@@ -235,6 +262,7 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
         record.get("problem_description", ""),
         parse_signature(record["starter_code"], record["entry_point"]),
         examples,
+        guess_powers=not record.get("powers_confirmed"),
     )
     report.constraint_lines += parsed.lines
     report.constraint_lines_unread += parsed.unread_lines
@@ -400,6 +428,7 @@ def build(
     solutions: Callable[[int], list[str]] | None = None,
     readmes: list[tuple[int, str]] | None = None,
     second: Callable[[int], list[str]] | None = None,
+    statements: list[tuple[int, str]] | None = None,
 ) -> Report:
     """Write the first `limit` convertible problems (all when None), by id, into `out`.
 
@@ -414,6 +443,9 @@ def build(
     `readmes` are the doocs READMEs (id, text); when set, the design problems among them that
     the dataset lacks are added (see design.py).
 
+    `statements` are the doocs READMEs the powers of the statements are restored from (see
+    exponents.py); they default to `readmes`.
+
     Previous problems/, index.json and report.json in `out` are replaced.
 
     Raises:
@@ -423,12 +455,14 @@ def build(
     problem_validator, tests_validator = _validators()
     report = Report()
     titles = doocs_titles(readmes or [])
+    pages = dict(statements if statements is not None else readmes or [])
     index = []
     shutil.rmtree(out / "problems", ignore_errors=True)
     (out / "problems").mkdir(parents=True)
     for record in sorted(records(source), key=lambda r: r["question_id"]):
         if limit is not None and report.converted >= limit:
             break
+        record = _restore_exponents(report, record, pages)
         try:
             problem, tests, dropped = convert(record)
         except Unconvertible as error:
