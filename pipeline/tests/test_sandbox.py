@@ -2,6 +2,7 @@
 
 import hashlib
 import socket
+import subprocess
 import sys
 import tarfile
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from whlah_pipeline import archive, differential, doocs, sandbox, walkccc
+from whlah_pipeline import archive, dataset, differential, doocs, sandbox, walkccc
 from whlah_pipeline.differential import run_solution
 from whlah_pipeline.signature import Signature
 
@@ -159,3 +160,90 @@ def test_walkccc_keeps_every_python_solution_and_checks_its_checksum(monkeypatch
     assert walkccc.load_solutions(tmp_path / "good", 1) == ["first", "second"]
     assert walkccc.load_solutions(tmp_path / "good", 10) == ["ten"]
     assert walkccc.load_solutions(tmp_path / "good", 2) == []
+
+
+def test_the_launcher_applies_memory_and_process_limits():
+    probe = (
+        "import resource;"
+        "print(resource.getrlimit(resource.RLIMIT_CPU)[0],"
+        "resource.getrlimit(resource.RLIMIT_FSIZE)[0],"
+        "resource.getrlimit(resource.RLIMIT_AS)[0], resource.getrlimit(resource.RLIMIT_NPROC)[0])"
+    )
+    # macOS refuses a lowered address-space limit, as the sandbox knows: it passes 0 there.
+    memory, processes = ("0", "0") if sys.platform == "darwin" else ("1073741824", "99")
+    done = subprocess.run(
+        [sys.executable, "-S", sandbox._LAUNCHER, "7", "8192", memory, processes, "--"]
+        + [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+    )
+    cpu, size, got_memory, got_processes = done.stdout.split()
+    assert (cpu, size) == ("7", "8192"), done.stderr
+    if sys.platform != "darwin":
+        assert (got_memory, got_processes) == (memory, processes)
+
+
+def test_the_launcher_skips_the_limits_set_to_zero():
+    probe = "import resource;print(resource.getrlimit(resource.RLIMIT_CPU)[0])"
+    done = subprocess.run(
+        [sys.executable, "-S", sandbox._LAUNCHER, "5", "4096", "0", "0", "--"]
+        + [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+    )
+    assert done.stdout.strip() == "5", done.stderr
+
+
+def _dataset_responses(monkeypatch, bodies: dict[str, bytes]):
+    def fake(url, timeout):
+        return _Response(bodies[url.rsplit("-", 1)[1].removesuffix(".jsonl")])
+
+    monkeypatch.setattr(dataset.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(
+        dataset, "SHA256", {k: hashlib.sha256(v).hexdigest() for k, v in bodies.items()}
+    )
+
+
+def test_a_dataset_file_with_a_wrong_checksum_is_refused(monkeypatch, tmp_path: Path):
+    _dataset_responses(monkeypatch, {"train": b"{}\n", "test": b"{}\n"})
+    monkeypatch.setattr(dataset, "SHA256", {"train": "0" * 64, "test": "0" * 64})
+    with pytest.raises(OSError, match="SHA-256"):
+        dataset.download(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_dataset_cache_with_an_old_revision_is_replaced(monkeypatch, tmp_path: Path):
+    _dataset_responses(monkeypatch, {"train": b"new\n", "test": b"new\n"})
+    for split in dataset.SPLITS:
+        dataset.split_path(tmp_path, split).write_bytes(b"old\n")
+    (tmp_path / ".revision").write_text("0ld\n", encoding="utf-8")
+    dataset.download(tmp_path)
+    assert dataset.split_path(tmp_path, "train").read_bytes() == b"new\n"
+    assert (tmp_path / ".revision").read_text().strip() == dataset.REVISION
+    dataset.split_path(tmp_path, "train").write_bytes(b"kept\n")
+    dataset.download(tmp_path)  # same revision: nothing is fetched again
+    assert dataset.split_path(tmp_path, "train").read_bytes() == b"kept\n"
+
+
+def test_an_archive_cache_with_an_old_revision_is_replaced(monkeypatch, tmp_path: Path):
+    data = _archive({"leetcode-x/solution/0000-0099/0001.Two-Sum/README_EN.md": b"# new"})
+    monkeypatch.setattr(archive.urllib.request, "urlopen", lambda *a, **k: _Response(data))
+    monkeypatch.setattr(doocs, "ARCHIVE_SHA256", hashlib.sha256(data).hexdigest())
+    (tmp_path / "1.md").write_bytes(b"# old")
+    (tmp_path / ".complete").write_text("0ld\n", encoding="utf-8")
+    doocs.download(tmp_path)
+    assert (tmp_path / "1.md").read_bytes() == b"# new"
+
+
+def test_the_launcher_command_carries_the_memory_and_process_limits(monkeypatch):
+    monkeypatch.setattr(sandbox.sys, "platform", "linux")
+    command = sandbox._launcher(["prog", "arg"])
+    assert command[3:] == [
+        str(sandbox.CPU_LIMIT_SECONDS),
+        str(sandbox.FILE_SIZE_LIMIT_MB << 20),
+        str(sandbox.MEMORY_LIMIT_MB << 20),
+        str(sandbox.MAX_PROCESSES),
+        "--",
+        "prog",
+        "arg",
+    ]

@@ -508,6 +508,7 @@ pub fn test_answer(
             language.flag()
         ));
     }
+    saves::refuse_saved_file(home, language, &file, &answer)?;
     let tests_path = folder.join("tests.json");
     let mut tests: Value = serde_json::from_str(
         &fs::read_to_string(&tests_path)
