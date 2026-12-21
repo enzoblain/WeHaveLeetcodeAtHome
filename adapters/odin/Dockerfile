@@ -1,7 +1,7 @@
 # Image that compiles and runs an Odin answer for `whlah test`.
 # Built by the CLI from this file (no build context); the Odin release is the
 # one the CI job pins, checked against its SHA-256.
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ARG TARGETARCH
 ARG ODIN_VERSION=dev-2026-09

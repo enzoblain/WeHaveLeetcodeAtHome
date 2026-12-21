@@ -236,7 +236,7 @@ local function spin(s, label)
 end
 
 --- Judge the answer of the current tab.
----@param args string[] `:Whlah test` arguments: flags (`--local`, `--docker`) and an optional language
+---@param args string[] `:Whlah test` arguments: flags (`--local`; Docker is the default) and an optional language
 ---@param examples boolean run only the examples of the statement
 function M.run(args, examples)
   local s = layout.session()

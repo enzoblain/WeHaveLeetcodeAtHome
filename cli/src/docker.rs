@@ -136,9 +136,17 @@ fn ensure_image(tag: &str, dockerfile: &'static str) -> Result<(), String> {
     }
 }
 
+/// A `--mount` value for a bind mount. Unlike `-v`, it takes a host path with a colon; the
+/// source is quoted as CSV so a comma or a quote in the path stays part of it.
 fn mount(host: &Path, container: &str, read_only: bool) -> String {
-    let suffix = if read_only { ":ro" } else { "" };
-    format!("{}:{container}{suffix}", host.display())
+    let source = host.display().to_string();
+    let source = if source.contains([',', '"']) {
+        format!("\"source={}\"", source.replace('"', "\"\""))
+    } else {
+        format!("source={source}")
+    };
+    let suffix = if read_only { ",readonly" } else { "" };
+    format!("type=bind,{source},target={container}{suffix}")
 }
 
 /// `docker run` arguments followed by a command.
@@ -173,6 +181,9 @@ impl Backend for Docker {
             "none",
             "--memory",
             COMPILE_MEMORY,
+            // Same value as --memory: no swap, so the limit is real.
+            "--memory-swap",
+            COMPILE_MEMORY,
             "--cpus",
             "2",
             "--pids-limit",
@@ -188,9 +199,9 @@ impl Backend for Docker {
             "HOME=/tmp",
             "--user",
             &user_ids()?,
-            "-v",
+            "--mount",
             &src,
-            "-v",
+            "--mount",
             &out,
             "-w",
             "/work",
@@ -253,9 +264,9 @@ impl Backend for Docker {
             "/tmp",
             "--user",
             &user_ids()?,
-            "-v",
+            "--mount",
             &out,
-            "-v",
+            "--mount",
             &tests,
             "-w",
             "/work",
@@ -311,20 +322,46 @@ impl Backend for Docker {
         let _ = stdout_reader.join();
         let stderr = stderr_reader.join().unwrap_or_default();
 
+        // The container is kept (no `--rm`) so Docker can say whether it was OOM-killed.
+        let oom_killed = status.code() == Some(137) && was_oom_killed(&name);
+        let _ = docker(&["rm", "-f", &name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
         let end = if timed_out {
             End::TimedOut
         } else {
             match status.code() {
                 Some(0) => End::Finished,
-                // Killed with SIGKILL while we did not ask for it: the memory limit.
-                Some(137) => End::OutOfMemory,
                 Some(125..=127) => {
                     return Err(format!("docker failed to start the tests:\n{stderr}"))
                 }
-                code => End::Crashed { code, stderr },
+                code => killed_end(code, oom_killed, &stderr),
             }
         };
         Ok(Run { lines, end })
+    }
+}
+
+/// Whether Docker recorded that the kernel killed the stopped container for its memory.
+fn was_oom_killed(name: &str) -> bool {
+    docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+}
+
+/// How a program that exited with a non-zero `code` ended: exit 137 is a Memory Limit only
+/// when the container was OOM-killed, since anything else can send SIGKILL too.
+fn killed_end(code: Option<i32>, oom_killed: bool, stderr: &str) -> End {
+    if code == Some(137) && oom_killed {
+        End::OutOfMemory
+    } else {
+        End::Crashed {
+            code,
+            stderr: stderr.to_string(),
+        }
     }
 }
 
@@ -357,7 +394,34 @@ mod tests {
     #[test]
     fn mounts_are_read_only_on_request() {
         let p = Path::new("/a/b");
-        assert_eq!(mount(p, "/x", true), "/a/b:/x:ro");
-        assert_eq!(mount(p, "/x", false), "/a/b:/x");
+        assert_eq!(
+            mount(p, "/x", true),
+            "type=bind,source=/a/b,target=/x,readonly"
+        );
+        assert_eq!(mount(p, "/x", false), "type=bind,source=/a/b,target=/x");
+    }
+
+    #[test]
+    fn a_path_with_a_colon_or_a_comma_stays_one_source() {
+        assert_eq!(
+            mount(Path::new("/a:b/c"), "/x", false),
+            "type=bind,source=/a:b/c,target=/x"
+        );
+        assert_eq!(
+            mount(Path::new("/a,\"b/c"), "/x", true),
+            "type=bind,\"source=/a,\"\"b/c\",target=/x,readonly"
+        );
+    }
+
+    #[test]
+    fn only_an_oom_kill_is_a_memory_limit() {
+        assert_eq!(killed_end(Some(137), true, ""), End::OutOfMemory);
+        assert_eq!(
+            killed_end(Some(137), false, "x"),
+            End::Crashed {
+                code: Some(137),
+                stderr: "x".into()
+            }
+        );
     }
 }

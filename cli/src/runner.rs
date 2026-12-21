@@ -226,8 +226,11 @@ pub fn judge(
         max_kb = max_kb.max(parsed.get("kb").and_then(Value::as_u64).unwrap_or(0));
     }
     let done = run.lines.len();
+    // A program stopped after its last result (memory peak, silent exit) still fails a test
+    // that exists: the number never exceeds the count.
+    let failing = (done + 1).min(total.max(1));
     let stopped = |message: String| Verdict::RuntimeError {
-        test: done + 1,
+        test: failing,
         tests: total,
         message,
     };
@@ -240,12 +243,12 @@ pub fn judge(
         // An answer that calls `exit(0)` ends the program quietly before the last test.
         End::Finished => stopped(crash_message(Some(0), "")),
         End::TimedOut => Verdict::TimeLimit {
-            test: done + 1,
+            test: failing,
             tests: total,
             limit_ms: limits.time_ms,
         },
         End::OutOfMemory => Verdict::MemoryLimit {
-            test: done + 1,
+            test: failing,
             tests: total,
             limit_mb: limits.memory_mb,
         },
@@ -911,6 +914,18 @@ mod tests {
             verdict(&[], End::OutOfMemory),
             Verdict::MemoryLimit {
                 test: 1,
+                tests: 2,
+                limit_mb: 256
+            }
+        );
+    }
+
+    #[test]
+    fn a_memory_limit_after_the_last_result_stays_within_the_count() {
+        assert_eq!(
+            verdict(&[OK0, OK1], End::OutOfMemory),
+            Verdict::MemoryLimit {
+                test: 2,
                 tests: 2,
                 limit_mb: 256
             }
