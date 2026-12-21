@@ -170,16 +170,29 @@ function M.answer_path(s)
   return find_answer(s.dir, s.id, s.slug, s.lang)
 end
 
+--- Write the answer buffer if it has unsaved changes. A failed write is reported as an error.
+---@param s whlah.Session
+---@return boolean ok false when the write failed: the caller must stop
+function M.write_answer(s)
+  local path = find_answer(s.dir, s.id, s.slug, s.lang)
+  local buf = path and vim.fn.bufnr(path) or -1
+  if buf == -1 or not vim.bo[buf].modified then
+    return true
+  end
+  local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
+    vim.cmd("write")
+  end)
+  if not ok or vim.bo[buf].modified then
+    vim.notify("Whlah: cannot write the answer: " .. tostring(ok and "it is still modified" or err), vim.log.levels.ERROR)
+    return false
+  end
+  return true
+end
+
 --- Save the answer of a session (writes the buffer first: `whlah save` reads the file).
 local function save(s, done)
-  local path = find_answer(s.dir, s.id, s.slug, s.lang)
-  if path then
-    local buf = vim.fn.bufnr(path)
-    if buf ~= -1 and vim.bo[buf].modified then
-      vim.api.nvim_buf_call(buf, function()
-        vim.cmd("silent! write")
-      end)
-    end
+  if not M.write_answer(s) then
+    return
   end
   local args = { "save", tostring(s.id) }
   if s.lang then
@@ -208,16 +221,15 @@ function M.close(s)
   if s.closed then
     return
   end
+  -- A failed write leaves everything open: the unsaved changes must not be lost.
+  if not M.write_answer(s) then
+    return
+  end
   -- Mark it first: the tab's WinClosed handler would otherwise save, and so recreate the file.
   s.closed = true
   sessions[s.tab] = nil
   local path = find_answer(s.dir, s.id, s.slug, s.lang)
   local buf = path and vim.fn.bufnr(path) or -1
-  if buf ~= -1 and vim.bo[buf].modified then
-    vim.api.nvim_buf_call(buf, function()
-      vim.cmd("silent! write")
-    end)
-  end
   local args = { "close", tostring(s.id) }
   if s.lang then
     vim.list_extend(args, { "--lang", s.lang })
@@ -234,7 +246,7 @@ function M.close(s)
         vim.cmd("enew")
       end
     end
-    if buf ~= -1 and vim.api.nvim_buf_is_valid(buf) then
+    if buf ~= -1 and vim.api.nvim_buf_is_valid(buf) and not vim.bo[buf].modified then
       pcall(vim.api.nvim_buf_delete, buf, { force = true })
     end
   end, s.dir)
