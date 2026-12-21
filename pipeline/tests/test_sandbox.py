@@ -1,6 +1,7 @@
 """The build runs downloaded code: it must be stopped, harmless, and not end the build."""
 
 import hashlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -60,11 +61,47 @@ def test_a_large_file_is_refused(tmp_path):
 
 
 def test_a_file_outside_the_working_folder_cannot_be_written(tmp_path):
-    if sys.platform != "darwin":
-        pytest.skip("the write profile is macOS only")
     target = tmp_path / "escape"
     _stopped(f"open({str(target)!r}, 'w').write('x')\n" + OK)
     assert not target.exists()
+
+
+def test_the_isolation_is_named():
+    assert sandbox.isolation() in {"sandbox-exec", "bubblewrap", "landlock"}
+    if sys.platform == "darwin":
+        assert sandbox.isolation() == "sandbox-exec"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux isolations")
+@pytest.mark.parametrize("kind", ["bubblewrap", "landlock"])
+def test_each_linux_isolation_confines_writes(monkeypatch, tmp_path, kind):
+    if kind == "bubblewrap":
+        if not (shutil.which("bwrap") and sandbox._check_bwrap(shutil.which("bwrap"))):
+            pytest.skip("bubblewrap is not usable here")
+    elif not sandbox._check_landlock():
+        pytest.skip("this kernel has no Landlock")
+    monkeypatch.setattr(sandbox, "isolation", lambda: kind)
+    target = tmp_path / "escape"
+    code = f"open({str(target)!r}, 'w').write('x')"
+    outside = sandbox.run([sys.executable, "-I", "-c", code], "", 20)
+    assert outside.returncode != 0
+    assert not target.exists()
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    sandbox.run([sys.executable, "-I", "-c", f"import os;os.truncate({str(victim)!r}, 0)"], "", 20)
+    assert victim.read_text() == "keep"
+    inside = sandbox.run(
+        [sys.executable, "-I", "-c", "open('ok.txt', 'w').write('x');open('/dev/null', 'w')"],
+        "",
+        20,
+    )
+    assert inside.returncode == 0, inside.stderr
+
+
+def test_the_first_run_reports_the_isolation(capsys):
+    sandbox._announce.cache_clear()
+    sandbox.run([sys.executable, "-c", "pass"], "", 20)
+    assert f"with {sandbox.isolation()}" in capsys.readouterr().err
 
 
 def test_a_socket_cannot_connect():
