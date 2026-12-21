@@ -79,8 +79,20 @@ const RLIMIT_NPROC: i32 = 7;
 #[cfg(not(target_os = "macos"))]
 const RLIMIT_AS: i32 = 9;
 
-/// CPU seconds a whole run may use, a backstop for a program spinning between samples.
-const CPU_SECONDS: u64 = 120;
+/// CPU seconds added to the budget of a run for start-up and slow tests.
+const CPU_SLACK_SECONDS: u64 = 30;
+
+/// CPU seconds a whole run may use: a backstop well above what the per-test time limit
+/// allows over all tests, so it only stops a program the wall-clock check missed and
+/// never fails a correct answer. An unreadable test file gets only the slack.
+fn cpu_budget(tests: &Path, time_ms: u64) -> u64 {
+    let count = std::fs::read_to_string(tests)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value["tests"].as_array().map(Vec::len))
+        .unwrap_or(0) as u64;
+    (count * time_ms).div_ceil(1000) * 2 + CPU_SLACK_SECONDS
+}
 
 /// Processes the user may have, counting every one of theirs: high enough for a normal
 /// session, low enough to stop a fork bomb from filling the machine. Only set on macOS:
@@ -91,7 +103,7 @@ const MAX_PROCESSES: u64 = 2048;
 
 /// Sets the CPU, process and memory limits of the program. Failures are ignored: a limit
 /// the system refuses leaves the other checks (wall clock, sampling) in charge.
-fn apply_limits(memory_mb: u64) {
+fn apply_limits(memory_mb: u64, cpu_seconds: u64) {
     let set = |resource: i32, value: u64| {
         let limit = Rlimit {
             cur: value,
@@ -100,7 +112,7 @@ fn apply_limits(memory_mb: u64) {
         // SAFETY: `limit` is a valid `struct rlimit` for the two word-sized fields.
         unsafe { setrlimit(resource, &limit) };
     };
-    set(RLIMIT_CPU, CPU_SECONDS);
+    set(RLIMIT_CPU, cpu_seconds);
     #[cfg(target_os = "macos")]
     set(RLIMIT_NPROC, MAX_PROCESSES);
     // Only a backstop, far above the limit: the sampled resident size must report the
@@ -198,17 +210,18 @@ impl Backend for Local {
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
         let adapter = build_language(build)?.adapter()?;
-        let command = (adapter.run)(&build.join("out"), &build.join("tests.json"));
+        let tests = build.join("tests.json");
+        let command = (adapter.run)(&build.join("out"), &tests);
         let mut cmd = Command::new(&command[0]);
         cmd.args(&command[1..]);
-        supervise(cmd, limits)
+        supervise(cmd, limits, cpu_budget(&tests, limits.time_ms))
     }
 }
 
 /// Runs `cmd` in its own process group under resource limits and judges its output.
 /// The whole group is killed as soon as the program exits or is stopped, so a child it
 /// left holding the output pipe can neither delay the verdict nor outlive it.
-fn supervise(mut cmd: Command, limits: Limits) -> Result<Run, String> {
+fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -217,7 +230,7 @@ fn supervise(mut cmd: Command, limits: Limits) -> Result<Run, String> {
     // SAFETY: the closure only calls `setrlimit`, which is async-signal-safe.
     unsafe {
         cmd.pre_exec(move || {
-            apply_limits(memory_mb);
+            apply_limits(memory_mb, cpu_seconds);
             Ok(())
         });
     }
@@ -336,7 +349,7 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]).env("PIDFILE", &pidfile);
         let start = Instant::now();
-        let run = supervise(cmd, limits()).unwrap();
+        let run = supervise(cmd, limits(), 120).unwrap();
         let took = start.elapsed();
         let pid = std::fs::read_to_string(&pidfile)
             .unwrap()
@@ -372,6 +385,21 @@ mod tests {
         assert!(matches!(run.end, End::TimedOut));
         assert!(took < Duration::from_secs(5), "took {took:?}");
         assert!(settled(pid), "the leftover child is still running");
+    }
+
+    #[test]
+    fn the_cpu_budget_grows_with_the_number_of_tests() {
+        let dir = std::env::temp_dir().join(format!("whlah-cpu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tests.json");
+        std::fs::write(&path, format!("{{\"tests\": [{}]}}", ["{}"; 63].join(","))).unwrap();
+        // 63 tests of 5418 ms: the budget must exceed their total, 341 s.
+        assert!(cpu_budget(&path, 5418) > 341);
+        assert_eq!(
+            cpu_budget(&dir.join("missing.json"), 1000),
+            CPU_SLACK_SECONDS
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
