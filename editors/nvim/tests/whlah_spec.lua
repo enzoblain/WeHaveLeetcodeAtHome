@@ -108,7 +108,14 @@ return {
   checkhealth_shows_the_error = function()
     require("whlah").setup({ binary = "/nonexistent/whlah" })
     vim.cmd("checkhealth whlah")
-    local text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    -- Since Neovim 0.12 `:checkhealth` fills its buffer asynchronously: wait for the report.
+    local function text()
+      return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    end
+    vim.wait(5000, function()
+      return text():find("/nonexistent/whlah", 1, true) ~= nil
+    end)
+    local text = text()
     assert(text:find("ERROR", 1, true), text)
     assert(text:find("/nonexistent/whlah", 1, true), text)
   end,
