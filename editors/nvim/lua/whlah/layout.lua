@@ -9,6 +9,7 @@ local canonical = {
   hs = "hs", haskell = "hs", ocaml = "ocaml",
 }
 local extension = { odin = "odin", rust = "rs", py = "py", cpp = "cpp", hs = "hs", ocaml = "ml" }
+M.extension = extension
 
 ---@class whlah.Session
 ---@field tab integer
@@ -171,6 +172,51 @@ local function save(s, done)
     end
     if done then
       done(res)
+    end
+  end, s.dir)
+end
+
+--- Save the answer of a session on request (`:Whlah save`).
+---@param s whlah.Session
+---@param done fun(res: table)|nil
+function M.save(s, done)
+  save(s, done)
+end
+
+--- Close a session: `whlah close` saves the answer and removes its file, then the tab goes.
+---@param s whlah.Session
+function M.close(s)
+  if s.closed then
+    return
+  end
+  -- Mark it first: the tab's WinClosed handler would otherwise save, and so recreate the file.
+  s.closed = true
+  sessions[s.tab] = nil
+  local path = find_answer(s.dir, s.id, s.slug, s.lang)
+  local buf = path and vim.fn.bufnr(path) or -1
+  if buf ~= -1 and vim.bo[buf].modified then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent! write")
+    end)
+  end
+  local args = { "close", tostring(s.id) }
+  if s.lang then
+    vim.list_extend(args, { "--lang", s.lang })
+  end
+  cli.run(args, function(res)
+    if res.code ~= 0 then
+      warn("close failed: " .. vim.trim(res.stderr ~= "" and res.stderr or res.stdout))
+    end
+    pcall(vim.api.nvim_del_augroup_by_name, "whlah_tab_" .. s.tab)
+    if vim.api.nvim_tabpage_is_valid(s.tab) then
+      if #vim.api.nvim_list_tabpages() > 1 then
+        vim.cmd("tabclose! " .. vim.api.nvim_tabpage_get_number(s.tab))
+      else
+        vim.cmd("enew")
+      end
+    end
+    if buf ~= -1 and vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_delete, buf, { force = true })
     end
   end, s.dir)
 end
@@ -391,6 +437,21 @@ M.commands = {
     -- One problem per UTC day, the same for everyone with the same catalogue.
     local day = math.floor(os.time() / 86400)
     M.open(tostring(problems[day % #problems + 1].id), lang)
+  end,
+  list = function(args)
+    require("whlah.catalogue").list({ unpack(args, 2) })
+  end,
+  history = function()
+    require("whlah.catalogue").history()
+  end,
+  save = function()
+    require("whlah.catalogue").save()
+  end,
+  close = function()
+    require("whlah.catalogue").close()
+  end,
+  reset = function()
+    require("whlah.catalogue").reset()
   end,
   hints = function()
     M.hints()

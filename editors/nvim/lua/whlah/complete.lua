@@ -19,7 +19,7 @@ local takes_language = { open = true, save = true, close = true, test = true, ex
 -- The binary also accepts `python` and `haskell`; only the short canonical names are offered.
 M.languages = { "odin", "rust", "py", "cpp", "hs", "ocaml" }
 
-local function home()
+function M.home()
   local env = vim.env.WHLAH_HOME
   if env and env ~= "" then
     return env
@@ -32,7 +32,7 @@ local cache = { path = nil, mtime = nil, problems = {} }
 --- Problems of the built catalogue, re-read only when the index file changes.
 ---@return { id: integer, slug: string }[]
 function M.problems()
-  local path = vim.fs.joinpath(home(), "data", "index.json")
+  local path = vim.fs.joinpath(M.home(), "data", "index.json")
   local stat = vim.uv.fs_stat(path)
   if not stat then
     return {}
