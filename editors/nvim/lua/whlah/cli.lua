@@ -7,11 +7,12 @@ local M = {}
 --- (then `code` is 127 and `stderr` says why).
 ---@param args string[]
 ---@param on_exit fun(result: { code: integer, stdout: string, stderr: string })
+---@param cwd string|nil Folder to run in (`open` writes the answer file there).
 ---@return vim.SystemObj|nil
-function M.run(args, on_exit)
+function M.run(args, on_exit, cwd)
   local cmd = { require("whlah.config").options.binary }
   vim.list_extend(cmd, args)
-  local ok, proc = pcall(vim.system, cmd, { text = true }, vim.schedule_wrap(on_exit))
+  local ok, proc = pcall(vim.system, cmd, { text = true, cwd = cwd }, vim.schedule_wrap(on_exit))
   if not ok then
     vim.schedule(function()
       on_exit({ code = 127, stdout = "", stderr = ("cannot run `%s`: %s"):format(cmd[1], proc) })
