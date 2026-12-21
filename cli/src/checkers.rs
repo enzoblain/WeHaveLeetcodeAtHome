@@ -1876,10 +1876,12 @@ fn cells_by_distance(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
     let inside =
         |c: &Vec<i64>| c.len() == 2 && (0..rows).contains(&c[0]) && (0..cols).contains(&c[1]);
     let distance = |c: &Vec<i64>| (c[0] - r0).abs() + (c[1] - c0).abs();
+    if !cells.iter().all(inside) {
+        return Some(false);
+    }
     let distinct: HashSet<(i64, i64)> = cells.iter().map(|c| (c[0], c[1])).collect();
     Some(
-        cells.iter().all(inside)
-            && cells.len() as i64 == rows * cols
+        cells.len() as i64 == rows * cols
             && distinct.len() == cells.len()
             && cells.windows(2).all(|w| distance(&w[0]) <= distance(&w[1])),
     )
@@ -3389,7 +3391,13 @@ mod tests {
         assert!(ok(name, input.clone(), near_first, tie_swapped.clone()));
         let row_major = json!([[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]]);
         let twice = json!([[1, 2], [1, 2], [0, 2], [1, 1], [0, 1], [1, 0]]);
-        for wrong in [row_major, twice, json!([[1, 2], [0, 2]])] {
+        for wrong in [
+            row_major,
+            twice,
+            json!([[1, 2], [0, 2]]),
+            json!([[1]]),
+            json!([[]]),
+        ] {
             assert!(!ok(name, input.clone(), tie_swapped.clone(), wrong));
         }
     }
