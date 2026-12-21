@@ -24,7 +24,7 @@ _WHLAH_MAX_NODES = 10_000_000
 
 
 class WhlahBadTests(Exception):
-    """A tests file or an operation the harness cannot use: exit status 2."""
+    """A tests file or an operation the harness cannot use: exit status 111."""
 
 
 class _WhlahListNode:
@@ -340,6 +340,10 @@ def whlah_run(spec, tests_path, results):
             text = whlah_output_text(output, ty)
         except WhlahBadTests:
             raise
+        except SystemExit as e:
+            # `exit(3)` ends the program with its own status, as in the other languages; the
+            # CLI names it in the Runtime Error.
+            return e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
         except BaseException as e:  # noqa: BLE001 - a crash of the answer is a Runtime Error
             sys.stderr.write(whlah_error_text(e, path))
             return 1
@@ -371,7 +375,7 @@ def whlah_main(spec):
                 raise WhlahBadTests("usage: whlah_main.py (--compile OUT | TESTS)")
         except WhlahBadTests as e:
             sys.stderr.write(f"whlah: {e}\n")
-            status[0] = 2
+            status[0] = 111
 
     # Recursive answers on deep lists and trees need more than the default stack.
     sys.setrecursionlimit(1_000_000)

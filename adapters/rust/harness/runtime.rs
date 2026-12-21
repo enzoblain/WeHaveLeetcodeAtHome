@@ -617,10 +617,10 @@ extern "C" {
     fn dup2(from: i32, to: i32) -> i32;
 }
 
-/// A test the harness cannot read: exit status 2, the CLI's own error.
+/// A test the harness cannot read: exit status 111, the CLI's own error.
 fn whlah_bad_tests(message: &str) -> ! {
     eprintln!("whlah harness: {message}");
-    std::process::exit(2)
+    std::process::exit(111)
 }
 
 /// Runs every test of the file named on the command line through `case`, printing one
