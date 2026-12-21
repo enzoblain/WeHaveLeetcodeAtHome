@@ -10,6 +10,7 @@ use crate::index;
 use crate::language::{self, Language};
 #[cfg(test)]
 use crate::odin;
+use crate::output;
 use crate::problem;
 use crate::saves;
 
@@ -164,34 +165,40 @@ pub fn save_with(
 pub fn save(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let path = save_with(&home::home()?, &cwd, n, chosen)?;
-    println!("saved {}", display_name(&path));
-    Ok(())
+    output::print(&format!("saved {}\n", display_name(&path)))
 }
 
 /// `whlah open <n>`: restores or creates the answer file in the current folder.
 pub fn run(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     match open_with(&home::home()?, &cwd, n, chosen)? {
-        Opened::Created(path) => println!("created {}", display_name(&path)),
-        Opened::Restored(path) => println!("restored {} from your last save", display_name(&path)),
-        Opened::Kept(path) => eprintln!(
-            "whlah: {} already exists; left unchanged",
+        Opened::Created(path) => output::print(&format!("created {}\n", display_name(&path))),
+        Opened::Restored(path) => output::print(&format!(
+            "restored {} from your last save\n",
             display_name(&path)
-        ),
-        Opened::KeptDiffering(path) => eprintln!(
-            "whlah: {} already exists and differs from your last save; left unchanged (the save is kept)",
-            display_name(&path)
-        ),
+        )),
+        Opened::Kept(path) => {
+            eprintln!(
+                "whlah: {} already exists; left unchanged",
+                display_name(&path)
+            );
+            Ok(())
+        }
+        Opened::KeptDiffering(path) => {
+            eprintln!(
+                "whlah: {} already exists and differs from your last save; left unchanged (the save is kept)",
+                display_name(&path)
+            );
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// `whlah close <n>`: saves the answer file of the current folder, then removes it.
 pub fn close(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let path = close_with(&home::home()?, &cwd, n, chosen)?;
-    println!("saved and removed {}", display_name(&path));
-    Ok(())
+    output::print(&format!("saved and removed {}\n", display_name(&path)))
 }
 
 fn display_name(path: &Path) -> String {
