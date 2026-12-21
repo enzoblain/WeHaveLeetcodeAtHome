@@ -21,7 +21,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::checkers;
 use crate::compare;
@@ -458,6 +458,7 @@ pub fn test_in(backend: &dyn Backend, home: &Path, dir: &Path, n: u32) -> Result
 ///
 /// Errors when the language is not written yet, or when no language was chosen and `dir`
 /// holds answers in several languages.
+#[cfg(test)]
 pub fn test_with(
     backend: &dyn Backend,
     home: &Path,
@@ -465,6 +466,29 @@ pub fn test_with(
     n: u32,
     chosen: Option<&'static Language>,
 ) -> Result<Verdict, String> {
+    test_answer(backend, home, dir, n, chosen, false).map(|t| t.verdict)
+}
+
+/// A finished test: the verdict and what it was run on.
+pub struct Tested {
+    pub verdict: Verdict,
+    pub language: &'static Language,
+    /// Name of the answer file, in the folder tested.
+    pub file: String,
+}
+
+/// [`test_with`], also telling the language and the answer file.
+///
+/// With `examples`, only the official examples of the statement run, and nothing is saved
+/// or recorded: a run on a few tests must not count as solving the problem.
+pub fn test_answer(
+    backend: &dyn Backend,
+    home: &Path,
+    dir: &Path,
+    n: u32,
+    chosen: Option<&'static Language>,
+    examples: bool,
+) -> Result<Tested, String> {
     let data = home.join("data");
     let index = index::load(&data)?;
     let entry = index
@@ -485,11 +509,20 @@ pub fn test_with(
         ));
     }
     let tests_path = folder.join("tests.json");
-    let tests: Value = serde_json::from_str(
+    let mut tests: Value = serde_json::from_str(
         &fs::read_to_string(&tests_path)
             .map_err(|e| format!("cannot read {}: {e}", tests_path.display()))?,
     )
     .map_err(|e| format!("invalid {}: {e}", tests_path.display()))?;
+    if examples {
+        let cases = tests["tests"]
+            .as_array_mut()
+            .ok_or("tests.json has no `tests`")?;
+        cases.retain(|c| c["official"].as_bool().unwrap_or(false));
+        if cases.is_empty() {
+            return Err(format!("problem {n} has no official example"));
+        }
+    }
     let limits = problem.limits.unwrap_or(DEFAULT_LIMITS);
     // No checker yet: nothing to compile or run, but the work is still kept.
     let missing = match &problem.comparison {
@@ -504,10 +537,21 @@ pub fn test_with(
         backend.prepare_for(language)?;
         let build = home.join("build").join(n.to_string());
         assemble(&build, &problem, &answer, &tests_path)?;
+        if examples {
+            // Only the examples run: the harness reads this file instead of the full one.
+            fs::write(build.join("tests.json"), tests.to_string())
+                .map_err(|e| format!("cannot write the examples: {e}"))?;
+        }
         execute(backend, &build, &problem, &tests, limits)?
     };
-    saves::record(home, n, language, &file, &answer, &verdict, limits)?;
-    Ok(verdict)
+    if !examples {
+        saves::record(home, n, language, &file, &answer, &verdict, limits)?;
+    }
+    Ok(Tested {
+        verdict,
+        language,
+        file,
+    })
 }
 
 /// `render` with the verdict name on the first line in color (when colors are on).
@@ -528,16 +572,169 @@ fn colored(verdict: &Verdict) -> String {
     }
 }
 
+/// Where the compiler complains in the answer file: 1-based line, and column when it says one.
+#[derive(Debug, PartialEq)]
+pub struct Location {
+    pub line: usize,
+    pub column: Option<usize>,
+}
+
+/// The digits at the start of `text`, and the rest.
+fn number(text: &str) -> Option<(usize, &str)> {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    Some((text[..end].parse().ok()?, &text[end..]))
+}
+
+/// Reads a position written right after the answer's file name, in the formats of the six
+/// compilers: `file:12:5`, `file:12`, `file(12:5)`, `file", line 12, characters 5-9` (OCaml)
+/// and `file", line 12` (Python).
+fn position_after(rest: &str) -> Option<Location> {
+    if let Some(r) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('(')) {
+        let (line, r) = number(r)?;
+        let column = r
+            .strip_prefix(':')
+            .and_then(number)
+            .map(|(column, _)| column);
+        return Some(Location { line, column });
+    }
+    let r = rest.strip_prefix("\", line ")?;
+    let (line, r) = number(r)?;
+    let column = r
+        .strip_prefix(", characters ")
+        .and_then(number)
+        .map(|(column, _)| column + 1);
+    Some(Location { line, column })
+}
+
+/// The first place the compiler's `message` points at in the answer file `file`.
+///
+/// The harness files have other names, so a line of the message that names another file is
+/// never taken for the answer's.
+pub fn compile_location(message: &str, file: &str) -> Option<Location> {
+    message.match_indices(file).find_map(|(at, _)| {
+        let before = message[..at].chars().next_back();
+        // `src/<file>` and `/work/<file>` are fine, `x<file>` is another file.
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.') {
+            return None;
+        }
+        position_after(&message[at + file.len()..])
+    })
+}
+
+/// The name of a verdict in JSON, as `runs.jsonl` writes it.
+fn verdict_name(verdict: &Verdict) -> &'static str {
+    saves::verdict_name(verdict)
+}
+
+/// The JSON of `whlah test --json`.
+///
+/// `verdict` is the name `runs.jsonl` uses (`accepted`, `wrong-answer`, ...). Fields that do
+/// not apply to the verdict are absent: `test` (the failing test, from 1) and `tests`, `input`,
+/// `expected` and `got` (wrong answer, values as JSON), `maxMs` and `peakMb` (accepted),
+/// `limitMs` and `limitMb`, `message` (runtime error, compile error), and `location`
+/// (compile error, `file`, `line` and `column` in the answer when the message says so).
+pub fn verdict_json(
+    n: u32,
+    language: &Language,
+    file: &str,
+    examples: bool,
+    verdict: &Verdict,
+) -> Value {
+    let mut out = json!({
+        "problem": n,
+        "language": language.id,
+        "file": file,
+        "examples": examples,
+        "verdict": verdict_name(verdict),
+        "text": render(verdict),
+    });
+    let mut set = |key: &str, value: Value| out[key] = value;
+    match verdict {
+        Verdict::Accepted {
+            tests,
+            max_ms,
+            peak_mb,
+        } => {
+            set("tests", json!(tests));
+            set("maxMs", json!(max_ms));
+            set("peakMb", json!(peak_mb));
+        }
+        Verdict::WrongAnswer {
+            test,
+            tests,
+            input,
+            expected,
+            got,
+        } => {
+            set("test", json!(test));
+            set("tests", json!(tests));
+            set("input", input.clone());
+            set("expected", expected.clone());
+            set("got", got.clone());
+        }
+        Verdict::TimeLimit {
+            test,
+            tests,
+            limit_ms,
+        } => {
+            set("test", json!(test));
+            set("tests", json!(tests));
+            set("limitMs", json!(limit_ms));
+        }
+        Verdict::MemoryLimit {
+            test,
+            tests,
+            limit_mb,
+        } => {
+            set("test", json!(test));
+            set("tests", json!(tests));
+            set("limitMb", json!(limit_mb));
+        }
+        Verdict::RuntimeError {
+            test,
+            tests,
+            message,
+        } => {
+            set("test", json!(test));
+            set("tests", json!(tests));
+            set("message", json!(message));
+        }
+        Verdict::CompileError { message } => {
+            set("message", json!(message));
+            let location = compile_location(message, file)
+                .map(|l| json!({ "file": file, "line": l.line, "column": l.column }));
+            set("location", location.unwrap_or(Value::Null));
+        }
+        Verdict::NotJudged { checker } => set("checker", json!(checker)),
+    }
+    out
+}
+
 /// `whlah test <n>`: tests the answer in the current folder and prints the verdict.
 ///
-/// Uses the local toolchain of the language instead of Docker when `local` is set. Returns
-/// whether the answer was accepted.
-pub fn run(n: u32, local: bool, chosen: Option<&'static Language>) -> Result<bool, String> {
+/// Uses the local toolchain of the language instead of Docker when `local` is set. With
+/// `examples`, only the official examples run and nothing is recorded; with `json`, the
+/// verdict is printed as one JSON object (see [`verdict_json`]). Returns whether the answer
+/// was accepted.
+pub fn run(
+    n: u32,
+    local: bool,
+    chosen: Option<&'static Language>,
+    examples: bool,
+    json: bool,
+) -> Result<bool, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
-    let verdict = test_with(backend, &home::home()?, &cwd, n, chosen)?;
-    println!("{}", colored(&verdict));
-    Ok(matches!(verdict, Verdict::Accepted { .. }))
+    let tested = test_answer(backend, &home::home()?, &cwd, n, chosen, examples)?;
+    if json {
+        let value = verdict_json(n, tested.language, &tested.file, examples, &tested.verdict);
+        println!("{value}");
+    } else {
+        println!("{}", colored(&tested.verdict));
+    }
+    Ok(matches!(tested.verdict, Verdict::Accepted { .. }))
 }
 
 #[cfg(test)]
@@ -1405,5 +1602,299 @@ mod variants {
     #[ignore = "needs ocamlopt and the data built by `whlah fetch`"]
     fn ocaml_references_from_the_catalogue_without_a_container() {
         adapter_references_pass(&Local, "ocaml", "ocaml", "ml", ML_STARTERS, "local");
+    }
+
+    // --- JSON output and `--examples` ---
+
+    #[test]
+    fn the_compile_location_is_read_in_the_format_of_each_compiler() {
+        let at = |line, column| Some(Location { line, column });
+        let f = "0001-two-sum.x";
+        let cases = [
+            // rustc
+            (" --> 0001-two-sum.x:3:25\n  |", at(3, Some(25))),
+            // g++ and GHC, after a harness line that is not the answer's
+            (
+                "In file included from main.cpp:4:\n0001-two-sum.x:4:9: error: no",
+                at(4, Some(9)),
+            ),
+            // Odin
+            (
+                "0001-two-sum.x(5:10) Syntax Error: Expected",
+                at(5, Some(10)),
+            ),
+            // OCaml, characters are counted from 0
+            (
+                "File \"0001-two-sum.x\", line 2, characters 4-8:\nError",
+                at(2, Some(5)),
+            ),
+            // Python
+            (
+                "  File \"/work/src/0001-two-sum.x\", line 5\n    def",
+                at(5, None),
+            ),
+            // the container paths
+            ("/work/src/0001-two-sum.x:7:1: error", at(7, Some(1))),
+        ];
+        for (message, expected) in cases {
+            assert_eq!(compile_location(message, f), expected, "{message}");
+        }
+        // The harness is not the answer, and another file ending like it is not either.
+        assert_eq!(compile_location("main.cpp:13:72: error", f), None);
+        assert_eq!(compile_location("x0001-two-sum.x:3:1: error", f), None);
+        assert_eq!(compile_location("0001-two-sum.x is broken", f), None);
+    }
+
+    #[test]
+    fn every_verdict_has_its_json_fields() {
+        let python = language::by_id("python").unwrap();
+        let json = |v: Verdict| verdict_json(1, python, "0001-two-sum.py", false, &v);
+        let accepted = json(Verdict::Accepted {
+            tests: 4,
+            max_ms: 1.5,
+            peak_mb: Some(8.0),
+        });
+        assert_eq!(accepted["verdict"], "accepted");
+        assert_eq!(accepted["problem"], 1);
+        assert_eq!(accepted["language"], "python");
+        assert_eq!(accepted["file"], "0001-two-sum.py");
+        assert_eq!(accepted["examples"], false);
+        assert_eq!(
+            (accepted["tests"].as_u64(), accepted["maxMs"].as_f64()),
+            (Some(4), Some(1.5))
+        );
+        assert_eq!(accepted["peakMb"].as_f64(), Some(8.0));
+        let wrong = json(Verdict::WrongAnswer {
+            test: 2,
+            tests: 4,
+            input: serde_json::json!({"nums": [1], "target": 2}),
+            expected: serde_json::json!([0, 1]),
+            got: serde_json::json!([1, 0]),
+        });
+        assert_eq!(wrong["verdict"], "wrong-answer");
+        assert_eq!(
+            (wrong["test"].as_u64(), wrong["tests"].as_u64()),
+            (Some(2), Some(4))
+        );
+        assert_eq!(wrong["input"]["target"], 2);
+        assert_eq!(wrong["expected"], serde_json::json!([0, 1]));
+        assert_eq!(wrong["got"], serde_json::json!([1, 0]));
+        let slow = json(Verdict::TimeLimit {
+            test: 1,
+            tests: 4,
+            limit_ms: 1000,
+        });
+        assert_eq!(
+            (slow["verdict"].as_str(), slow["limitMs"].as_u64()),
+            (Some("time-limit"), Some(1000))
+        );
+        let hungry = json(Verdict::MemoryLimit {
+            test: 1,
+            tests: 4,
+            limit_mb: 256,
+        });
+        assert_eq!(
+            (hungry["verdict"].as_str(), hungry["limitMb"].as_u64()),
+            (Some("memory-limit"), Some(256))
+        );
+        let crash = json(Verdict::RuntimeError {
+            test: 3,
+            tests: 4,
+            message: "IndexError".into(),
+        });
+        assert_eq!(
+            (crash["verdict"].as_str(), crash["message"].as_str()),
+            (Some("runtime-error"), Some("IndexError"))
+        );
+        assert_eq!(crash["test"], 3);
+        let skipped = json(Verdict::NotJudged {
+            checker: "any-order".into(),
+        });
+        assert_eq!(
+            (skipped["verdict"].as_str(), skipped["checker"].as_str()),
+            (Some("not-judged"), Some("any-order"))
+        );
+        for v in [&accepted, &wrong, &slow, &hungry, &crash, &skipped] {
+            assert!(v["text"].is_string());
+        }
+        let broken = json(Verdict::CompileError {
+            message: "  File \"0001-two-sum.py\", line 5\nSyntaxError".into(),
+        });
+        assert_eq!(broken["verdict"], "compile-error");
+        assert_eq!(
+            broken["location"],
+            serde_json::json!({"file": "0001-two-sum.py", "line": 5, "column": null})
+        );
+        let unplaced = json(Verdict::CompileError {
+            message: "linker failed".into(),
+        });
+        assert!(unplaced["location"].is_null());
+    }
+
+    /// A backend that answers every test it is given with its expected output.
+    struct Echo;
+    impl Backend for Echo {
+        fn prepare(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
+            Ok(Compiled::Ok)
+        }
+        fn run(&self, build: &Path, _: Limits) -> Result<Run, String> {
+            let tests: Value =
+                serde_json::from_str(&fs::read_to_string(build.join("tests.json")).unwrap())
+                    .unwrap();
+            let lines = tests["tests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    serde_json::json!({"output": t["output"], "ns": 1000, "kb": 2048}).to_string()
+                })
+                .collect();
+            Ok(Run {
+                lines,
+                end: End::Finished,
+            })
+        }
+    }
+
+    #[test]
+    fn examples_run_only_the_official_tests_and_record_nothing() {
+        let (home, user) = setup("examples", &adapter_variant("python", "py", "accepted"));
+        let tested = test_answer(&Echo, &home, &user, 1, None, true).unwrap();
+        assert!(
+            matches!(tested.verdict, Verdict::Accepted { tests: 3, .. }),
+            "{:?}",
+            tested.verdict
+        );
+        assert_eq!(tested.file, "0001-two-sum.py");
+        assert!(
+            !home.join("history").exists(),
+            "an examples run was recorded"
+        );
+        let all = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
+        assert!(matches!(all.verdict, Verdict::Accepted { tests: 4, .. }));
+        assert!(home.join("history/1/runs.jsonl").is_file());
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    fn examples_of_a_problem_without_any_are_refused() {
+        let (home, user) = setup("no-examples", &adapter_variant("python", "py", "accepted"));
+        let tests = home.join("data/problems/0001-two-sum/tests.json");
+        let mut value: Value = serde_json::from_str(&fs::read_to_string(&tests).unwrap()).unwrap();
+        for t in value["tests"].as_array_mut().unwrap() {
+            t.as_object_mut().unwrap().remove("official");
+        }
+        fs::write(&tests, value.to_string()).unwrap();
+        let err = test_answer(&Echo, &home, &user, 1, None, true)
+            .err()
+            .unwrap();
+        assert!(err.contains("no official example"), "{err}");
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_examples_of_two_sum_report_three_tests() {
+        let (home, user) = setup("py-examples", &adapter_variant("python", "py", "accepted"));
+        let tested = test_answer(&Local, &home, &user, 1, None, true).unwrap();
+        let json = verdict_json(1, tested.language, &tested.file, true, &tested.verdict);
+        assert_eq!(
+            (json["verdict"].as_str(), json["tests"].as_u64()),
+            (Some("accepted"), Some(3))
+        );
+        assert_eq!(json["examples"], true);
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// The compile error of the `broken` variant points at `line` of the answer file, not at
+    /// a line of the harness.
+    fn broken_points_at(backend: &dyn Backend, dir: &str, ext: &str, line: usize) {
+        let broken = adapter_variant(dir, ext, "broken");
+        let (home, user) = setup(&format!("{ext}-location"), &broken);
+        let tested = test_answer(backend, &home, &user, 1, None, false).unwrap();
+        let json = verdict_json(1, tested.language, &tested.file, false, &tested.verdict);
+        assert_eq!(json["verdict"], "compile-error", "{json}");
+        assert_eq!(
+            json["location"]["file"],
+            format!("0001-two-sum.{ext}"),
+            "{json}"
+        );
+        assert_eq!(json["location"]["line"], line, "{json}");
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_compile_error_line_without_a_container() {
+        broken_points_at(&Local, "python", "py", 5);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_compile_error_line_in_docker() {
+        broken_points_at(&Docker, "python", "py", 5);
+    }
+
+    #[test]
+    #[ignore = "needs rustc"]
+    fn rust_compile_error_line_without_a_container() {
+        broken_points_at(&Local, "rust", "rs", 3);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn rust_compile_error_line_in_docker() {
+        broken_points_at(&Docker, "rust", "rs", 3);
+    }
+
+    #[test]
+    #[ignore = "needs c++"]
+    fn cpp_compile_error_line_without_a_container() {
+        broken_points_at(&Local, "cpp", "cpp", 4);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn cpp_compile_error_line_in_docker() {
+        broken_points_at(&Docker, "cpp", "cpp", 4);
+    }
+
+    #[test]
+    #[ignore = "needs ghc"]
+    fn haskell_compile_error_line_without_a_container() {
+        broken_points_at(&Local, "haskell", "hs", 4);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn haskell_compile_error_line_in_docker() {
+        broken_points_at(&Docker, "haskell", "hs", 4);
+    }
+
+    #[test]
+    #[ignore = "needs ocamlopt"]
+    fn ocaml_compile_error_line_without_a_container() {
+        broken_points_at(&Local, "ocaml", "ml", 2);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn ocaml_compile_error_line_in_docker() {
+        broken_points_at(&Docker, "ocaml", "ml", 2);
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler"]
+    fn odin_compile_error_line_without_a_container() {
+        broken_points_at(&Local, "odin", "odin", 5);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn odin_compile_error_line_in_docker() {
+        broken_points_at(&Docker, "odin", "odin", 5);
     }
 }

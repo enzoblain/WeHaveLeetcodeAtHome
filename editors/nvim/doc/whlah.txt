@@ -1,0 +1,165 @@
+*whlah.txt*  Local LeetCode in Neovim                                  *whlah*
+
+==============================================================================
+CONTENTS                                                      *whlah-contents*
+
+    1. Introduction ........ |whlah-intro|
+    2. Install ............. |whlah-install|
+    3. Options ............. |whlah-options|
+    4. Commands ............ |whlah-commands|
+    5. Keymaps ............. |whlah-keymaps|
+    6. Statusline .......... |whlah-statusline|
+    7. Highlights .......... |whlah-highlights|
+    8. Health .............. |whlah-health|
+
+==============================================================================
+1. Introduction                                                  *whlah-intro*
+
+whlah.nvim is the Neovim front end of WeHaveLeetcodeAtHome. It opens a problem
+with its statement beside your answer, judges the answer, keeps its history
+and shows your statistics. Every action runs the `whlah` binary in the
+background, so the editor never freezes.
+
+Requires Neovim 0.10 or later, the `whlah` binary on your `$PATH` and the data
+built once with `whlah fetch`. Judging needs Docker, or the toolchain of the
+language with `--local`.
+
+==============================================================================
+2. Install                                                    *whlah-install*
+
+lazy.nvim: >lua
+    {
+      dir = "~/Projects/WeHaveLeetcodeAtHome/editors/nvim",
+      name = "whlah.nvim",
+      cmd = "Whlah",
+      opts = { default_language = "py" },
+    }
+<
+Plain path: >lua
+    vim.opt.runtimepath:append("~/Projects/WeHaveLeetcodeAtHome/editors/nvim")
+    require("whlah").setup({ default_language = "py" })
+<
+|whlah.setup()| is optional. Run `:helptags ALL` (or `:helptags` on the `doc`
+folder) once so that `:help whlah` finds this file.
+
+==============================================================================
+3. Options                                                    *whlah-options*
+
+                                                              *whlah.setup()*
+require("whlah").setup({opts})
+
+Defaults are shown; every key is optional. >lua
+    {
+      binary = "whlah",
+      default_language = nil,
+      layout = { statement = "left", width = 0.5 },
+      work_dir = nil,
+      picker = "auto",
+      test_on_save = false,
+      keymaps = {},
+      default_keymaps = true,
+      time_box = nil,
+    }
+<
+    binary            Path or name of the `whlah` executable.
+    default_language  Language `open` uses when none is given: `odin`,
+                      `rust`, `py`, `cpp`, `hs` or `ocaml`.
+    layout            `statement` is `"left"` or `"right"`; `width` is the
+                      share of the tab given to the statement.
+    work_dir          Folder of the answer files; default: Neovim's state
+                      folder.
+    picker            `"float"` (floating list with a preview), `"select"`
+                      (|vim.ui.select()|) or `"auto"`.
+    test_on_save      Run |:Whlah| test each time the answer is written.
+    keymaps           Extra normal-mode mappings, key to |:Whlah| arguments:
+                      `{ ["<leader>lx"] = "test --local" }`.
+    default_keymaps   Define the |whlah-keymaps|.
+    time_box          Minutes after which the timer of a problem turns red.
+
+==============================================================================
+4. Commands                                                  *whlah-commands*
+
+                                                                     *:Whlah*
+:Whlah {command} [args]
+    Run a command. Completion offers the commands, the numbers and slugs of
+    your catalogue and the languages. A problem is a number or a slug; a
+    language is a bare word (`py`) or `--lang py`.
+
+:Whlah open {problem} [lang]
+    Open a tab with the statement (read-only Markdown) on one side and your
+    answer on the other. Closing the tab saves the answer.
+:Whlah random [lang]
+    Open a random problem.
+:Whlah daily
+    Open the daily problem.
+:Whlah list [filters]
+    Pick a problem from the catalogue, with its statement as preview.
+:Whlah hints
+    Show the tags of the problem, hidden until asked.
+:Whlah lang {lang}
+    Switch the answer to another language.
+:Whlah test [--local|--docker]
+    Judge the answer. The verdict appears in a floating window; a Wrong Answer
+    opens the failing test in a diff, a compile error goes to the quickfix
+    list and to diagnostics.
+:Whlah examples [--local|--docker]
+    Judge only the official examples.
+:Whlah history
+    List the attempts of the problem; choosing one opens a diff against the
+    current answer.
+:Whlah save
+    Save the answer as an attempt.
+:Whlah close
+    Save and close the problem.
+:Whlah reset
+    Delete everything in ~/.whlah (data, saved answers and history), only
+    after a confirmation.
+:Whlah timer [{minutes}|off]
+    Show the time spent, or set or remove the time box.
+:Whlah stats
+    Open the statistics tab; `q` closes it.
+:Whlah show, clean, fetch, completions
+    Passed to the binary; its output is shown as a notification.
+
+==============================================================================
+5. Keymaps                                                    *whlah-keymaps*
+
+With `default_keymaps = true` (declared as the group "whlah" to which-key
+when it is installed):
+
+    <leader>lo   :Whlah open          <leader>lw   :Whlah save
+    <leader>ll   :Whlah list          <leader>lq   :Whlah close
+    <leader>lr   :Whlah random        <leader>lh   :Whlah history
+    <leader>ld   :Whlah daily         <leader>li   :Whlah hints
+    <leader>lt   :Whlah test          <leader>ls   :Whlah stats
+    <leader>le   :Whlah examples      <leader>lT   :Whlah timer
+
+In the verdict float, the stats tab and the diff tab, `q` closes the window
+(`<Esc>` too in the float). In the picker, `<CR>` opens the problem and `q` or
+`<Esc>` leaves.
+
+==============================================================================
+6. Statusline                                                *whlah-statusline*
+
+                                                         *whlah.statusline()*
+require("whlah").statusline()
+    Problem, language, last verdict and time spent, or an empty string
+    outside a problem tab. >vim
+    set statusline=%f\ %=%{v:lua.require('whlah').statusline()}
+<
+==============================================================================
+7. Highlights                                                *whlah-highlights*
+
+All groups link to diagnostic groups of the colorscheme and can be
+overridden: `WhlahEasy`, `WhlahMedium`, `WhlahHard`, `WhlahAccepted`,
+`WhlahRejected`, `WhlahLimit`, `WhlahTitle`, `WhlahLabel`, `WhlahBar`,
+`WhlahBarEmpty`, `WhlahStreak`, `WhlahSpark`, `WhlahHeat0` to `WhlahHeat4`,
+`WhlahTimer`, `WhlahTimerOver`.
+
+==============================================================================
+8. Health                                                        *whlah-health*
+
+`:checkhealth whlah` checks Neovim's version, the binary, the built data,
+Docker and the compiler of each language.
+
+ vim:tw=78:ts=8:ft=help:norl:

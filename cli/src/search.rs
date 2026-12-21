@@ -4,6 +4,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::{json, Value};
+
 use crate::checkers;
 use crate::home;
 use crate::index::{self, Entry};
@@ -189,10 +191,30 @@ fn matching(filters: &Filters) -> Result<(Vec<Entry>, usize), String> {
     Ok((owned, total))
 }
 
+/// The JSON of a catalogue entry, as `list` and `random` print it with `--json`.
+pub fn entry_json(entry: &Entry) -> Value {
+    json!({
+        "id": entry.id,
+        "slug": entry.slug,
+        "title": entry.title,
+        "difficulty": entry.difficulty,
+        "tags": entry.tags,
+        "categories": entry.categories,
+    })
+}
+
 /// Prints the matching problems, one per line, at most `limit`, then a count on stderr.
-pub fn list(filters: &Filters, limit: Option<usize>) -> Result<(), String> {
+///
+/// With `json`, prints one object instead (`total` matches, the `problems` shown).
+pub fn list(filters: &Filters, limit: Option<usize>, json: bool) -> Result<(), String> {
     let (found, total) = matching(filters)?;
     let shown = limit.map_or(total, |l| l.min(total));
+    if json {
+        let problems: Vec<Value> = found.iter().take(shown).map(entry_json).collect();
+        return print_lines(std::iter::once(
+            json!({ "total": total, "problems": problems }).to_string(),
+        ));
+    }
     print_lines(found.iter().take(shown).map(line))?;
     eprintln!("{}", count_line(shown, total));
     Ok(())
@@ -225,13 +247,20 @@ fn pick(seed: u64, len: usize) -> usize {
 }
 
 /// Picks one random problem among those passing the filters and prints it; returns its number.
-pub fn random(filters: &Filters) -> Result<u32, String> {
+///
+/// With `json`, prints the problem as one object instead of a line.
+pub fn random(filters: &Filters, json: bool) -> Result<u32, String> {
     let (found, total) = matching(filters)?;
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
     let entry = &found[pick(seed, total)];
-    print_lines(std::iter::once(line(entry)))?;
+    let text = if json {
+        entry_json(entry).to_string()
+    } else {
+        line(entry)
+    };
+    print_lines(std::iter::once(text))?;
     Ok(entry.id)
 }
 
@@ -481,5 +510,20 @@ mod tests {
         assert_eq!(shown(false), [1, 210]);
         assert_eq!(shown(true), [1, 89, 210]);
         fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn the_json_of_an_entry_has_its_documented_fields() {
+        let e = entry(1, "Two Sum", "easy", &["array"], &["hashing"]);
+        let v = entry_json(&e);
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["categories", "difficulty", "id", "slug", "tags", "title"]
+        );
+        assert_eq!(v["id"], 1);
+        assert_eq!(v["slug"], "two-sum");
+        assert_eq!(v["tags"], json!(["array"]));
+        assert_eq!(v["categories"], json!(["hashing"]));
     }
 }

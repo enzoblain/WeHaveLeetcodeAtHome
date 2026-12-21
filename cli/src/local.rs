@@ -135,9 +135,14 @@ impl Backend for Local {
             return Ok(Compiled::Ok);
         }
         // Same shape as the Docker messages: paths relative to the sources.
-        Ok(Compiled::Failed(
-            out.text.replace(&format!("{}/", src.display()), ""),
-        ))
+        // A compiler may print the real path of a symlinked folder (`/private/var` for
+        // `/var` on macOS), which must go too or the file names stay glued to a prefix.
+        let mut text = out.text;
+        let real = src.canonicalize().ok();
+        for prefix in real.iter().chain([&src]) {
+            text = text.replace(&format!("{}/", prefix.display()), "");
+        }
+        Ok(Compiled::Failed(text))
     }
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {

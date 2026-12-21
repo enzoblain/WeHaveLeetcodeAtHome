@@ -7,12 +7,13 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::home;
 use crate::index::{self, Entry};
 use crate::language::{self, LANGUAGES};
 use crate::saves::civil;
+use crate::search;
 
 /// One line of `runs.jsonl`. Fields a run did not produce are `None`.
 #[derive(Debug, PartialEq)]
@@ -115,53 +116,164 @@ fn language_table(solved: &BTreeMap<String, usize>) -> String {
         .collect()
 }
 
-/// The text of `whlah stats`; `now` is a Unix time in seconds.
-pub fn overview(home: &Path, entries: &[Entry], now: i64) -> String {
-    let mut by_difficulty: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut by_category: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut unsolved = Vec::new();
-    let mut days = BTreeSet::new();
-    let mut solved = 0;
-    let mut by_language: BTreeMap<String, usize> = BTreeMap::new();
+/// Everything `whlah stats` reports, before it is written as text or JSON.
+struct Overview {
+    solved: usize,
+    total: usize,
+    /// `(solved, total)` per difficulty and per category.
+    by_difficulty: BTreeMap<String, (usize, usize)>,
+    by_category: BTreeMap<String, (usize, usize)>,
+    /// Problems solved per language id.
+    by_language: BTreeMap<String, usize>,
+    /// Problems attempted but not solved, with their number of attempts.
+    unsolved: Vec<(u32, String, usize)>,
+    /// Unix day numbers with at least one attempt.
+    days: BTreeSet<i64>,
+    /// Per Unix day: problems first solved that day, and attempts made that day.
+    per_day: BTreeMap<i64, (usize, usize)>,
+    /// Day number of `now`.
+    today: i64,
+}
+
+fn compute(home: &Path, entries: &[Entry], now: i64) -> Overview {
+    let mut o = Overview {
+        solved: 0,
+        total: entries.len(),
+        by_difficulty: BTreeMap::new(),
+        by_category: BTreeMap::new(),
+        by_language: BTreeMap::new(),
+        unsolved: Vec::new(),
+        days: BTreeSet::new(),
+        per_day: BTreeMap::new(),
+        today: now.div_euclid(86_400),
+    };
     for e in entries {
         let attempts = load_attempts(home, e.id);
-        let done = attempts.iter().any(Attempt::accepted);
+        let first_solved = attempts.iter().find(|a| a.accepted()).map(|a| a.at);
+        let done = first_solved.is_some();
         let languages: BTreeSet<&str> = attempts
             .iter()
             .filter(|a| a.accepted())
             .filter_map(|a| a.language.as_deref())
             .collect();
         for id in languages {
-            *by_language.entry(id.to_string()).or_default() += 1;
+            *o.by_language.entry(id.to_string()).or_default() += 1;
         }
-        solved += usize::from(done);
+        o.solved += usize::from(done);
         if !attempts.is_empty() && !done {
-            unsolved.push((e, attempts.len()));
+            o.unsolved.push((e.id, e.title.clone(), attempts.len()));
         }
-        days.extend(attempts.iter().map(|a| a.at.div_euclid(86_400)));
-        let counts = by_difficulty.entry(e.difficulty.clone()).or_default();
+        for a in &attempts {
+            let day = a.at.div_euclid(86_400);
+            o.days.insert(day);
+            o.per_day.entry(day).or_default().1 += 1;
+        }
+        if let Some(at) = first_solved {
+            o.per_day.entry(at.div_euclid(86_400)).or_default().0 += 1;
+        }
+        let counts = o.by_difficulty.entry(e.difficulty.clone()).or_default();
         counts.1 += 1;
         counts.0 += usize::from(done);
         for category in &e.categories {
-            let counts = by_category.entry(category.clone()).or_default();
+            let counts = o.by_category.entry(category.clone()).or_default();
             counts.1 += 1;
             counts.0 += usize::from(done);
         }
     }
-    let mut out = format!("Solved: {solved} / {}\n\nBy difficulty\n", entries.len());
-    out += &table(&by_difficulty, &["easy", "medium", "hard"]);
+    o
+}
+
+/// The longest run of consecutive days in `days`.
+fn longest_streak(days: &BTreeSet<i64>) -> usize {
+    let (mut best, mut run, mut previous) = (0, 0, None);
+    for &day in days {
+        run = if previous == Some(day - 1) {
+            run + 1
+        } else {
+            1
+        };
+        best = best.max(run);
+        previous = Some(day);
+    }
+    best
+}
+
+/// `(name, solved, total)` rows as JSON objects, in the order of `table`.
+fn rows_json(rows: &BTreeMap<String, (usize, usize)>, order: &[&str]) -> Vec<Value> {
+    let mut keys: Vec<&String> = rows.keys().collect();
+    keys.sort_by_key(|k| {
+        (
+            order.iter().position(|o| o == k).unwrap_or(order.len()),
+            (*k).clone(),
+        )
+    });
+    keys.into_iter()
+        .map(|k| json!({ "name": k, "solved": rows[k].0, "total": rows[k].1 }))
+        .collect()
+}
+
+/// The JSON of `whlah stats --json`; `now` is a Unix time in seconds.
+pub fn overview_json(home: &Path, entries: &[Entry], now: i64) -> Value {
+    let o = compute(home, entries, now);
+    let mut languages: Vec<(usize, &String, &usize)> = o
+        .by_language
+        .iter()
+        .map(|(id, n)| {
+            let position = LANGUAGES.iter().position(|l| l.id == id);
+            (position.unwrap_or(LANGUAGES.len()), id, n)
+        })
+        .collect();
+    languages.sort();
+    let by_language: Vec<Value> = languages
+        .into_iter()
+        .map(|(_, id, n)| {
+            let name = language::by_id(id).map_or(id.clone(), |l| l.name.to_string());
+            json!({ "id": id, "name": name, "solved": n })
+        })
+        .collect();
+    let per_day: Vec<Value> = o
+        .per_day
+        .iter()
+        .map(|(day, (solved, attempts))| {
+            let (y, mo, d, ..) = civil(day * 86_400);
+            json!({ "date": format!("{y:04}-{mo:02}-{d:02}"), "solved": solved, "attempts": attempts })
+        })
+        .collect();
+    let unsolved: Vec<Value> = o
+        .unsolved
+        .iter()
+        .map(|(id, title, attempts)| json!({ "id": id, "title": title, "attempts": attempts }))
+        .collect();
+    json!({
+        "solved": o.solved,
+        "total": o.total,
+        "byDifficulty": rows_json(&o.by_difficulty, &["easy", "medium", "hard"]),
+        "byCategory": rows_json(&o.by_category, &[]),
+        "byLanguage": by_language,
+        "attemptedNotSolved": unsolved,
+        "perDay": per_day,
+        "streak": streak(&o.days, o.today),
+        "longestStreak": longest_streak(&o.days),
+    })
+}
+
+/// The text of `whlah stats`; `now` is a Unix time in seconds.
+pub fn overview(home: &Path, entries: &[Entry], now: i64) -> String {
+    let o = compute(home, entries, now);
+    let mut out = format!("Solved: {} / {}\n\nBy difficulty\n", o.solved, o.total);
+    out += &table(&o.by_difficulty, &["easy", "medium", "hard"]);
     out += "\nBy category\n";
-    out += &table(&by_category, &[]);
-    if !by_language.is_empty() {
+    out += &table(&o.by_category, &[]);
+    if !o.by_language.is_empty() {
         out += "\nBy language\n";
-        out += &language_table(&by_language);
+        out += &language_table(&o.by_language);
     }
-    out += &format!("\nAttempted, not solved: {}\n", unsolved.len());
-    for (e, count) in unsolved {
-        let plural = if count == 1 { "" } else { "s" };
-        out += &format!("  {} {} ({count} attempt{plural})\n", e.id, e.title);
+    out += &format!("\nAttempted, not solved: {}\n", o.unsolved.len());
+    for (id, title, count) in &o.unsolved {
+        let plural = if *count == 1 { "" } else { "s" };
+        out += &format!("  {id} {title} ({count} attempt{plural})\n");
     }
-    let streak = streak(&days, now.div_euclid(86_400));
+    let streak = streak(&o.days, o.today);
     let plural = if streak == 1 { "" } else { "s" };
     out + &format!("\nDay streak: {streak} day{plural} (UTC)\n")
 }
@@ -223,8 +335,38 @@ pub fn history(home: &Path, entry: &Entry) -> String {
     out
 }
 
-/// `whlah stats` (`n` is `None`) and `whlah history <n>`.
-pub fn run(n: Option<u32>) -> Result<(), String> {
+/// The JSON of `whlah history <n> --json`: the problem, its limits and every attempt.
+pub fn history_json(home: &Path, entry: &Entry) -> Value {
+    let attempts = load_attempts(home, entry.id);
+    let limits = attempts
+        .iter()
+        .rev()
+        .find_map(|a| a.limit_ms.zip(a.limit_mb));
+    let list: Vec<Value> = attempts
+        .iter()
+        .map(|a| {
+            json!({
+                "at": a.at,
+                "verdict": a.verdict,
+                "language": a.language,
+                "maxMs": a.max_ms,
+                "peakMb": a.peak_mb,
+                "limitMs": a.limit_ms,
+                "limitMb": a.limit_mb,
+            })
+        })
+        .collect();
+    let mut out = search::entry_json(entry);
+    out["limits"] = limits.map_or(
+        Value::Null,
+        |(ms, mb)| json!({ "timeMs": ms, "memoryMb": mb }),
+    );
+    out["attempts"] = Value::Array(list);
+    out
+}
+
+/// `whlah stats` (`n` is `None`) and `whlah history <n>`; with `json`, one JSON object.
+pub fn run(n: Option<u32>, json: bool) -> Result<(), String> {
     let home = home::home()?;
     let index = index::load(&home.join("data"))?;
     match n {
@@ -232,7 +374,12 @@ pub fn run(n: Option<u32>) -> Result<(), String> {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|e| format!("clock before 1970: {e}"))?;
-            print!("{}", overview(&home, &index.problems, now.as_secs() as i64));
+            let now = now.as_secs() as i64;
+            if json {
+                println!("{}", overview_json(&home, &index.problems, now));
+            } else {
+                print!("{}", overview(&home, &index.problems, now));
+            }
         }
         Some(n) => {
             let entry = index
@@ -240,7 +387,11 @@ pub fn run(n: Option<u32>) -> Result<(), String> {
                 .iter()
                 .find(|e| e.id == n)
                 .ok_or_else(|| format!("no problem {n} in the catalogue"))?;
-            print!("{}", history(&home, entry));
+            if json {
+                println!("{}", history_json(&home, entry));
+            } else {
+                print!("{}", history(&home, entry));
+            }
         }
     }
     Ok(())
@@ -384,5 +535,87 @@ When (UTC)        Verdict       Time            Memory
     fn lines_that_are_not_attempts_are_skipped() {
         let text = format!("garbage\n{{\"at\":1}}\n{}", line(5, "accepted", ""));
         assert_eq!(parse_runs(&text).len(), 1);
+    }
+
+    #[test]
+    fn the_json_overview_has_the_progress_and_the_days() {
+        let lang = |at, verdict, id: &str| line(at, verdict, &format!(",\"language\":\"{id}\""));
+        let one = lang(NOW - DAY, "wrong-answer", "odin") + &lang(NOW, "accepted", "odin");
+        let two = lang(NOW, "accepted", "python");
+        let three = lang(NOW - 3 * DAY, "time-limit", "rust");
+        let home = fixture("json", &[(1, &one), (2, &two), (3, &three)]);
+        let v = overview_json(&home, &entries(), NOW);
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(
+            (v["solved"].as_u64(), v["total"].as_u64()),
+            (Some(2), Some(4))
+        );
+        assert_eq!(
+            v["byDifficulty"],
+            json!([
+                {"name": "easy", "solved": 1, "total": 2},
+                {"name": "medium", "solved": 1, "total": 1},
+                {"name": "hard", "solved": 0, "total": 1},
+            ])
+        );
+        assert_eq!(
+            v["byCategory"][0],
+            json!({"name": "hashing", "solved": 1, "total": 2})
+        );
+        assert_eq!(
+            v["byLanguage"],
+            json!([
+                {"id": "odin", "name": "Odin", "solved": 1},
+                {"id": "python", "name": "Python", "solved": 1},
+            ])
+        );
+        assert_eq!(
+            v["attemptedNotSolved"],
+            json!([{"id": 3, "title": "Problem 3", "attempts": 1}])
+        );
+        assert_eq!(
+            v["perDay"],
+            json!([
+                {"date": "2026-12-17", "solved": 0, "attempts": 1},
+                {"date": "2026-12-19", "solved": 0, "attempts": 1},
+                {"date": "2026-12-20", "solved": 2, "attempts": 2},
+            ])
+        );
+        assert_eq!(
+            (v["streak"].as_u64(), v["longestStreak"].as_u64()),
+            (Some(2), Some(2))
+        );
+    }
+
+    #[test]
+    fn the_longest_streak_is_the_longest_run_of_days() {
+        let days: BTreeSet<i64> = [1, 2, 3, 7, 8, 20].into();
+        assert_eq!(longest_streak(&days), 3);
+        assert_eq!(longest_streak(&BTreeSet::new()), 0);
+    }
+
+    #[test]
+    fn the_json_history_lists_the_attempts_with_the_limits() {
+        let runs = line(NOW - 60, "wrong-answer", "")
+            + &line(
+                NOW,
+                "accepted",
+                ",\"maxMs\":250.0,\"peakMb\":64.0,\"language\":\"rust\"",
+            );
+        let home = fixture("json-history", &[(1, &runs)]);
+        let v = history_json(&home, &entries()[0]);
+        let none = history_json(&home, &entries()[1]);
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(v["id"], 1);
+        assert_eq!(v["limits"], json!({"timeMs": 1000, "memoryMb": 256}));
+        let attempts = v["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0]["verdict"], "wrong-answer");
+        assert!(attempts[0]["maxMs"].is_null() && attempts[0]["language"].is_null());
+        assert_eq!(attempts[1]["at"], NOW);
+        assert_eq!(attempts[1]["maxMs"].as_f64(), Some(250.0));
+        assert_eq!(attempts[1]["language"], "rust");
+        assert!(none["limits"].is_null());
+        assert_eq!(none["attempts"], json!([]));
     }
 }
