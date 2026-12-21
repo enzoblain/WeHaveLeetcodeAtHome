@@ -102,8 +102,15 @@ local function answer_bar(path)
   return ("%%#Title# answer %%* %s%%=%%{%%v:lua.require('whlah.comfort').winbar()%%}"):format(vim.fs.basename(path):gsub("%%", "%%%%"))
 end
 
+--- The statement without its category and tag lines, which `:Whlah hints` shows on demand.
 local function statement_lines(data)
-  return vim.split(data.statement or "", "\n", { plain = true })
+  local lines = {}
+  for _, line in ipairs(vim.split(data.statement or "", "\n", { plain = true })) do
+    if not (line:match("^%- %*%*Categories:%*%*") or line:match("^%- %*%*Tags:%*%*")) then
+      table.insert(lines, line)
+    end
+  end
+  return lines
 end
 
 local function make_statement(data)
@@ -132,6 +139,8 @@ end
 
 --- The problem session of the current tab, if the layout is open there.
 ---@return whlah.Session|nil
+M.statement_lines = statement_lines
+
 function M.session()
   return current_session()
 end
