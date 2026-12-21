@@ -28,32 +28,32 @@ whlah_load :: proc() -> json.Array {
 	results := posix.dup(posix.STDOUT_FILENO)
 	if results == -1 || posix.dup2(posix.STDERR_FILENO, posix.STDOUT_FILENO) == -1 {
 		fmt.eprintln("cannot set aside the standard output")
-		os.exit(2)
+		os.exit(111)
 	}
 	whlah_results = results
 	if len(os.args) < 2 {
 		fmt.eprintln("usage: <harness> <tests.json>")
-		os.exit(2)
+		os.exit(111)
 	}
 	data, read_err := os.read_entire_file(os.args[1], context.allocator)
 	if read_err != nil {
 		fmt.eprintfln("cannot read %s", os.args[1])
-		os.exit(2)
+		os.exit(111)
 	}
 	root, parse_err := json.parse(data, parse_integers = true)
 	if parse_err != .None {
 		fmt.eprintfln("invalid JSON in %s: %v", os.args[1], parse_err)
-		os.exit(2)
+		os.exit(111)
 	}
 	object, is_object := root.(json.Object)
 	if !is_object {
 		fmt.eprintln("tests file is not a JSON object")
-		os.exit(2)
+		os.exit(111)
 	}
 	tests, is_array := object["tests"].(json.Array)
 	if !is_array {
 		fmt.eprintln("tests file has no `tests` array")
-		os.exit(2)
+		os.exit(111)
 	}
 	return tests
 }
@@ -97,7 +97,7 @@ whlah_begin_test :: proc(a: ^Whlah_Arena) {
 	}
 	if a.region == nil {
 		fmt.eprintln("cannot allocate the memory of the test")
-		os.exit(2)
+		os.exit(111)
 	}
 	if fd, err := os.open("/proc/self/clear_refs", {.Write}); err == nil {
 		os.write_string(fd, "5")
@@ -146,7 +146,7 @@ whlah_emit :: proc(index: int, output: json.Value, elapsed: time.Duration) {
 	data, err := json.marshal(json.Value(line))
 	if err != nil {
 		fmt.eprintfln("cannot write the output of test %d: %v", index, err)
-		os.exit(2)
+		os.exit(111)
 	}
 	whlah_write(data)
 	whlah_write({'\n'})
@@ -159,7 +159,7 @@ whlah_write :: proc(data: []byte) {
 		written := posix.write(whlah_results, raw_data(rest), uint(len(rest)))
 		if written <= 0 {
 			fmt.eprintln("cannot write the results")
-			os.exit(2)
+			os.exit(111)
 		}
 		rest = rest[written:]
 	}
@@ -168,7 +168,7 @@ whlah_write :: proc(data: []byte) {
 // Stops the harness on an operation name the generated `main` does not know.
 whlah_unknown_operation :: proc(op: json.Value) {
 	fmt.eprintfln("unknown operation %v", op)
-	os.exit(2)
+	os.exit(111)
 }
 
 whlah_to_int :: proc(v: json.Value) -> int {
@@ -179,7 +179,7 @@ whlah_to_int :: proc(v: json.Value) -> int {
 		return int(n)
 	}
 	fmt.eprintln("expected an integer in the tests")
-	os.exit(2)
+	os.exit(111)
 }
 
 whlah_to_f64 :: proc(v: json.Value) -> f64 {
@@ -190,7 +190,7 @@ whlah_to_f64 :: proc(v: json.Value) -> f64 {
 		return f64(n)
 	}
 	fmt.eprintln("expected a number in the tests")
-	os.exit(2)
+	os.exit(111)
 }
 
 // Converts a JSON value to the Odin type `T`: `int`, `f64`, `bool`, `string`,

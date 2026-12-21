@@ -139,7 +139,7 @@ void operator delete[](void *p, std::align_val_t, const std::nothrow_t &) noexce
 
 namespace whlah {
 
-/// A tests file the harness cannot read: exit status 2, the CLI's own error. Not a
+/// A tests file the harness cannot read: exit status 111, the CLI's own error. Not a
 /// `std::exception`, so an answer's `catch` never takes it for its own.
 struct BadTest {
     std::string message;
@@ -601,7 +601,7 @@ inline std::vector<Operation> operations(const Json &input, const std::string &c
 [[noreturn]] inline void bad_tests(const std::string &message) {
     std::fprintf(stderr, "whlah harness: %s\n", message.c_str());
     std::fflush(stderr);
-    std::_Exit(2);
+    std::_Exit(111);
 }
 
 /// What the answer's thread runs: every test through `run_case`.
