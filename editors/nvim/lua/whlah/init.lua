@@ -16,11 +16,23 @@ function M.setup(opts)
   end
 end
 
---- Arguments to hand to the binary: `open` gets the default language when none is given.
+local takes_language = { open = true, save = true, close = true, test = true, random = true }
+local language_words = { odin = true, rust = true, py = true, python = true, cpp = true, hs = true, haskell = true, ocaml = true }
+
+--- Arguments to hand to the binary. A bare language word (what completion offers) becomes
+--- `--lang <word>`, the only positional-free form the binary accepts; `open` gets the
+--- default language when none is given.
 ---@param args string[]
 ---@return string[]
 function M.build_args(args)
-  local out = vim.list_extend({}, args)
+  local out = {}
+  for i, a in ipairs(args) do
+    local prev = args[i - 1]
+    if i > 1 and takes_language[args[1]] and language_words[a] and prev ~= "--lang" and prev ~= "-l" then
+      table.insert(out, "--lang")
+    end
+    table.insert(out, a)
+  end
   local lang = require("whlah.config").options.default_language
   if out[1] == "open" and lang then
     local given = vim.iter(out):any(function(a)
