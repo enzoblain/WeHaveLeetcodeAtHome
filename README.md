@@ -38,6 +38,10 @@ This project cleans those tests, stores every problem in one language-neutral fo
 | 1 | Any other verdict (`whlah test`) |
 | 2 | Usage or system error |
 
+### Neovim
+
+`editors/nvim/` is a Neovim plugin (0.10 or later) that wraps the binary: `:Whlah open 1 py` opens the statement beside your answer, `:Whlah test` judges it without freezing the editor and shows the verdict, `:Whlah history` diffs your attempts, `:Whlah stats` draws your progress. Add the folder to your runtime path (`vim.opt.runtimepath:append("<checkout>/editors/nvim")`) or point lazy.nvim at it with `dir`. Install, options, commands and keymaps are in [`editors/nvim/README.md`](editors/nvim/README.md) and, once `:helptags` has run, `:help whlah`.
+
 ## How it works
 
 ```mermaid
@@ -83,7 +87,7 @@ adapters/cpp/     C++ starter, harness and Docker image
 adapters/haskell/ Haskell starter, harness and Docker image
 adapters/ocaml/   OCaml starter, harness and Docker image
 schema/           JSON Schemas of the normalized format
-editors/nvim/     Neovim plugin (:Whlah, completion, :checkhealth, problem layout)
+editors/nvim/     Neovim plugin (:Whlah, problem layout, judging, stats)
 docs/             architecture, roadmap, contributor rules
 ```
 
