@@ -453,6 +453,9 @@ M.commands = {
   reset = function()
     require("whlah.catalogue").reset()
   end,
+  stats = function()
+    require("whlah.stats").open()
+  end,
   hints = function()
     M.hints()
   end,
