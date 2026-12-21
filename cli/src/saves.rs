@@ -27,13 +27,50 @@ pub fn latest_path(home: &Path, language: &Language, file: &str) -> PathBuf {
     home.join("solutions").join(language.id).join(file)
 }
 
+/// Whether two paths are the same file: one canonical path, or a hard link to it.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) {
+        if x == y {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (fs::metadata(a), fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    false
+}
+
+/// Errors when `answer` is the saved file itself or a link to it: copying a file onto
+/// itself would empty it, so such an answer is never worked on.
+pub fn refuse_saved_file(
+    home: &Path,
+    language: &Language,
+    file: &str,
+    answer: &Path,
+) -> Result<(), String> {
+    let target = latest_path(home, language, file);
+    if same_file(answer, &target) {
+        return Err(format!(
+            "{} is the saved answer itself (or a link to it): copy it to another folder first",
+            answer.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Copies the answer at `answer` to the latest-saved path, creating folders as needed.
+/// Errors, copying nothing, when `answer` is the saved file itself.
 pub fn save_latest(
     home: &Path,
     language: &Language,
     file: &str,
     answer: &Path,
 ) -> Result<(), String> {
+    refuse_saved_file(home, language, file, answer)?;
     let target = latest_path(home, language, file);
     let parent = target.parent().expect("saved path has a parent");
     fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -72,6 +109,7 @@ pub fn close_save(
     answer: &Path,
     tag: &str,
 ) -> Result<(), String> {
+    refuse_saved_file(home, language, file, answer)?;
     let new = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
     let extension = language.extension;
     if let Ok(old) = fs::read(latest_path(home, language, file)) {
