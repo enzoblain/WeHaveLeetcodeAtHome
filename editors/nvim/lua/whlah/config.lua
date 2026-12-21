@@ -7,7 +7,9 @@ local M = {}
 ---@field work_dir string|nil Folder holding the answer files `whlah open` creates; default: Neovim's state folder.
 ---@field picker "auto"|"float"|"select" Problem picker: a floating list with the statement as preview, or `vim.ui.select`; `auto` picks the float when a UI is attached.
 ---@field test_on_save boolean Run `:Whlah test` each time the answer is written.
----@field keymaps table<string, string> Normal-mode mappings: key sequence to `:Whlah` arguments.
+---@field keymaps table<string, string> Extra normal-mode mappings: key sequence to `:Whlah` arguments.
+---@field default_keymaps boolean Define the `<leader>l` mappings (and their which-key group).
+---@field time_box number|nil Minutes after which a problem's timer warns; `nil` for no time box.
 M.defaults = {
   binary = "whlah",
   default_language = nil,
@@ -16,6 +18,8 @@ M.defaults = {
   picker = "auto",
   test_on_save = false,
   keymaps = {},
+  default_keymaps = true,
+  time_box = nil,
 }
 
 M.options = vim.deepcopy(M.defaults)

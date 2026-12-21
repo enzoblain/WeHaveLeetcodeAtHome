@@ -3,17 +3,7 @@ local cli = require("whlah.cli")
 
 local M = {}
 
-local set_hl = vim.api.nvim_set_hl
-set_hl(0, "WhlahTitle", { link = "Title", default = true })
-set_hl(0, "WhlahLabel", { link = "Comment", default = true })
-set_hl(0, "WhlahBar", { link = "DiagnosticInfo", default = true })
-set_hl(0, "WhlahBarEmpty", { link = "NonText", default = true })
-set_hl(0, "WhlahStreak", { link = "DiagnosticWarn", default = true })
-set_hl(0, "WhlahSpark", { link = "DiagnosticInfo", default = true })
-set_hl(0, "WhlahHeat0", { link = "NonText", default = true })
-for level = 1, 4 do
-  set_hl(0, "WhlahHeat" .. level, { link = level < 3 and "DiagnosticHint" or "DiagnosticOk", default = true })
-end
+require("whlah.highlights")
 
 local WEEKS = 52
 local FULL, EMPTY, CELL = "█", "░", "■"
