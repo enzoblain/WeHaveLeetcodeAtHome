@@ -110,7 +110,9 @@ function M.render(data, width, today)
 
   section("Difficulty")
   for _, key in ipairs({ "easy", "medium", "hard" }) do
-    local d = (data.byDifficulty or {})[key] or { solved = 0, total = 0 }
+    local d = vim.iter(data.byDifficulty or {}):find(function(row)
+      return row.name == key
+    end) or { solved = 0, total = 0 }
     bar_row(key, d.solved, d.total, difficulty_group[key], nil, difficulty_group[key])
   end
 

@@ -9,7 +9,11 @@ local TODAY = math.floor(os.time({ year = 2024, month = 6, day = 12, hour = 12 }
 
 local fixture = {
   solved = 6, total = 40, streak = 3, longestStreak = 5,
-  byDifficulty = { easy = { solved = 4, total = 8 }, medium = { solved = 2, total = 8 }, hard = { solved = 0, total = 4 } },
+  byDifficulty = {
+    { name = "easy", solved = 4, total = 8 },
+    { name = "medium", solved = 2, total = 8 },
+    { name = "hard", solved = 0, total = 4 },
+  },
   byCategory = { { name = "Arrays", solved = 3, total = 6 } },
   byLanguage = { { id = "python", name = "Python", solved = 4 }, { id = "rust", name = "Rust", solved = 2 } },
   attemptedNotSolved = {},
