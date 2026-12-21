@@ -1,0 +1,353 @@
+-- The problem tab: statement on one side, the answer file on the other.
+local cli = require("whlah.cli")
+
+local M = {}
+
+-- Language words and flags the plugin accepts, and the extension of each answer file.
+local canonical = {
+  odin = "odin", rust = "rust", py = "py", python = "py", cpp = "cpp",
+  hs = "hs", haskell = "hs", ocaml = "ocaml",
+}
+local extension = { odin = "odin", rust = "rs", py = "py", cpp = "cpp", hs = "hs", ocaml = "ml" }
+
+---@class whlah.Session
+---@field tab integer
+---@field id integer
+---@field slug string
+---@field lang string|nil canonical language of the answer
+---@field dir string
+---@field statement_buf integer
+---@field statement_win integer
+---@field answer_win integer
+---@field data table the `show --json` object
+---@field hints boolean
+---@field closed boolean
+
+---@type table<integer, whlah.Session> by tab handle
+local sessions = {}
+
+vim.api.nvim_set_hl(0, "WhlahEasy", { link = "DiagnosticOk", default = true })
+vim.api.nvim_set_hl(0, "WhlahMedium", { link = "DiagnosticWarn", default = true })
+vim.api.nvim_set_hl(0, "WhlahHard", { link = "DiagnosticError", default = true })
+
+local function warn(msg)
+  vim.notify("Whlah: " .. msg, vim.log.levels.WARN)
+end
+
+--- Split `open` style arguments into a problem and a language.
+---@param args string[] arguments after the subcommand
+---@return string|nil problem, string|nil lang
+function M.parse(args)
+  local problem, lang
+  local i = 1
+  while i <= #args do
+    local a = args[i]
+    if a == "--lang" or a == "-l" then
+      i = i + 1
+      lang = canonical[args[i] or ""] or lang
+    elseif a:sub(1, 2) == "--" and canonical[a:sub(3)] then
+      lang = canonical[a:sub(3)]
+    elseif canonical[a] and problem then
+      lang = canonical[a]
+    elseif not problem then
+      problem = a
+    end
+    i = i + 1
+  end
+  return problem, lang
+end
+
+local function work_dir()
+  local dir = require("whlah.config").options.work_dir or vim.fs.joinpath(vim.fn.stdpath("state"), "whlah", "work")
+  vim.fn.mkdir(dir, "p")
+  return dir
+end
+
+--- The answer file `whlah open` left in `dir` for a problem.
+local function find_answer(dir, id, slug, lang)
+  local stem = ("%04d-%s"):format(id, slug)
+  if lang then
+    local path = vim.fs.joinpath(dir, stem .. "." .. extension[lang])
+    return vim.uv.fs_stat(path) and path or nil
+  end
+  return vim.fn.glob(vim.fs.joinpath(dir, stem .. ".*"), false, true)[1]
+end
+
+local function lang_of(path)
+  local ext = path:match("%.(%w+)$")
+  for name, e in pairs(extension) do
+    if e == ext then
+      return name
+    end
+  end
+end
+
+local function winbar(data)
+  local function esc(s)
+    return (tostring(s):gsub("%%", "%%%%"))
+  end
+  local parts = { ("%%#Title# %d. %s %%*"):format(data.id, esc(data.title)) }
+  local diff = data.difficulty
+  if diff then
+    table.insert(parts, ("%%#Whlah%s#%s%%*"):format(diff:sub(1, 1):upper() .. diff:sub(2), esc(diff)))
+  end
+  local l = data.limits
+  if type(l) == "table" then
+    table.insert(parts, ("%d ms · %d MB"):format(l.timeMs, l.memoryMb))
+  end
+  return table.concat(parts, "  ")
+end
+
+local function statement_lines(data)
+  return vim.split(data.statement or "", "\n", { plain = true })
+end
+
+local function make_statement(data)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+  local name = ("whlah://%04d-%s"):format(data.id, data.slug)
+  -- A statement left over from an earlier tab of the same problem would make the name clash.
+  for _, other in ipairs(vim.api.nvim_list_bufs()) do
+    if other ~= buf and vim.api.nvim_buf_get_name(other):find(name, 1, true) then
+      pcall(vim.api.nvim_buf_delete, other, { force = true })
+    end
+  end
+  vim.api.nvim_buf_set_name(buf, name)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, statement_lines(data))
+  vim.bo[buf].filetype = "markdown"
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].readonly = true
+  return buf
+end
+
+local function current_session()
+  return sessions[vim.api.nvim_get_current_tabpage()]
+end
+
+--- Save the answer of a session (writes the buffer first: `whlah save` reads the file).
+local function save(s, done)
+  local path = find_answer(s.dir, s.id, s.slug, s.lang)
+  if path then
+    local buf = vim.fn.bufnr(path)
+    if buf ~= -1 and vim.bo[buf].modified then
+      vim.api.nvim_buf_call(buf, function()
+        vim.cmd("silent! write")
+      end)
+    end
+  end
+  local args = { "save", tostring(s.id) }
+  if s.lang then
+    vim.list_extend(args, { "--lang", s.lang })
+  end
+  cli.run(args, function(res)
+    if res.code ~= 0 then
+      warn("save failed: " .. vim.trim(res.stderr))
+    end
+    if done then
+      done(res)
+    end
+  end, s.dir)
+end
+
+--- Create the tab once `show` and `open` have succeeded.
+local function build(data, lang, dir, path)
+  vim.cmd("tabnew")
+  local tab = vim.api.nvim_get_current_tabpage()
+  local left = vim.api.nvim_get_current_win()
+  local buf = make_statement(data)
+  vim.cmd("rightbelow vsplit")
+  local right = vim.api.nvim_get_current_win()
+  local statement_left = require("whlah.config").options.layout.statement ~= "right"
+  local statement_win, answer_win = left, right
+  if not statement_left then
+    statement_win, answer_win = right, left
+  end
+  vim.api.nvim_win_set_buf(statement_win, buf)
+  vim.api.nvim_win_call(answer_win, function()
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+  end)
+  vim.wo[statement_win].wrap = true
+  vim.wo[statement_win].linebreak = true
+  vim.wo[statement_win].conceallevel = 2
+  vim.wo[statement_win].concealcursor = "nc"
+  vim.wo[statement_win].number = false
+  vim.wo[statement_win].relativenumber = false
+  vim.wo[statement_win].winbar = winbar(data)
+  vim.wo[answer_win].winbar = ("%%#Title# answer %%* %s"):format(vim.fs.basename(path))
+  local width = math.floor(vim.o.columns * require("whlah.config").options.layout.width)
+  vim.api.nvim_win_set_width(statement_win, math.max(width, 20))
+  vim.api.nvim_set_current_win(answer_win)
+  vim.cmd("tcd " .. vim.fn.fnameescape(dir))
+
+  local s = {
+    tab = tab, id = data.id, slug = data.slug, lang = lang or lang_of(path), dir = dir,
+    statement_buf = buf, statement_win = statement_win, answer_win = answer_win,
+    data = data, hints = false, closed = false,
+  }
+  sessions[tab] = s
+  local group = vim.api.nvim_create_augroup("whlah_tab_" .. tab, { clear = true })
+  local function on_close(ev)
+    local w = tonumber(ev.match)
+    if s.closed or (w ~= s.statement_win and w ~= s.answer_win) then
+      return
+    end
+    s.closed = true
+    save(s)
+    sessions[tab] = nil
+    vim.api.nvim_del_augroup_by_id(group)
+    -- closing one side ends the layout: drop the other so the tab does not linger half open
+    local other = w == s.statement_win and s.answer_win or s.statement_win
+    if vim.api.nvim_win_is_valid(other) and #vim.api.nvim_tabpage_list_wins(tab) > 1 then
+      vim.schedule(function()
+        if vim.api.nvim_win_is_valid(other) then
+          pcall(vim.api.nvim_win_close, other, true)
+        end
+      end)
+    end
+  end
+  vim.api.nvim_create_autocmd("WinClosed", { group = group, callback = on_close })
+  return s
+end
+
+--- Open a problem in a new tab: statement beside the answer.
+---@param problem string number or slug
+---@param lang string|nil canonical language
+function M.open(problem, lang)
+  lang = lang or canonical[require("whlah.config").options.default_language or ""]
+  cli.json({ "show", problem }, function(data, err)
+    if not data then
+      return warn(err or "cannot read the problem")
+    end
+    local dir = work_dir()
+    local args = { "open", tostring(data.id) }
+    if lang then
+      vim.list_extend(args, { "--lang", lang })
+    end
+    cli.run(args, function(res)
+      if res.code ~= 0 then
+        return warn(vim.trim(res.stderr ~= "" and res.stderr or res.stdout))
+      end
+      local path = find_answer(dir, data.id, data.slug, lang)
+      if not path then
+        return warn("`whlah open` left no answer file in " .. dir)
+      end
+      build(data, lang, dir, path)
+    end, dir)
+  end)
+end
+
+--- `:Whlah hints`: show the tags of the problem under the statement.
+function M.hints()
+  local s = current_session()
+  if not s then
+    return warn("no problem is open in this tab")
+  end
+  if s.hints then
+    return
+  end
+  s.hints = true
+  local tags = s.data.tags or {}
+  local buf = s.statement_buf
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, -1, -1, false, {
+    "", "---", "", "**Tags:** " .. (#tags > 0 and table.concat(tags, ", ") or "none"),
+  })
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].modified = false
+end
+
+--- `:Whlah lang <lang>`: replace the answer by the one in another language.
+---@param lang string|nil
+function M.switch(lang)
+  local s = current_session()
+  if not s then
+    return warn("no problem is open in this tab")
+  end
+  lang = canonical[lang or ""]
+  if not lang then
+    return warn("give a language: odin, rust, py, cpp, hs or ocaml")
+  end
+  if lang == s.lang then
+    return
+  end
+  save(s)
+  cli.run({ "open", tostring(s.id), "--lang", lang }, function(res)
+    if res.code ~= 0 then
+      return warn(vim.trim(res.stderr ~= "" and res.stderr or res.stdout))
+    end
+    local path = find_answer(s.dir, s.id, s.slug, lang)
+    if not path or not vim.api.nvim_win_is_valid(s.answer_win) then
+      return warn("cannot show the " .. lang .. " answer")
+    end
+    local old = vim.api.nvim_win_get_buf(s.answer_win)
+    vim.api.nvim_win_call(s.answer_win, function()
+      vim.cmd("edit " .. vim.fn.fnameescape(path))
+    end)
+    if old ~= vim.api.nvim_win_get_buf(s.answer_win) and vim.api.nvim_buf_is_valid(old) then
+      pcall(vim.api.nvim_buf_delete, old, {})
+    end
+    s.lang = lang
+    vim.wo[s.answer_win].winbar = ("%%#Title# answer %%* %s"):format(vim.fs.basename(path))
+  end, s.dir)
+end
+
+--- Offer every problem of the built catalogue.
+local function pick(on_choice)
+  local problems = require("whlah.complete").problems()
+  if #problems == 0 then
+    return warn("no data: run `whlah fetch` first")
+  end
+  vim.ui.select(problems, {
+    prompt = "Problem",
+    format_item = function(p)
+      return ("%d. %s"):format(p.id, p.slug)
+    end,
+  }, function(p)
+    if p then
+      on_choice(p)
+    end
+  end)
+end
+
+--- Subcommands handled here instead of being forwarded to the binary.
+M.commands = {
+  open = function(args)
+    local rest = { unpack(args, 2) }
+    local problem, lang = M.parse(rest)
+    if problem then
+      return M.open(problem, lang)
+    end
+    pick(function(p)
+      M.open(tostring(p.id), lang)
+    end)
+  end,
+  random = function(args)
+    local _, lang = M.parse({ "_", unpack(args, 2) })
+    cli.json({ "random" }, function(data, err)
+      if not data then
+        return warn(err or "no random problem")
+      end
+      M.open(tostring(data.id), lang)
+    end)
+  end,
+  daily = function(args)
+    local _, lang = M.parse({ "_", unpack(args, 2) })
+    local problems = require("whlah.complete").problems()
+    if #problems == 0 then
+      return warn("no data: run `whlah fetch` first")
+    end
+    -- One problem per UTC day, the same for everyone with the same catalogue.
+    local day = math.floor(os.time() / 86400)
+    M.open(tostring(problems[day % #problems + 1].id), lang)
+  end,
+  hints = function()
+    M.hints()
+  end,
+  lang = function(args)
+    M.switch(args[2])
+  end,
+}
+
+return M

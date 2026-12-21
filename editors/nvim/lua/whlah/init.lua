@@ -52,6 +52,10 @@ function M.command(args)
     vim.notify("Whlah: give a command, e.g. `:Whlah list two sum`", vim.log.levels.WARN)
     return
   end
+  local layout = require("whlah.layout")
+  if layout.commands[args[1]] then
+    return layout.commands[args[1]](args)
+  end
   cli.run(M.build_args(args), function(res)
     local text = vim.trim(res.stdout ~= "" and res.stdout or res.stderr)
     if res.code == 127 then
