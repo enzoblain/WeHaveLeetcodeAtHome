@@ -19,14 +19,17 @@ _MARKER = ".complete"
 def download(folder: Path) -> None:
     """Fetch doocs/leetcode and keep each problem's English README as `<id>.md` in `folder`.
 
-    Does nothing when `folder` already holds a complete extraction.
+    Does nothing when `folder` already holds a complete extraction of the pinned revision;
+    a folder recorded at another revision is downloaded again.
 
     Raises:
         OSError: if the download fails or does not match `ARCHIVE_SHA256`;
             the folder is then not marked complete.
     """
-    if (folder / _MARKER).exists():
+    marker = folder / _MARKER
+    if marker.exists() and marker.read_text(encoding="utf-8").strip() == REVISION:
         return
+    marker.unlink(missing_ok=True)
     files = archive.fetch(
         _URL.format(rev=REVISION), ARCHIVE_SHA256, lambda name: bool(_README.match(name)), "doocs"
     )
@@ -34,7 +37,7 @@ def download(folder: Path) -> None:
     pages = {int(_README.match(name).group(1)): data for name, data in files.items()}
     for number, data in pages.items():
         (folder / f"{number}.md").write_bytes(data)
-    (folder / _MARKER).write_text(REVISION + "\n", encoding="utf-8")
+    marker.write_text(REVISION + "\n", encoding="utf-8")
 
 
 def python_solutions(readme: str) -> list[str]:
