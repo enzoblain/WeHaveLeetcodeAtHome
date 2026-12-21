@@ -149,6 +149,19 @@ fn mount(host: &Path, container: &str, read_only: bool) -> String {
     format!("type=bind,{source},target={container}{suffix}")
 }
 
+/// The `docker run` flag and value that bind `host` to `container`. `-v` is the default:
+/// Docker Desktop checks a `--mount` source through a cache that can still miss a folder
+/// deleted and created again (the build folder after a `--local` run), and then refuses it;
+/// `-v` does not. `--mount` is kept for a host path with a colon, which `-v` cannot take.
+fn bind(host: &Path, container: &str, read_only: bool) -> (&'static str, String) {
+    let source = host.display().to_string();
+    if source.contains(':') {
+        return ("--mount", mount(host, container, read_only));
+    }
+    let suffix = if read_only { ":ro" } else { "" };
+    ("-v", format!("{source}:{container}{suffix}"))
+}
+
 /// `docker run` arguments followed by a command.
 fn with_command(mut args: Vec<String>, command: Vec<String>) -> Vec<String> {
     args.extend(command);
@@ -169,8 +182,8 @@ impl Backend for Docker {
     fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
         let (adapter, tag) = image_of(build)?;
         let command = (adapter.compile)(Path::new("/work/src"), Path::new("/work/out"), true);
-        let src = mount(&build.join("src"), "/work/src", true);
-        let out = mount(&build.join("out"), "/work/out", false);
+        let (src_flag, src) = bind(&build.join("src"), "/work/src", true);
+        let (out_flag, out) = bind(&build.join("out"), "/work/out", false);
         let name = container_name();
         let args = [
             "run",
@@ -199,9 +212,9 @@ impl Backend for Docker {
             "HOME=/tmp",
             "--user",
             &user_ids()?,
-            "--mount",
+            src_flag,
             &src,
-            "--mount",
+            out_flag,
             &out,
             "-w",
             "/work",
@@ -237,8 +250,8 @@ impl Backend for Docker {
         let command = (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json"));
         let name = container_name();
         let memory = format!("{}m", limits.memory_mb);
-        let out = mount(&build.join("out"), "/work/out", true);
-        let tests = mount(&build.join("tests.json"), "/work/tests.json", true);
+        let (out_flag, out) = bind(&build.join("out"), "/work/out", true);
+        let (tests_flag, tests) = bind(&build.join("tests.json"), "/work/tests.json", true);
         let args = [
             "run",
             "--name",
@@ -263,9 +276,9 @@ impl Backend for Docker {
             "/tmp",
             "--user",
             &user_ids()?,
-            "--mount",
+            out_flag,
             &out,
-            "--mount",
+            tests_flag,
             &tests,
             "-w",
             "/work",
@@ -388,6 +401,25 @@ mod tests {
     fn the_dockerfile_pins_odin_and_checks_it() {
         assert!(DOCKERFILE.contains("ODIN_VERSION"));
         assert!(DOCKERFILE.contains("sha256sum --check"));
+    }
+
+    #[test]
+    fn binds_use_v_unless_the_path_has_a_colon() {
+        assert_eq!(
+            bind(Path::new("/a/b"), "/x", true),
+            ("-v", "/a/b:/x:ro".to_string())
+        );
+        assert_eq!(
+            bind(Path::new("/a,b"), "/x", false),
+            ("-v", "/a,b:/x".to_string())
+        );
+        assert_eq!(
+            bind(Path::new("/a:b"), "/x", true),
+            (
+                "--mount",
+                "type=bind,source=/a:b,target=/x,readonly".to_string()
+            )
+        );
     }
 
     #[test]
