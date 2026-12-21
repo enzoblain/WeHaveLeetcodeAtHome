@@ -87,6 +87,7 @@ jobs:
       cpp: ${{ steps.filter.outputs.cpp == 'true' && steps.exists.outputs.cpp == 'true' }}
       ocaml: ${{ steps.filter.outputs.ocaml == 'true' && steps.exists.outputs.ocaml == 'true' }}
       haskell: ${{ steps.filter.outputs.haskell == 'true' && steps.exists.outputs.haskell == 'true' }}
+      nvim: ${{ steps.filter.outputs.nvim == 'true' && steps.exists.outputs.nvim == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -135,6 +136,9 @@ jobs:
               - 'cli/**'
               - 'schema/**'
               - '.github/workflows/**'
+            nvim:
+              - 'editors/nvim/**'
+              - '.github/workflows/**'
       # A component job runs only once its first task has created the
       # component; until then a workflow change must not fail on it.
       - name: Check which components exist
@@ -149,6 +153,7 @@ jobs:
           echo "cpp=$([ -f adapters/cpp/harness/runtime.hpp ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "ocaml=$([ -f adapters/ocaml/harness/whlah_runtime.ml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "haskell=$([ -f adapters/haskell/harness/WhlahRuntime.hs ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "nvim=$([ -f editors/nvim/plugin/whlah.lua ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # Rust with cargo.
   cli:
@@ -340,11 +345,27 @@ jobs:
         working-directory: cli
         run: cargo test --all-targets haskell -- --ignored --skip sampled_catalogue --skip haskell_references_from_the_catalogue
 
+  # The Neovim plugin: headless tests on the stable release.
+  nvim:
+    needs: changes
+    if: needs.changes.outputs.nvim == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+      - run: nvim --version
+      - name: Run the headless tests
+        working-directory: editors/nvim
+        run: nvim --headless -u NONE -l tests/run.lua
+
   # The only required status check. Fails if any job above failed or was
   # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin, python, rust, cpp, ocaml, haskell]
+    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped
