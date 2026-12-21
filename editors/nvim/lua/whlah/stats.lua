@@ -68,7 +68,8 @@ function M.render(data, width, today)
     end
   end
 
-  local label_w = 12
+  -- Wide enough for the longest category, `dynamic-programming`.
+  local label_w = 21
   local bar_w = math.max(10, math.min(40, width - label_w - 14))
 
   --- One bar row: label, bar, count.
@@ -95,7 +96,10 @@ function M.render(data, width, today)
 
   local head = ("Solved %d / %d"):format(data.solved or 0, data.total or 0)
   add(head, { { 0, #head, "WhlahTitle" } })
-  local streak = ("Streak %d days   Longest %d days"):format(data.streak or 0, data.longestStreak or 0)
+  local function day_count(n)
+    return ("%d %s"):format(n, n == 1 and "day" or "days")
+  end
+  local streak = ("Streak %s   Longest %s"):format(day_count(data.streak or 0), day_count(data.longestStreak or 0))
   add(streak, { { 0, #streak, "WhlahStreak" } })
 
   section("Difficulty")

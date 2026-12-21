@@ -83,7 +83,10 @@ function M.summary(r)
   end
   if r.verdict == "accepted" then
     add(("%d tests passed"):format(r.tests or 0))
-    add(("slowest %s ms, peak %s MB"):format(r.maxMs or "?", r.peakMb or "?"))
+    local function num(v, fmt)
+      return type(v) == "number" and fmt:format(v) or "?"
+    end
+    add(("slowest %s ms, peak %s MB"):format(num(r.maxMs, "%.2f"), num(r.peakMb, "%.1f")))
   elseif r.verdict == "wrong-answer" then
     add(("test %d of %d"):format(r.test, r.tests))
   elseif r.verdict == "time-limit" then
