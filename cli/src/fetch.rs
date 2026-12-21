@@ -6,6 +6,7 @@ use std::process::Command;
 
 use crate::home::{self, HOME_VAR};
 use crate::index;
+use crate::output;
 
 /// Variable that points to the `pipeline/` folder when it is not where the CLI was built.
 pub const PIPELINE_VAR: &str = "WHLAH_PIPELINE";
@@ -62,12 +63,11 @@ pub fn run(limit: Option<u32>) -> Result<(), String> {
         return Err(format!("the pipeline failed ({status})"));
     }
     let catalogue = index::load(&data_dir)?;
-    println!(
-        "{} problems in {}",
+    output::print(&format!(
+        "{} problems in {}\n",
         catalogue.problems.len(),
         data_dir.display()
-    );
-    Ok(())
+    ))
 }
 
 #[cfg(test)]

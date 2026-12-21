@@ -94,3 +94,9 @@ fn list_show_and_completions_into_a_closed_pipe() {
     expect_quiet_success("show-json", &["show", "1", "--json"]);
     expect_quiet_success("completions", &["completions", "bash"]);
 }
+
+#[test]
+fn clean_and_reset_into_a_closed_pipe() {
+    expect_quiet_success("clean", &["clean"]);
+    expect_quiet_success("reset", &["reset", "-y"]);
+}
