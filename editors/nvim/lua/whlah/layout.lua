@@ -27,9 +27,7 @@ M.extension = extension
 ---@type table<integer, whlah.Session> by tab handle
 local sessions = {}
 
-vim.api.nvim_set_hl(0, "WhlahEasy", { link = "DiagnosticOk", default = true })
-vim.api.nvim_set_hl(0, "WhlahMedium", { link = "DiagnosticWarn", default = true })
-vim.api.nvim_set_hl(0, "WhlahHard", { link = "DiagnosticError", default = true })
+require("whlah.highlights")
 
 local function warn(msg)
   vim.notify("Whlah: " .. msg, vim.log.levels.WARN)
@@ -99,6 +97,11 @@ local function winbar(data)
   return table.concat(parts, "  ")
 end
 
+-- Right side: language, last verdict and time spent, drawn on every redraw.
+local function answer_bar(path)
+  return ("%%#Title# answer %%* %s%%=%%{%%v:lua.require('whlah.comfort').winbar()%%}"):format(vim.fs.basename(path):gsub("%%", "%%%%"))
+end
+
 local function statement_lines(data)
   return vim.split(data.statement or "", "\n", { plain = true })
 end
@@ -131,6 +134,13 @@ end
 ---@return whlah.Session|nil
 function M.session()
   return current_session()
+end
+
+--- The problem session of a tab, if the layout is open there.
+---@param tab integer
+---@return whlah.Session|nil
+function M.session_of_tab(tab)
+  return sessions[tab]
 end
 
 --- Session whose answer window shows `buf`.
@@ -245,7 +255,7 @@ local function build(data, lang, dir, path)
   vim.wo[statement_win].number = false
   vim.wo[statement_win].relativenumber = false
   vim.wo[statement_win].winbar = winbar(data)
-  vim.wo[answer_win].winbar = ("%%#Title# answer %%* %s"):format(vim.fs.basename(path))
+  vim.wo[answer_win].winbar = answer_bar(path)
   local width = math.floor(vim.o.columns * require("whlah.config").options.layout.width)
   vim.api.nvim_win_set_width(statement_win, math.max(width, 20))
   vim.api.nvim_set_current_win(answer_win)
@@ -257,6 +267,7 @@ local function build(data, lang, dir, path)
     data = data, hints = false, closed = false,
   }
   sessions[tab] = s
+  require("whlah.comfort").start(s)
   local group = vim.api.nvim_create_augroup("whlah_tab_" .. tab, { clear = true })
   local function on_close(ev)
     local w = tonumber(ev.match)
@@ -372,7 +383,7 @@ function M.switch(lang)
       pcall(vim.api.nvim_buf_delete, old, {})
     end
     s.lang = lang
-    vim.wo[s.answer_win].winbar = ("%%#Title# answer %%* %s"):format(vim.fs.basename(path))
+    vim.wo[s.answer_win].winbar = answer_bar(path)
   end, s.dir)
 end
 
@@ -452,6 +463,9 @@ M.commands = {
   end,
   reset = function()
     require("whlah.catalogue").reset()
+  end,
+  timer = function(args)
+    require("whlah.comfort").command(args)
   end,
   stats = function()
     require("whlah.stats").open()

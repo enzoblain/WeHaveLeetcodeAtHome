@@ -4,7 +4,7 @@ local M = {}
 --- Subcommands of the `whlah` binary.
 M.commands = {
   "fetch", "list", "random", "show", "open", "save", "close", "test",
-  "stats", "history", "clean", "reset", "completions", "daily", "hints", "lang", "examples",
+  "stats", "history", "clean", "reset", "completions", "daily", "hints", "timer", "lang", "examples",
 }
 
 --- Subcommands whose first argument is a problem number or slug.

@@ -15,6 +15,14 @@ function M.setup(opts)
   for lhs, args in pairs(require("whlah.config").options.keymaps) do
     vim.keymap.set("n", lhs, "<Cmd>Whlah " .. args .. "<CR>", { desc = "whlah " .. args })
   end
+  require("whlah.comfort").setup_keymaps()
+end
+
+--- Text for a statusline (`%{v:lua.require('whlah').statusline()}`): problem, language, last
+--- verdict and time spent; empty outside a problem tab.
+---@return string
+function M.statusline()
+  return require("whlah.comfort").statusline()
 end
 
 local takes_language = { open = true, save = true, close = true, test = true, random = true }

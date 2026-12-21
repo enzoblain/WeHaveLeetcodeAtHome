@@ -7,9 +7,7 @@ local M = {}
 local ns = vim.api.nvim_create_namespace("whlah")
 local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 
-vim.api.nvim_set_hl(0, "WhlahAccepted", { link = "DiagnosticOk", default = true })
-vim.api.nvim_set_hl(0, "WhlahRejected", { link = "DiagnosticError", default = true })
-vim.api.nvim_set_hl(0, "WhlahLimit", { link = "DiagnosticWarn", default = true })
+require("whlah.highlights")
 
 local titles = {
   ["accepted"] = "Accepted",
