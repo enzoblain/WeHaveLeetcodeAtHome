@@ -30,6 +30,7 @@ use crate::home;
 use crate::index;
 use crate::language::{self, Language};
 use crate::local::Local;
+use crate::output;
 use crate::problem::{self, Comparison, Limits, Problem};
 use crate::saves;
 
@@ -741,19 +742,48 @@ pub fn run(
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
     let tested = test_answer(backend, &home::home()?, &cwd, n, chosen, examples)?;
-    if json {
-        let value = verdict_json(n, tested.language, &tested.file, examples, &tested.verdict);
-        println!("{value}");
-    } else {
-        println!("{}", colored(&tested.verdict));
-    }
+    report(&mut std::io::stdout().lock(), n, &tested, examples, json)?;
     Ok(matches!(tested.verdict, Verdict::Accepted { .. }))
+}
+
+/// Writes the verdict, as text or as JSON.
+fn report(
+    out: &mut impl std::io::Write,
+    n: u32,
+    tested: &Tested,
+    examples: bool,
+    json: bool,
+) -> Result<(), String> {
+    let text = if json {
+        let value = verdict_json(n, tested.language, &tested.file, examples, &tested.verdict);
+        format!("{value}\n")
+    } else {
+        format!("{}\n", colored(&tested.verdict))
+    };
+    output::write_text(out, &text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::tests::ClosedPipe;
     use serde_json::json;
+
+    #[test]
+    fn a_verdict_written_into_a_closed_pipe_is_not_an_error() {
+        let tested = Tested {
+            verdict: Verdict::Accepted {
+                tests: 1,
+                max_ms: 1.0,
+                peak_mb: None,
+            },
+            language: &language::LANGUAGES[0],
+            file: "0001-two-sum.odin".into(),
+        };
+        for json in [false, true] {
+            assert!(report(&mut ClosedPipe, 1, &tested, false, json).is_ok());
+        }
+    }
 
     fn two_sum() -> Problem {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema/examples/0001-two-sum");

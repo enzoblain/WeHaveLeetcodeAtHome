@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::home;
 use crate::index::{self, Entry};
 use crate::language::{self, LANGUAGES};
+use crate::output;
 use crate::saves::civil;
 use crate::search;
 
@@ -367,18 +368,27 @@ pub fn history_json(home: &Path, entry: &Entry) -> Value {
 
 /// `whlah stats` (`n` is `None`) and `whlah history <n>`; with `json`, one JSON object.
 pub fn run(n: Option<u32>, json: bool) -> Result<(), String> {
-    let home = home::home()?;
+    run_to(&mut std::io::stdout().lock(), &home::home()?, n, json)
+}
+
+/// [`run`] for a given home and output.
+fn run_to(
+    out: &mut impl std::io::Write,
+    home: &Path,
+    n: Option<u32>,
+    json: bool,
+) -> Result<(), String> {
     let index = index::load(&home.join("data"))?;
-    match n {
+    let text = match n {
         None => {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|e| format!("clock before 1970: {e}"))?;
             let now = now.as_secs() as i64;
             if json {
-                println!("{}", overview_json(&home, &index.problems, now));
+                format!("{}\n", overview_json(home, &index.problems, now))
             } else {
-                print!("{}", overview(&home, &index.problems, now));
+                overview(home, &index.problems, now)
             }
         }
         Some(n) => {
@@ -388,13 +398,13 @@ pub fn run(n: Option<u32>, json: bool) -> Result<(), String> {
                 .find(|e| e.id == n)
                 .ok_or_else(|| format!("no problem {n} in the catalogue"))?;
             if json {
-                println!("{}", history_json(&home, entry));
+                format!("{}\n", history_json(home, entry))
             } else {
-                print!("{}", history(&home, entry));
+                history(home, entry)
             }
         }
-    }
-    Ok(())
+    };
+    output::write_text(out, &text)
 }
 
 #[cfg(test)]
