@@ -55,7 +55,60 @@ local function cleanup()
   end
 end
 
+--- Open the layout with a read-only answer file holding unsaved changes; collects error notifications.
+local function unwritable(dir)
+  open(dir, "open two-sum")
+  local s = require("whlah.layout").session()
+  local buf = vim.api.nvim_win_get_buf(s.answer_win)
+  vim.fn.setfperm(vim.api.nvim_buf_get_name(buf), "r--r--r--")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved work" })
+  local errors = {}
+  local notify = vim.notify
+  vim.notify = function(msg, level)
+    if level == vim.log.levels.ERROR then
+      table.insert(errors, msg)
+    end
+  end
+  return s, buf, errors, function()
+    vim.notify = notify
+    -- let `cleanup` close the tab without another failing write
+    vim.bo[buf].modified = false
+  end
+end
+
 return {
+  close_keeps_the_buffer_when_the_write_fails = function()
+    local dir = fake_binary()
+    local s, buf, errors, restore = unwritable(dir)
+    vim.cmd("Whlah close")
+    vim.wait(300)
+    assert(vim.api.nvim_buf_is_valid(buf), "buffer deleted")
+    eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "unsaved work" })
+    assert(vim.bo[buf].modified)
+    restore()
+    eq(require("whlah.layout").session(), s)
+    eq(#errors, 1)
+    for _, c in ipairs(calls(dir)) do
+      assert(not c:find("^close"), "close ran: " .. c)
+    end
+    cleanup()
+  end,
+
+  save_and_test_stop_when_the_write_fails = function()
+    local dir = fake_binary()
+    local s, _, errors, restore = unwritable(dir)
+    vim.cmd("Whlah save")
+    require("whlah.judge").run({ "test" }, false)
+    vim.wait(300)
+    restore()
+    eq(#errors, 2)
+    eq(s.judging, false)
+    for _, c in ipairs(calls(dir)) do
+      assert(not c:find("^save") and not c:find("^test"), "ran: " .. c)
+    end
+    cleanup()
+  end,
+
   open_gives_statement_and_answer = function()
     local dir = fake_binary()
     open(dir, "open two-sum")
