@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
@@ -247,7 +247,10 @@ impl Backend for Docker {
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
         let (adapter, tag) = image_of(build)?;
-        let command = (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json"));
+        let command = watched((adapter.run)(
+            Path::new("/work/out"),
+            Path::new("/work/tests.json"),
+        ));
         let name = container_name();
         let memory = format!("{}m", limits.memory_mb);
         let (out_flag, out) = bind(&build.join("out"), "/work/out", true);
@@ -335,7 +338,8 @@ impl Backend for Docker {
         let stderr = stderr_reader.join().unwrap_or_default();
 
         // The container is kept (no `--rm`) so Docker can say whether it was OOM-killed.
-        let oom_killed = status.code() == Some(137) && was_oom_killed(&name);
+        let oom_killed = status.code() == Some(OOM_EXIT)
+            || (status.code() == Some(137) && was_oom_killed(&name));
         let _ = docker(&["rm", "-f", &name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -356,37 +360,37 @@ impl Backend for Docker {
     }
 }
 
-/// Whether Docker recorded that the kernel killed the stopped container for its memory.
-///
-/// `docker run` returns once the container has exited, but with cgroup v2 containerd can
-/// deliver the OOM event after the exit one, and `State.OOMKilled` only turns true when the
-/// daemon handles it. Status alone is no signal, so the flag is polled for a short window:
-/// an OOM kill shows up within it, a kill from outside never does and costs the whole window.
-fn was_oom_killed(name: &str) -> bool {
-    const POLL: Duration = Duration::from_millis(50);
-    let deadline = Instant::now() + OOM_WINDOW;
-    loop {
-        let flag = docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
-            .stderr(Stdio::null())
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true");
-        if flag {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(POLL);
-    }
+/// Exit status of the wrapper of [`watched`] when its program was killed by the kernel for
+/// its memory; outside the range a program or a signal can give.
+const OOM_EXIT: i32 = 247;
+
+/// Runs `command` under a shell that reports an OOM kill itself. Docker's `State.OOMKilled`
+/// is set when the daemon handles the OOM event, which can come after the exit (cgroup v2) or
+/// never, so it is no reliable signal. The cgroup's own `oom_kill` counter, read from inside
+/// the container right after the program died of SIGKILL, is: a kill from outside leaves it
+/// at zero.
+fn watched(command: Vec<String>) -> Vec<String> {
+    const SCRIPT: &str = r#""$@"; c=$?
+if [ "$c" -eq 137 ] && cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | grep -Eq '^oom_kill [1-9]'; then exit 247; fi
+exit "$c""#;
+    let mut wrapped: Vec<String> = ["sh", "-c", SCRIPT, "sh"].map(String::from).to_vec();
+    wrapped.extend(command);
+    wrapped
 }
 
-/// How long the daemon may take to record an OOM kill after the container exited.
-const OOM_WINDOW: Duration = Duration::from_secs(3);
+/// Whether Docker recorded that the kernel killed the stopped container for its memory: a
+/// second opinion for when the wrapper itself was the process killed.
+fn was_oom_killed(name: &str) -> bool {
+    docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+}
 
-/// How a program that exited with a non-zero `code` ended: exit 137 is a Memory Limit only
-/// when the container was OOM-killed, since anything else can send SIGKILL too.
+/// How a program that exited with a non-zero `code` ended: exit 137 (or the wrapper's
+/// [`OOM_EXIT`]) is a Memory Limit only when the container was OOM-killed, since anything else can send SIGKILL too.
 fn killed_end(code: Option<i32>, oom_killed: bool, stderr: &str) -> End {
-    if code == Some(137) && oom_killed {
+    if matches!(code, Some(137 | OOM_EXIT)) && oom_killed {
         End::OutOfMemory
     } else {
         End::Crashed {
@@ -466,6 +470,7 @@ mod tests {
     #[test]
     fn only_an_oom_kill_is_a_memory_limit() {
         assert_eq!(killed_end(Some(137), true, ""), End::OutOfMemory);
+        assert_eq!(killed_end(Some(OOM_EXIT), true, ""), End::OutOfMemory);
         assert_eq!(
             killed_end(Some(137), false, "x"),
             End::Crashed {
