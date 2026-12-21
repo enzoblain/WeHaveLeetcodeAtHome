@@ -345,11 +345,22 @@ impl Backend for Docker {
 }
 
 /// Whether Docker recorded that the kernel killed the stopped container for its memory.
+/// Docker can set the flag a moment after the container exits, so a "no" is asked again
+/// for up to a second before it is believed.
 fn was_oom_killed(name: &str) -> bool {
-    docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+    for attempt in 0..10 {
+        let flagged = docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true");
+        if flagged {
+            return true;
+        }
+        if attempt < 9 {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    false
 }
 
 /// How a program that exited with a non-zero `code` ended: exit 137 is a Memory Limit only
