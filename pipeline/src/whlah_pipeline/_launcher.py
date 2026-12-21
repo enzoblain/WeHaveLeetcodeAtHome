@@ -16,7 +16,10 @@ import sys
 
 _SYS_CREATE, _SYS_ADD_RULE, _SYS_RESTRICT = 444, 445, 446  # the same on x86-64 and arm64
 _RULE_PATH_BENEATH = 1
-_ALL_FS = (1 << 13) - 1  # every filesystem right of Landlock ABI 1
+_ABI1_FS = (1 << 13) - 1  # every filesystem right of Landlock ABI 1
+_REFER, _TRUNCATE = 1 << 13, 1 << 14  # ABI 2 and ABI 3 (kernel 6.2)
+_CREATE_VERSION = 1
+_MIN_ABI = 3  # an older kernel would leave truncating any file you own unchecked
 _EXECUTE, _WRITE_FILE, _READ_FILE, _READ_DIR = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 _NO_NEW_PRIVS = 38
 
@@ -39,13 +42,19 @@ def _allow(libc, ruleset: int, path: str, access: int) -> None:
 def restrict_writes(work: str) -> None:
     """Allow reads everywhere but writes only below `work` and to `/dev/null` (Landlock)."""
     libc = ctypes.CDLL(None, use_errno=True)
-    handled = ctypes.c_uint64(_ALL_FS)
+    abi = libc.syscall(_SYS_CREATE, None, 0, _CREATE_VERSION)
+    if abi < _MIN_ABI:
+        raise OSError(
+            ctypes.get_errno(), f"landlock ABI {abi} is older than {_MIN_ABI} (kernel 6.2)"
+        )
+    everything = _ABI1_FS | _REFER | _TRUNCATE
+    handled = ctypes.c_uint64(everything)
     ruleset = libc.syscall(_SYS_CREATE, ctypes.byref(handled), ctypes.sizeof(handled), 0)
     if ruleset < 0:
         raise OSError(ctypes.get_errno(), "landlock is not available")
     _allow(libc, ruleset, "/", _EXECUTE | _READ_FILE | _READ_DIR)
-    _allow(libc, ruleset, work, _ALL_FS)
-    _allow(libc, ruleset, "/dev/null", _READ_FILE | _WRITE_FILE)
+    _allow(libc, ruleset, work, everything)
+    _allow(libc, ruleset, "/dev/null", _READ_FILE | _WRITE_FILE | _TRUNCATE)
     if libc.prctl(_NO_NEW_PRIVS, 1, 0, 0, 0) or libc.syscall(_SYS_RESTRICT, ruleset, 0):
         raise OSError(ctypes.get_errno(), "landlock_restrict_self")
     os.close(ruleset)

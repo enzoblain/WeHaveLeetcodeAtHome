@@ -86,6 +86,10 @@ def test_each_linux_isolation_confines_writes(monkeypatch, tmp_path, kind):
     outside = sandbox.run([sys.executable, "-I", "-c", code], "", 20)
     assert outside.returncode != 0
     assert not target.exists()
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    sandbox.run([sys.executable, "-I", "-c", f"import os;os.truncate({str(victim)!r}, 0)"], "", 20)
+    assert victim.read_text() == "keep"
     inside = sandbox.run(
         [sys.executable, "-I", "-c", "open('ok.txt', 'w').write('x');open('/dev/null', 'w')"],
         "",

@@ -4,7 +4,7 @@ The build executes code it did not write, so each run gets, as far as the platfo
 - no network: a `sandbox-exec` deny-network profile on macOS, `unshare --net` on Linux;
 - no new process on macOS (the profile denies fork), `RLIMIT_NPROC` on Linux;
 - writes only inside a temporary working folder, deleted afterwards (the macOS profile; on Linux
-  bubblewrap when installed, else Landlock, which needs a kernel 5.13 or newer);
+  bubblewrap when installed, else Landlock, which needs a kernel 6.2 or newer);
 - CPU time (`RLIMIT_CPU`), file size (`RLIMIT_FSIZE`) and wall-clock limits, set by a small
   launcher that execs the code (`preexec_fn` is unsafe while threads run);
 - memory: `RLIMIT_AS` on Linux; macOS refuses it, so the parent polls the resident size and
