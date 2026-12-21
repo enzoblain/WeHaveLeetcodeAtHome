@@ -1,8 +1,8 @@
 //! The local backend of `whlah test --local`: the same build folder and tests as Docker,
 //! with the compiler and the program run directly on this machine.
 //!
-//! The answer runs in its own process group with CPU, process and (on Linux) address
-//! space limits, and the group is killed when the program ends. Nothing else isolates
+//! The answer runs in its own process group with a CPU limit, a process limit (macOS) and an
+//! address space limit (Linux), and the group is killed when the program ends. Nothing else isolates
 //! it, and the limits are approximate: the time limit is
 //! checked on the wall clock and the memory limit by sampling the resident size of the
 //! process, so a program can overshoot briefly before it is stopped. The peak resident
@@ -75,8 +75,6 @@ extern "C" {
 const RLIMIT_CPU: i32 = 0;
 #[cfg(target_os = "macos")]
 const RLIMIT_NPROC: i32 = 7;
-#[cfg(not(target_os = "macos"))]
-const RLIMIT_NPROC: i32 = 6;
 /// Address space; macOS does not enforce it, so the sampled resident size is all there.
 #[cfg(not(target_os = "macos"))]
 const RLIMIT_AS: i32 = 9;
@@ -85,7 +83,10 @@ const RLIMIT_AS: i32 = 9;
 const CPU_SECONDS: u64 = 120;
 
 /// Processes the user may have, counting every one of theirs: high enough for a normal
-/// session, low enough to stop a fork bomb from filling the machine.
+/// session, low enough to stop a fork bomb from filling the machine. Only set on macOS:
+/// on Linux the limit counts every thread of the user too, so any value would fail
+/// correct answers on a busy desktop; the group kill and the wall clock stop a fork bomb.
+#[cfg(target_os = "macos")]
 const MAX_PROCESSES: u64 = 2048;
 
 /// Sets the CPU, process and memory limits of the program. Failures are ignored: a limit
@@ -100,6 +101,7 @@ fn apply_limits(memory_mb: u64) {
         unsafe { setrlimit(resource, &limit) };
     };
     set(RLIMIT_CPU, CPU_SECONDS);
+    #[cfg(target_os = "macos")]
     set(RLIMIT_NPROC, MAX_PROCESSES);
     // Only a backstop, far above the limit: the sampled resident size must report the
     // Memory Limit first, not a failed allocation inside the program.
