@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
@@ -357,11 +357,32 @@ impl Backend for Docker {
 }
 
 /// Whether Docker recorded that the kernel killed the stopped container for its memory.
+///
+/// The `docker run` client can return before the daemon has processed the exit, and until it
+/// has, `State.OOMKilled` still reads false. So the flag is trusted only once the container's
+/// status is final (`exited` or `dead`); a container still `running` or `removing` is polled
+/// again, up to a few seconds.
 fn was_oom_killed(name: &str) -> bool {
-    docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
+    const POLL: Duration = Duration::from_millis(50);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = docker(&[
+            "inspect",
+            "--format",
+            "{{.State.Status}} {{.State.OOMKilled}}",
+            name,
+        ])
         .stderr(Stdio::null())
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+        match state.as_str() {
+            "exited true" | "dead true" => return true,
+            "exited false" | "dead false" => return false,
+            _ if Instant::now() >= deadline => return false,
+            _ => thread::sleep(POLL),
+        }
+    }
 }
 
 /// How a program that exited with a non-zero `code` ended: exit 137 is a Memory Limit only
