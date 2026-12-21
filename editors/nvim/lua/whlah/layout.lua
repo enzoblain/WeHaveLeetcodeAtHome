@@ -126,6 +126,30 @@ local function current_session()
   return sessions[vim.api.nvim_get_current_tabpage()]
 end
 
+--- The problem session of the current tab, if the layout is open there.
+---@return whlah.Session|nil
+function M.session()
+  return current_session()
+end
+
+--- Session whose answer window shows `buf`.
+---@param buf integer
+---@return whlah.Session|nil
+function M.session_of_buffer(buf)
+  for _, s in pairs(sessions) do
+    if vim.api.nvim_win_is_valid(s.answer_win) and vim.api.nvim_win_get_buf(s.answer_win) == buf then
+      return s
+    end
+  end
+end
+
+--- Path of the answer file of a session, if it exists.
+---@param s whlah.Session
+---@return string|nil
+function M.answer_path(s)
+  return find_answer(s.dir, s.id, s.slug, s.lang)
+end
+
 --- Save the answer of a session (writes the buffer first: `whlah save` reads the file).
 local function save(s, done)
   local path = find_answer(s.dir, s.id, s.slug, s.lang)
@@ -373,6 +397,12 @@ M.commands = {
   end,
   lang = function(args)
     M.switch(args[2])
+  end,
+  test = function(args)
+    require("whlah.judge").run(args, false)
+  end,
+  examples = function(args)
+    require("whlah.judge").run(args, true)
   end,
 }
 
