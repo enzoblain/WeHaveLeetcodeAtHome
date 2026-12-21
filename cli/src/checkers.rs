@@ -179,6 +179,11 @@ const CHECKERS: &[(&str, Check)] = &[
         varying_threshold_subarray,
     ),
     ("linked-list-frequency", linked_list_frequency),
+    ("matrix-cells-in-distance-order", cells_by_distance),
+    ("find-the-last-marked-nodes-in-tree", last_marked_nodes),
+    ("design-phone-directory", phone_directory),
+    ("find-peak-element", find_peak),
+    ("similar-rgb-color", similar_rgb),
 ];
 
 /// Whether a checker with this name is built in.
@@ -1579,14 +1584,22 @@ fn modify_edge_weights(input: &Value, expected: &Value, actual: &Value) -> Optio
     if out.len() != edges.len() {
         return Some(false);
     }
+    // The statement returns the edges in any order, each possibly written the other way round:
+    // every given edge must come back once, with its weight kept or, for a `-1`, a valid one.
+    let key = |a: i64, b: i64| (a.min(b), a.max(b));
+    let mut given: HashMap<(i64, i64), i64> = HashMap::new();
+    for e in &edges {
+        if e.len() != 3 || given.insert(key(e[0], e[1]), e[2]).is_some() {
+            return None;
+        }
+    }
     let mut adjacent = vec![Vec::new(); n];
-    for (e, o) in edges.iter().zip(&out) {
+    for o in &out {
         let fine = o.len() == 3
-            && o[..2] == e[..2]
-            && if e[2] == -1 {
-                (1..=2_000_000_000).contains(&o[2])
-            } else {
-                o[2] == e[2]
+            && match given.remove(&key(o[0], o[1])) {
+                Some(-1) => (1..=2_000_000_000).contains(&o[2]),
+                Some(w) => o[2] == w,
+                None => false,
             };
         if !fine {
             return Some(false);
@@ -1853,6 +1866,154 @@ fn linked_list_frequency(input: &Value, _: &Value, actual: &Value) -> Option<boo
     }
     let frequencies: Vec<i64> = counts.into_values().collect();
     Some(same_multiset(&ints(actual)?, &frequencies))
+}
+
+/// Every cell of the matrix once, from the nearest to the farthest from the centre.
+fn cells_by_distance(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let (rows, cols) = (int(&input["rows"])?, int(&input["cols"])?);
+    let (r0, c0) = (int(&input["rCenter"])?, int(&input["cCenter"])?);
+    let cells = int_rows(actual)?;
+    let inside =
+        |c: &Vec<i64>| c.len() == 2 && (0..rows).contains(&c[0]) && (0..cols).contains(&c[1]);
+    let distance = |c: &Vec<i64>| (c[0] - r0).abs() + (c[1] - c0).abs();
+    let distinct: HashSet<(i64, i64)> = cells.iter().map(|c| (c[0], c[1])).collect();
+    Some(
+        cells.iter().all(inside)
+            && cells.len() as i64 == rows * cols
+            && distinct.len() == cells.len()
+            && cells.windows(2).all(|w| distance(&w[0]) <= distance(&w[1])),
+    )
+}
+
+/// Nodes of a tree read from its edge list: the distances from `start` to every node.
+fn tree_distances(adjacent: &[Vec<usize>], start: usize) -> Vec<i64> {
+    let mut distance = vec![-1; adjacent.len()];
+    distance[start] = 0;
+    let mut queue = vec![start];
+    while let Some(u) = queue.pop() {
+        for &v in &adjacent[u] {
+            if distance[v] < 0 {
+                distance[v] = distance[u] + 1;
+                queue.push(v);
+            }
+        }
+    }
+    distance
+}
+
+/// For each node, a node at the largest distance from it (the last one marked when the fire
+/// spreads from it); the farthest nodes are told by the two ends of a diameter.
+fn last_marked_nodes(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let edges = int_rows(&input["edges"])?;
+    let n = edges.len() + 1;
+    let mut adjacent = vec![Vec::new(); n];
+    for e in &edges {
+        let (a, b) = (usize::try_from(e[0]).ok()?, usize::try_from(e[1]).ok()?);
+        adjacent.get_mut(a)?.push(b);
+        adjacent.get_mut(b)?.push(a);
+    }
+    let last = ints(actual)?;
+    if last.len() != n || last.iter().any(|&v| !(0..n as i64).contains(&v)) {
+        return Some(false);
+    }
+    let farthest = |d: &[i64]| (0..n).max_by_key(|&v| d[v]).unwrap_or(0);
+    let a = farthest(&tree_distances(&adjacent, 0));
+    let from_a = tree_distances(&adjacent, a);
+    let b = farthest(&from_a);
+    let from_b = tree_distances(&adjacent, b);
+    // Walking up from the two nodes to their common ancestor gives their distance; the tests
+    // are small, so the walk is not sped up.
+    let from_root = tree_distances(&adjacent, 0);
+    let mut parent = vec![0; n];
+    for u in 0..n {
+        for &v in &adjacent[u] {
+            if from_root[v] < from_root[u] {
+                parent[u] = v;
+            }
+        }
+    }
+    let distance = |mut x: usize, mut y: usize| {
+        let mut steps = 0;
+        while x != y {
+            if from_root[x] >= from_root[y] {
+                x = parent[x];
+            } else {
+                y = parent[y];
+            }
+            steps += 1;
+        }
+        steps
+    };
+    Some((0..n).all(|i| distance(i, last[i] as usize) == from_a[i].max(from_b[i])))
+}
+
+/// A phone directory replayed operation by operation: `get` gives a free number (-1 when none
+/// is left), `check` says whether a number is free, `release` frees it again.
+fn phone_directory(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let operations = texts(&input["operations"])?;
+    let arguments = input["arguments"].as_array()?;
+    let outputs = actual.as_array()?;
+    if outputs.len() != operations.len() {
+        return Some(false);
+    }
+    let mut free: HashSet<i64> = HashSet::new();
+    let mut capacity = 0;
+    for ((op, args), out) in operations.iter().zip(arguments).zip(outputs) {
+        let arg = args.as_array()?.first().and_then(int);
+        let fine = match *op {
+            "PhoneDirectory" => {
+                capacity = arg?;
+                free = (0..capacity).collect();
+                out.is_null()
+            }
+            "get" => match out.as_i64() {
+                Some(-1) => free.is_empty(),
+                Some(v) => free.remove(&v),
+                None => false,
+            },
+            "check" => out.as_bool() == Some(free.contains(&arg?)),
+            "release" => {
+                if (0..capacity).contains(&arg?) {
+                    free.insert(arg?);
+                }
+                out.is_null()
+            }
+            _ => false,
+        };
+        if !fine {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// An index whose value is greater than both neighbours (the ends see minus infinity).
+fn find_peak(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
+    let nums = ints(&input["nums"])?;
+    let i = usize::try_from(int(actual)?).ok()?;
+    let at = |j: Option<usize>| j.and_then(|j| nums.get(j)).copied().unwrap_or(i64::MIN);
+    Some(i < nums.len() && nums[i] > at(i.checked_sub(1)) && nums[i] > at(i.checked_add(1)))
+}
+
+/// `-(sum of squared channel gaps)` between two `#rrggbb` colours, as the statement defines it.
+fn rgb_similarity(a: &str, b: &str) -> Option<i64> {
+    let channel = |s: &str, k: usize| i64::from_str_radix(s.get(1 + 2 * k..3 + 2 * k)?, 16).ok();
+    let mut total = 0;
+    for k in 0..3 {
+        total -= (channel(a, k)? - channel(b, k)?).pow(2);
+    }
+    Some(total)
+}
+
+/// A shorthand colour (`#rgb` written out, each channel two equal digits) as similar to the
+/// input as the expected one.
+fn similar_rgb(input: &Value, expected: &Value, actual: &Value) -> Option<bool> {
+    let got = text(actual)?;
+    let shorthand = got.len() == 7
+        && got.starts_with('#')
+        && got.as_bytes()[1..].chunks(2).all(|p| p[0] == p[1]);
+    let color = text(&input["color"])?;
+    Some(shorthand && rgb_similarity(color, got)? == rgb_similarity(color, text(expected)?)?)
 }
 
 #[cfg(test)]
@@ -3191,6 +3352,123 @@ mod tests {
             json!([[0, 1, 5], [1, 2, 1], [3, 1, 0], [3, 2, 3]])
         ));
         assert!(ok(name, input, json!([]), json!([])));
+    }
+
+    #[test]
+    fn modify_edge_weights_accepts_the_edges_in_any_order_and_direction() {
+        let name = "modify-graph-edge-weights";
+        let input = json!({
+            "n": 4, "edges": [[0, 1, -1], [1, 2, -1], [3, 1, -1], [3, 2, 3]],
+            "source": 0, "destination": 2, "target": 6
+        });
+        let expected = json!([[0, 1, 5], [1, 2, 1], [3, 1, 1], [3, 2, 3]]);
+        let shuffled = json!([[2, 3, 3], [1, 0, 5], [1, 3, 1], [2, 1, 1]]);
+        assert!(ok(name, input.clone(), expected.clone(), shuffled));
+        // An edge given twice and another one left out, a made-up edge, a changed fixed weight.
+        for wrong in [
+            json!([[0, 1, 5], [0, 1, 5], [3, 1, 1], [3, 2, 3]]),
+            json!([[0, 1, 5], [1, 2, 1], [3, 1, 1], [0, 3, 3]]),
+            json!([[0, 1, 5], [1, 2, 1], [3, 1, 1]]),
+        ] {
+            assert!(!ok(name, input.clone(), expected.clone(), wrong));
+        }
+    }
+
+    #[test]
+    fn cells_by_distance() {
+        let name = "matrix-cells-in-distance-order";
+        let input = json!({"rows": 2, "cols": 3, "rCenter": 1, "cCenter": 2});
+        let near_first = json!([[1, 2], [0, 2], [1, 1], [0, 1], [1, 0], [0, 0]]);
+        let tie_swapped = json!([[1, 2], [1, 1], [0, 2], [1, 0], [0, 1], [0, 0]]);
+        assert!(ok(
+            name,
+            input.clone(),
+            near_first.clone(),
+            near_first.clone()
+        ));
+        assert!(ok(name, input.clone(), near_first, tie_swapped.clone()));
+        let row_major = json!([[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]]);
+        let twice = json!([[1, 2], [1, 2], [0, 2], [1, 1], [0, 1], [1, 0]]);
+        for wrong in [row_major, twice, json!([[1, 2], [0, 2]])] {
+            assert!(!ok(name, input.clone(), tie_swapped.clone(), wrong));
+        }
+    }
+
+    #[test]
+    fn last_marked_nodes() {
+        let name = "find-the-last-marked-nodes-in-tree";
+        // A star around 0 with a tail 2 - 3: node 3 is the last one from 0, 1 and 2.
+        let input = json!({"edges": [[0, 1], [0, 2], [2, 3]]});
+        let expected = json!([3, 3, 1, 1]);
+        assert!(ok(name, input.clone(), expected.clone(), expected.clone()));
+        assert!(!ok(
+            name,
+            input.clone(),
+            expected.clone(),
+            json!([1, 3, 1, 1])
+        ));
+        assert!(!ok(name, input.clone(), expected.clone(), json!([3, 3, 1])));
+        let star = json!({"edges": [[0, 1], [0, 2]]});
+        assert!(ok(name, star.clone(), json!([1, 2, 1]), json!([2, 2, 1])));
+        assert!(!ok(name, star, json!([1, 2, 1]), json!([0, 2, 1])));
+    }
+
+    #[test]
+    fn phone_directory() {
+        let name = "design-phone-directory";
+        let input = json!({
+            "operations": ["PhoneDirectory", "get", "get", "check", "get", "check", "release", "check"],
+            "arguments": [[3], [], [], [2], [], [2], [2], [2]]
+        });
+        let expected = json!([null, 0, 1, true, 2, false, null, true]);
+        assert!(ok(name, input.clone(), expected.clone(), expected.clone()));
+        let other_numbers = json!([null, 2, 1, false, 0, false, null, true]);
+        assert!(ok(name, input.clone(), expected.clone(), other_numbers));
+        for wrong in [
+            json!([null, 0, 0, true, 2, false, null, true]),
+            json!([null, 0, 1, true, 5, false, null, true]),
+            json!([null, 0, 1, false, 2, false, null, true]),
+            json!([null, 0, 1, true, -1, false, null, true]),
+            json!([null, 0, 1, true, 2, false, null]),
+        ] {
+            assert!(!ok(name, input.clone(), expected.clone(), wrong));
+        }
+        let full =
+            json!({"operations": ["PhoneDirectory", "get", "get"], "arguments": [[1], [], []]});
+        assert!(ok(
+            name,
+            full.clone(),
+            json!([null, 0, -1]),
+            json!([null, 0, -1])
+        ));
+        assert!(!ok(name, full, json!([null, 0, -1]), json!([null, 0, 0])));
+    }
+
+    #[test]
+    fn find_peak() {
+        let name = "find-peak-element";
+        let input = json!({"nums": [1, 2, 1, 3, 5, 6, 4]});
+        assert!(ok(name, input.clone(), json!(5), json!(1)));
+        assert!(ok(name, input.clone(), json!(1), json!(5)));
+        for wrong in [json!(0), json!(2), json!(7), json!(-1)] {
+            assert!(!ok(name, input.clone(), json!(5), wrong));
+        }
+        assert!(ok(name, json!({"nums": [1]}), json!(0), json!(0)));
+    }
+
+    #[test]
+    fn similar_rgb() {
+        let name = "similar-rgb-color";
+        let input = json!({"color": "#09f166"});
+        assert!(ok(name, input.clone(), json!("#11ee66"), json!("#11ee66")));
+        for wrong in [
+            json!("#09f166"),
+            json!("#000000"),
+            json!("#11ee67"),
+            json!(7),
+        ] {
+            assert!(!ok(name, input.clone(), json!("#11ee66"), wrong));
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ import pytest
 from whlah_pipeline import dataset
 from whlah_pipeline.build import build, convert
 from whlah_pipeline.cli import main
-from whlah_pipeline.comparison import detect, lenient, matches
+from whlah_pipeline.comparison import REVIEWED, detect, frees_the_answer_order, lenient, matches
 from whlah_pipeline.differential import clean, run_solution
 from whlah_pipeline.doocs import python_solutions
 from whlah_pipeline.examples import merge_examples, parse_examples
@@ -726,3 +726,48 @@ def test_doocs_premium_lock_is_not_part_of_the_title():
     page = "# [156. Binary Tree Upside Down 🔒](https://leetcode.com/problems/binary-tree-upside-down/)\n"
     assert doocs_titles([(156, page)]) == {156: "Binary Tree Upside Down"}
     assert TITLE.search(page).group(2) == "Binary Tree Upside Down"
+
+
+def test_an_ordered_level_above_an_unordered_one():
+    # 2215 and 1489: a pair of lists, each in any order, but the pair keeps its order.
+    pair = {"mode": "unordered", "levels": 1, "ordered": 1}
+    assert matches([[3, 1], [6, 4]], [[1, 3], [4, 6]], pair)
+    assert not matches([[4, 6], [1, 3]], [[1, 3], [4, 6]], pair)
+    assert not matches([[1, 3], [4, 7]], [[1, 3], [4, 6]], pair)
+    # 15 and 77: the members are sets too.
+    sets = {"mode": "unordered", "levels": 2}
+    assert matches([[1, 0, -1], [2, -1, -1]], [[-1, -1, 2], [-1, 0, 1]], sets)
+    assert not matches([[1, 0, -1]], [[-1, -1, 2], [-1, 0, 1]], sets)
+
+
+@pytest.mark.parametrize(
+    ("statement", "frees"),
+    [
+        ("Return the answer in any order.", True),
+        ("Note that the order of the output and the order of the triplets does not matter.", True),
+        ("The order that the days are returned in does not matter.", True),
+        ("Return the strongest values in any arbitrary order.", True),
+        ("Return a list with any order you want.", True),
+        ("You can order the deck in any order you want. Return an ordering of the deck.", False),
+        ("Tasks can be completed in any order. Return the least time.", False),
+        ("Concatenate the words in any order. Return the shortest string.", False),
+        ("Replacing numbers in any arbitrary order will lead to the same result.", False),
+        ("Return the answer.", False),
+    ],
+)
+def test_the_wording_must_apply_to_the_answer(statement, frees):
+    assert frees_the_answer_order(statement) is frees
+
+
+def test_a_deck_ordered_in_any_order_stays_exact():
+    statement = "You can order the deck in any order you want. Return an ordering of the deck."
+    tests = [{"input": {}, "output": [1, 2]}]
+    detection = detect("some-deck", "list<int>", statement, tests, [])
+    assert detection.comparison == {"mode": "exact"}
+
+
+def test_the_reviewed_modes_are_in_the_review_file():
+    review = (Path(__file__).parents[2] / "docs" / "comparison-review.md").read_text()
+    for slug, (comparison, _) in REVIEWED.items():
+        assert f"`{slug}` | {comparison['mode']}" in review
+        assert detect(slug, "list<list<int>>", "", [], []).comparison == comparison

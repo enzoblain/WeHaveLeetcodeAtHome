@@ -16,7 +16,27 @@ FLOAT_TOLERANCE = 1e-5
 SPLIT_SHARE = 0.05
 MIN_SPLIT_TESTS = 2
 
-_ANY_ORDER = re.compile(r"\bin any order\b", re.I)
+# Wordings freeing an order: "in any order", "in any arbitrary order", "the order ... does not
+# matter", "in no particular order".
+_ANY_ORDER = re.compile(
+    r"\bany\s+(?:arbitrary\s+)?order\b|\barbitrary\s+order\b|\bno\s+particular\s+order\b"
+    r"|\border\b[^.]{0,60}\b(?:does\s+not|doesn't|do\s+not|is\s+not|isn't)\s+matter\b",
+    re.I,
+)
+# A sentence about the order of what the solver does or receives, not of the answer: "You can
+# order the deck in any order you want", "complete the tasks in any order", "concatenating them
+# in any order", "The input is not given in any order".
+_INPUT_ORDER = re.compile(
+    r"\b(?:you|we|they|he|she)\s+(?:can|may|could|must|are\s+allowed\s+to)\s+(?!(?:return|output|print|give|provide|present|list|write)\b)\w+\b[^.]*"
+    r"\bany\s+(?:arbitrary\s+)?order\b"
+    r"|\b(?:concatenat\w+|rearrang\w+|reorder\w*)\b[^.]*\bany\s+(?:arbitrary\s+)?order\b"
+    r"|\b(?:can|may)\s+be\s+(?!(?:in|returned|output|printed|given|listed|presented|written)\b)\w+\b[^.]*"
+    r"\bany\s+(?:arbitrary\s+)?order\b"
+    r"|\bany\s+(?:arbitrary\s+)?order\s+will\s+lead\b"
+    r"|\binput\b[^.]*\bany\s+order\b"
+    r"|\bany\s+order\b[^.]*\b(?:input|operations?)\b",
+    re.I,
+)
 # Phrases about several acceptable answers: "return any of them", "return any permutation",
 # "any valid answer", "any of them will be accepted". Not "return true if any value...", not
 # "delete any of them", and not tolerance wording ("answers within 10^-5 ... will be accepted")
@@ -39,6 +59,95 @@ IMPLIED_CHECKERS: dict[str, str] = {
         "the size of any subarray whose elements exceed threshold / size is accepted"
     ),
 }
+
+
+# Problems whose review (docs/comparison-review.md) found a mode other than the one the
+# wording gives: the statement frees the order of something else than the answer, frees the
+# order inside the answer too, or accepts several answers without saying it.
+def _unordered(levels: int, ordered: int = 0) -> dict:
+    return {"mode": "unordered", "levels": levels} | ({"ordered": ordered} if ordered else {})
+
+
+def _checker(slug: str) -> dict:
+    return {"mode": "checker", "checker": slug}
+
+
+_SETS = "every member is a set (a combination, a triplet, a group): its order is free as well"
+_ROUNDS = "a pair of lists whose members come in any order, but the two lists have their place"
+REVIEWED: dict[str, tuple[dict, str]] = {
+    "reveal-cards-in-increasing-order": (
+        {"mode": "exact"},
+        "'in any order' frees the order of the input deck; the answer is one fixed ordering",
+    ),
+    "matrix-cells-in-distance-order": (
+        _checker("matrix-cells-in-distance-order"),
+        "cells at the same distance come in any order, but the distances must not decrease",
+    ),
+    "find-the-difference-of-two-arrays": (_unordered(1, 1), _ROUNDS),
+    "find-critical-and-pseudo-critical-edges-in-minimum-spanning-tree": (_unordered(1, 1), _ROUNDS),
+    "find-leaves-of-binary-tree": (
+        _unordered(1, 1),
+        "the leaves of one round come in any order, the rounds keep theirs",
+    ),
+    "3sum": (_unordered(2), _SETS),
+    "combinations": (_unordered(2), _SETS),
+    "critical-connections-in-a-network": (
+        _unordered(2),
+        "an edge is a pair of servers, in any order",
+    ),
+    "design-phone-directory": (
+        _checker("design-phone-directory"),
+        "get() gives any free number; the output is replayed against the free numbers",
+    ),
+    "the-k-strongest-values-in-an-array": (
+        _unordered(1),
+        "the statement returns the k strongest values 'in any arbitrary order'",
+    ),
+    "find-good-days-to-rob-the-bank": (
+        _unordered(1),
+        "the order the days are returned in does not matter",
+    ),
+    "find-the-last-marked-nodes-in-tree": (
+        _checker("find-the-last-marked-nodes-in-tree"),
+        "when several nodes are marked last, any of them is accepted",
+    ),
+    "find-peak-element": (_checker("find-peak-element"), "any peak index is accepted"),
+    "similar-rgb-color": (
+        _checker("similar-rgb-color"),
+        "any shorthand colour with the best similarity is accepted",
+    ),
+    "4sum": (_unordered(2), _SETS),
+    "combination-sum": (_unordered(2), _SETS),
+    "combination-sum-ii": (_unordered(2), _SETS + "; the wording only asks for no duplicates"),
+    "subsets": (_unordered(2), _SETS),
+    "subsets-ii": (_unordered(2), _SETS),
+    "combination-sum-iii": (_unordered(2), _SETS),
+    "factor-combinations": (_unordered(2), _SETS),
+    "group-shifted-strings": (
+        _unordered(2),
+        "the groups come in any order, so do the strings of a group",
+    ),
+    "find-duplicate-file-in-system": (
+        _unordered(2),
+        "the groups come in any order, so do the paths of a group",
+    ),
+    "palindrome-partitioning": (
+        _unordered(1),
+        "'all possible' partitions with no order given; each partition keeps its order",
+    ),
+    "path-sum-ii": (_unordered(1), "'all paths' with no order given; each path keeps its order"),
+    "palindrome-pairs": (_unordered(1), "'all pairs' with no order given; each pair is (i, j)"),
+    "finding-3-digit-even-numbers": (
+        {"mode": "exact"},
+        "'any arbitrary order' is about the digits used; the answer is sorted",
+    ),
+}
+
+
+def frees_the_answer_order(statement: str) -> bool:
+    """Whether a sentence frees the order of the answer, not of the input or of a choice."""
+    sentences = re.split(r"(?<=[.!?])\s+", statement)
+    return any(_ANY_ORDER.search(s) and not _INPUT_ORDER.search(s) for s in sentences)
 
 
 def list_depth(returns: str) -> int:
@@ -64,10 +173,15 @@ def _equal(a: object, b: object, tolerance: float) -> bool:
     return type(a) is type(b) and a == b
 
 
-def _sorted(value: object, levels: int) -> object:
-    if levels <= 0 or not isinstance(value, list):
+def _sorted(value: object, ordered: int, levels: int) -> object:
+    """The value with `levels` list levels sorted below `ordered` outer levels left in order."""
+    if not isinstance(value, list):
         return value
-    return sorted((_sorted(v, levels - 1) for v in value), key=json.dumps)
+    if ordered > 0:
+        return [_sorted(v, ordered - 1, levels) for v in value]
+    if levels <= 0:
+        return value
+    return sorted((_sorted(v, 0, levels - 1) for v in value), key=json.dumps)
 
 
 def matches(got: object, expected: object, comparison: dict) -> bool:
@@ -79,8 +193,8 @@ def matches(got: object, expected: object, comparison: dict) -> bool:
     if mode == "checker":
         return True
     if mode == "unordered":
-        levels = comparison["levels"]
-        return _equal(_sorted(got, levels), _sorted(expected, levels), 0)
+        ordered, levels = comparison.get("ordered", 0), comparison["levels"]
+        return _equal(_sorted(got, ordered, levels), _sorted(expected, ordered, levels), 0)
     return _equal(got, expected, comparison["tolerance"] if mode == "float" else 0)
 
 
@@ -106,7 +220,10 @@ def _candidates(returns: str, any_order: bool) -> list[dict]:
         return [lenient(returns)]
     depth = list_depth(returns)
     unordered = [{"mode": "unordered", "levels": n} for n in range(1, depth + 1)]
-    return unordered if any_order and unordered else [{"mode": "exact"}, *unordered]
+    # One ordered level above an unordered one: a pair of lists whose members come in any order.
+    below = [{"mode": "unordered", "levels": 1, "ordered": 1}] if depth >= 2 else []
+    candidates = [*unordered[:1], *below, *unordered[1:]]
+    return candidates if any_order and candidates else [{"mode": "exact"}, *candidates]
 
 
 def _failures(runs: list[list[dict]], tests: list[dict], comparison: dict) -> int:
@@ -140,13 +257,16 @@ def detect(
     Of the candidate modes, the strictest one that explains as many outputs as the loosest wins:
     a test that still disagrees is a bad test, left to the differential cleaning.
     """
+    if slug in REVIEWED:
+        comparison, reason = REVIEWED[slug]
+        return Detection(comparison, reason if comparison["mode"] == "checker" else None)
     if "float" in returns:
         return Detection(lenient(returns))
     if slug in IMPLIED_CHECKERS:
         return Detection({"mode": "checker", "checker": slug}, IMPLIED_CHECKERS[slug])
     if _SEVERAL_ANSWERS.search(statement):
         return Detection({"mode": "checker", "checker": slug}, "the statement accepts any answer")
-    candidates = _candidates(returns, bool(_ANY_ORDER.search(statement)))
+    candidates = _candidates(returns, frees_the_answer_order(statement))
     if not trusted:
         if untrusted_sane and any(t.get("official") for t in tests):
             return Detection(
