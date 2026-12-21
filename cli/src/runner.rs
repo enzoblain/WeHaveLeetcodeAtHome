@@ -1243,7 +1243,7 @@ mod variants {
     /// The memory limit must not depend on when the daemon records the OOM kill.
     #[test]
     #[ignore = "needs Docker running"]
-    fn docker_memory_limit_is_stable() {
+    fn odin_docker_memory_limit_is_stable() {
         for _ in 0..20 {
             check(&Docker, "hungry", |v| {
                 assert!(matches!(v, Verdict::MemoryLimit { test: 1, .. }), "{v:?}")
@@ -1477,6 +1477,48 @@ mod variants {
             "broken",
             &|v| matches!(v, Verdict::CompileError { message } if message.contains(compile)),
         );
+    }
+
+    /// The hungry variant of an adapter gives Memory Limit 20 times in a row in Docker.
+    fn adapter_memory_limit_is_stable(dir: &str, ext: &str) {
+        for _ in 0..20 {
+            check_file(
+                &Docker,
+                &format!("{ext}-hungry"),
+                &adapter_variant(dir, ext, "hungry"),
+                |v| assert!(matches!(v, Verdict::MemoryLimit { test: 1, .. }), "{v:?}"),
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("python", "py");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn rust_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("rust", "rs");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn cpp_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("cpp", "cpp");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn haskell_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("haskell", "hs");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn ocaml_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("ocaml", "ml");
     }
 
     #[test]
