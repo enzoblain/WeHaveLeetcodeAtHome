@@ -181,4 +181,22 @@ return {
     verdict_wait(s)
     cleanup()
   end,
+
+  test_on_save_does_not_double_a_manual_run = function()
+    local dir = fake_binary()
+    require("whlah.config").options.test_on_save = true
+    local s = open_with(dir, "ok")
+    vim.cmd("Whlah examples --local")
+    verdict_wait(s)
+    vim.wait(300, function()
+      return false
+    end)
+    local runs = vim.tbl_filter(function(l)
+      return l:find("^test ")
+    end, calls(dir))
+    eq(#runs, 1)
+    assert(runs[1]:find("--examples", 1, true))
+    assert(not vim.wo[s.answer_win].winbar:find("testing", 1, true))
+    cleanup()
+  end,
 }

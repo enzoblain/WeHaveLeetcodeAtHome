@@ -254,6 +254,8 @@ function M.run(args, examples)
       local_run = true
     end
   end
+  -- set before the write: it fires BufWritePost, which must not start a second run
+  s.judging = true
   local path = layout.answer_path(s)
   if path then
     local buf = vim.fn.bufnr(path)
@@ -273,7 +275,6 @@ function M.run(args, examples)
   if examples then
     table.insert(cmd, "--examples")
   end
-  s.judging = true
   local stop = spin(s, examples and "examples" or "testing")
   cli.run(cmd, function(res)
     stop()
