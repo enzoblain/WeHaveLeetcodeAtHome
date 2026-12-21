@@ -197,4 +197,23 @@ return {
     end, vim.inspect(calls(dir)))
     vim.fn.confirm = confirm
   end,
+
+  reset_prompt_names_the_real_home = function()
+    fake_binary()
+    local confirm = vim.fn.confirm
+    local message
+    vim.fn.confirm = function(msg)
+      message = msg
+      return 2
+    end
+    vim.cmd("Whlah reset")
+    vim.fn.confirm = confirm
+    local home = require("whlah.complete").home()
+    assert(message and message:find(home, 1, true), message)
+  end,
+
+  completion_does_not_offer_docker = function()
+    local items = require("whlah.complete").complete("--", "Whlah test 1 --", 15)
+    assert(not vim.tbl_contains(items, "--docker"), vim.inspect(items))
+  end,
 }

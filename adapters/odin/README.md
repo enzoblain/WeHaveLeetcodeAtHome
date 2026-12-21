@@ -89,7 +89,7 @@ The built program takes the path of `tests.json` as its only argument and prints
 {"test":0,"output":[0,1],"ns":1200,"kb":3480}
 ```
 
-`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory of that test alone (`VmHWM`, reset before each test), present only on Linux, so inside the container. Each test runs in its own memory region, a TLSF heap over a mapping unmapped afterwards: memory freed during a test is reused, as with the default heap, and memory a solution leaks in one test does not count in the next. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 2 and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
+`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory of that test alone (`VmHWM`, reset before each test), present only on Linux, so inside the container. Each test runs in its own memory region, a TLSF heap over a mapping unmapped afterwards: memory freed during a test is reused, as with the default heap, and memory a solution leaks in one test does not count in the next. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 111 (reserved: the CLI reads it as a harness failure) and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
 
 The answer may print for debugging. Before the first test, `whlah_load` keeps a copy of the standard output for the result lines and points file descriptor 1 at stderr, so whatever the answer prints (`fmt.println`, libc `printf`) goes to stderr and never mixes with the results. The CLI keeps the last 64 KB of stderr and shows it only with a Runtime Error, where it comes before the crash message; with any other verdict it is dropped.
 
@@ -104,10 +104,10 @@ src/0001-two-sum.odin   copy of the answer     src/runtime.odin, src/main.odin  
 out/harness             compiled program       tests.json                        the tests
 ```
 
-The user's folder is never written to. Two containers are started from the image described by `adapters/odin/Dockerfile` (Debian, clang and the Odin release pinned in CI, checked against its SHA-256; the CLI builds it on first use, tagged with a hash of the Dockerfile):
+The user's folder is never written to. Two containers are started from the image described by `adapters/odin/Dockerfile` (Debian pinned by digest, clang and the Odin release pinned in CI, checked against its SHA-256; the CLI builds it on first use, tagged with a hash of the Dockerfile):
 
 - **compile**: `src/` mounted read-only, `out/` writable, no network, 2 GB, 2 CPUs; a failure is a *Compile Error* and shows the compiler's messages.
-- **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap.
+- **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap (`--memory-swap` equals `--memory`; the compile container sets it too). Host paths are bound with `--mount`, so a folder name with a colon works.
 
 A test gets the `limits` of `problem.json`, calibrated by the pipeline (a problem without them gets 1000 ms and 256 MB). The first failing test decides the verdict:
 
@@ -115,14 +115,14 @@ A test gets the `limits` of `problem.json`, calibrated by the pipeline (a proble
 |---|---|
 | Wrong Answer | the output differs under the problem's comparison mode; shows input, expected and got |
 | Time Limit Exceeded | the harness reports more than `limits.timeMs` for a test, or no result arrives within the limit plus 1 s (the container is killed) |
-| Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (status 137) |
+| Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (status 137 and Docker reports it was OOM-killed: any other SIGKILL is a Runtime Error) |
 | Runtime Error | the program crashes (failed bounds check, assertion, stack overflow) or stops early; shows its message |
 | Compile Error | the answer does not compile |
 | Not judged | the problem's `checker` comparison mode has no built-in checker; the code is still saved and recorded, and `list` / `random` hide such problems unless `--all` |
 
 Problems whose `comparison` is a `checker` are judged by checkers built into the CLI (`cli/src/checkers.rs`), which check the output against the input instead of a fixed expected value.
 
-`variants/` holds five wrong Two Sum answers (wrong, never-ending, memory-hungry, crashing, non-compiling); with the reference solution they give the six verdicts in the tests below. `allocating.odin` leaks 8 MB per call and must still be accepted, with a peak of one test. `churning.odin` makes and deletes a 1 MB buffer 1024 times per call (1 GB in all, 1 MB alive) and must be accepted too, since freed memory is reused within a test. A further one, `printing.odin`, is the reference solution with debug prints (one of them shaped like a result line) and must still be accepted. `lru-fifo.odin` is an LRU Cache whose `get` does not refresh a key, so it evicts first in, first out: it must get Wrong Answer on the design tests of the catalogue. They are never shown to users.
+`variants/` holds eleven answers. Seven are wrong Two Sum answers: `wrong`, `slow` (never returns), `hungry` (memory-hungry), `crashing`, `broken` (does not compile), `endless` (the compiler never finishes, so the compile times out) and `exiting` (ends the program by itself: a Runtime Error naming the exit code); with the reference solution they give the six verdicts in the tests below. `allocating.odin` leaks 8 MB per call and must still be accepted, with a peak of one test. `churning.odin` makes and deletes a 1 MB buffer 1024 times per call (1 GB in all, 1 MB alive) and must be accepted too, since freed memory is reused within a test. A further one, `printing.odin`, is the reference solution with debug prints (one of them shaped like a result line) and must still be accepted. `lru-fifo.odin` is an LRU Cache whose `get` does not refresh a key, so it evicts first in, first out: it must get Wrong Answer on the design tests of the catalogue. They are never shown to users.
 
 ## Checking the signatures
 

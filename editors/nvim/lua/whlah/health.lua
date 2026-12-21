@@ -46,17 +46,17 @@ function M.collect()
     if res.code == 0 then
       add("ok", "Docker running, server " .. vim.trim(res.stdout))
     else
-      add("warn", "Docker is installed but its daemon is not running; `--docker` runs will fail")
+      add("warn", "Docker is installed but its daemon is not running; runs in Docker will fail")
     end
   else
-    add("warn", "Docker not found; `--docker` runs will fail")
+    add("warn", "Docker not found; runs in Docker will fail")
   end
 
   for _, tc in ipairs(M.toolchains) do
     if vim.fn.executable(tc[2]) == 1 then
       add("ok", ("%s: `%s` found"):format(tc[1], tc[2]))
     else
-      add("warn", ("%s: `%s` not found; only `--docker` runs work for it"):format(tc[1], tc[2]))
+      add("warn", ("%s: `%s` not found; only runs in Docker work for it"):format(tc[1], tc[2]))
     end
   end
   return out

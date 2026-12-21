@@ -236,7 +236,7 @@ local function spin(s, label)
 end
 
 --- Judge the answer of the current tab.
----@param args string[] `:Whlah test` arguments: flags (`--local`, `--docker`) and an optional language
+---@param args string[] `:Whlah test` arguments: flags (`--local`; Docker is the default) and an optional language
 ---@param examples boolean run only the examples of the statement
 function M.run(args, examples)
   local s = layout.session()
@@ -257,14 +257,9 @@ function M.run(args, examples)
   end
   -- set before the write: it fires BufWritePost, which must not start a second run
   s.judging = true
-  local path = layout.answer_path(s)
-  if path then
-    local buf = vim.fn.bufnr(path)
-    if buf ~= -1 and vim.bo[buf].modified then
-      vim.api.nvim_buf_call(buf, function()
-        vim.cmd("silent! write")
-      end)
-    end
+  if not layout.write_answer(s) then
+    s.judging = false
+    return
   end
   local cmd = { "test", tostring(s.id), "--json" }
   if lang then

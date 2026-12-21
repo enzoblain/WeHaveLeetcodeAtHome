@@ -14,6 +14,7 @@ mod local;
 mod ocaml;
 mod odin;
 mod open;
+mod output;
 mod problem;
 mod python;
 mod runner;
@@ -388,13 +389,14 @@ fn main() -> ExitCode {
         Command::Clean { data } => clean::clean(data),
         Command::Reset { yes } => clean::reset(yes),
         Command::Completions { shell } => {
+            let mut script = Vec::new();
             clap_complete::generate(
                 Shell::from(shell),
                 &mut Cli::command(),
                 "whlah",
-                &mut std::io::stdout(),
+                &mut script,
             );
-            Ok(())
+            output::print(&String::from_utf8_lossy(&script))
         }
     };
     match result {

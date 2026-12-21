@@ -10,6 +10,7 @@ use crate::index;
 use crate::language::{self, Language};
 #[cfg(test)]
 use crate::odin;
+use crate::output;
 use crate::problem;
 use crate::saves;
 
@@ -164,34 +165,40 @@ pub fn save_with(
 pub fn save(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let path = save_with(&home::home()?, &cwd, n, chosen)?;
-    println!("saved {}", display_name(&path));
-    Ok(())
+    output::print(&format!("saved {}\n", display_name(&path)))
 }
 
 /// `whlah open <n>`: restores or creates the answer file in the current folder.
 pub fn run(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     match open_with(&home::home()?, &cwd, n, chosen)? {
-        Opened::Created(path) => println!("created {}", display_name(&path)),
-        Opened::Restored(path) => println!("restored {} from your last save", display_name(&path)),
-        Opened::Kept(path) => eprintln!(
-            "whlah: {} already exists; left unchanged",
+        Opened::Created(path) => output::print(&format!("created {}\n", display_name(&path))),
+        Opened::Restored(path) => output::print(&format!(
+            "restored {} from your last save\n",
             display_name(&path)
-        ),
-        Opened::KeptDiffering(path) => eprintln!(
-            "whlah: {} already exists and differs from your last save; left unchanged (the save is kept)",
-            display_name(&path)
-        ),
+        )),
+        Opened::Kept(path) => {
+            eprintln!(
+                "whlah: {} already exists; left unchanged",
+                display_name(&path)
+            );
+            Ok(())
+        }
+        Opened::KeptDiffering(path) => {
+            eprintln!(
+                "whlah: {} already exists and differs from your last save; left unchanged (the save is kept)",
+                display_name(&path)
+            );
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// `whlah close <n>`: saves the answer file of the current folder, then removes it.
 pub fn close(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let path = close_with(&home::home()?, &cwd, n, chosen)?;
-    println!("saved and removed {}", display_name(&path));
-    Ok(())
+    output::print(&format!("saved and removed {}\n", display_name(&path)))
 }
 
 fn display_name(path: &Path) -> String {
@@ -591,5 +598,55 @@ mod tests {
         );
         assert!(sample.len() >= 100);
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Runs `test`, `save` and `close` on an answer that is (or links to) the saved file
+    /// and checks that the content survives byte for byte and nothing is deleted.
+    fn assert_self_copy_refused(tag: &str, link: fn(&Path, &Path)) {
+        let data = example_data(tag);
+        let home = data.parent().unwrap().to_path_buf();
+        let saved_dir = home.join("solutions").join("odin");
+        fs::create_dir_all(&saved_dir).unwrap();
+        let saved = saved_dir.join("0001-two-sum.odin");
+        let content = b"package main\n// kept\n";
+        fs::write(&saved, content).unwrap();
+        let work = temp(&format!("{tag}-work"));
+        let odin = language::by_id("odin");
+        let answer = if tag.ends_with("inside") {
+            saved_dir.clone()
+        } else {
+            work.clone()
+        };
+        if !tag.ends_with("inside") {
+            link(&saved, &answer.join("0001-two-sum.odin"));
+        }
+        let path = answer.join("0001-two-sum.odin");
+        assert!(runner::test_with(&NoCompile, &home, &answer, 1, odin).is_err());
+        assert!(save_with(&home, &answer, 1, odin).is_err());
+        assert!(close_with(&home, &answer, 1, odin).is_err());
+        assert!(path.exists());
+        assert_eq!(fs::read(&saved).unwrap(), content);
+        assert_eq!(fs::read(&path).unwrap(), content);
+        assert!(!home.join("history").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_the_saved_answer_is_refused() {
+        assert_self_copy_refused("self-symlink", |saved, link| {
+            std::os::unix::fs::symlink(saved, link).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_hard_link_to_the_saved_answer_is_refused() {
+        assert_self_copy_refused("self-hardlink", |saved, link| {
+            fs::hard_link(saved, link).unwrap();
+        });
+    }
+
+    #[test]
+    fn working_inside_the_saved_folder_is_refused() {
+        assert_self_copy_refused("self-inside", |_, _| {});
     }
 }

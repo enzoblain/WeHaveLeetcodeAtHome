@@ -30,6 +30,7 @@ use crate::home;
 use crate::index;
 use crate::language::{self, Language};
 use crate::local::Local;
+use crate::output;
 use crate::problem::{self, Comparison, Limits, Problem};
 use crate::saves;
 
@@ -225,8 +226,11 @@ pub fn judge(
         max_kb = max_kb.max(parsed.get("kb").and_then(Value::as_u64).unwrap_or(0));
     }
     let done = run.lines.len();
+    // A program stopped after its last result (memory peak, silent exit) still fails a test
+    // that exists: the number never exceeds the count.
+    let failing = (done + 1).min(total.max(1));
     let stopped = |message: String| Verdict::RuntimeError {
-        test: done + 1,
+        test: failing,
         tests: total,
         message,
     };
@@ -236,27 +240,34 @@ pub fn judge(
             max_ms: max_ns as f64 / 1e6,
             peak_mb: (max_kb > 0).then(|| max_kb as f64 / 1024.0),
         },
-        End::Finished => stopped("the program stopped before the last test".into()),
+        // An answer that calls `exit(0)` ends the program quietly before the last test.
+        End::Finished => stopped(crash_message(Some(0), "")),
         End::TimedOut => Verdict::TimeLimit {
-            test: done + 1,
+            test: failing,
             tests: total,
             limit_ms: limits.time_ms,
         },
         End::OutOfMemory => Verdict::MemoryLimit {
-            test: done + 1,
+            test: failing,
             tests: total,
             limit_mb: limits.memory_mb,
         },
-        // The harness exits with 2 for a malformed tests file, which is ours to fix.
+        // The harness exits with its reserved status for a malformed tests file, which is
+        // ours to fix; any other status, 2 included, is the answer exiting by itself.
         End::Crashed {
-            code: Some(2),
+            code: Some(HARNESS_FAILURE),
             stderr,
         } => return Err(format!("the harness failed: {}", stderr.trim())),
         End::Crashed { code, stderr } => stopped(crash_message(*code, stderr)),
     })
 }
 
-/// A readable reason for a crash: the program's last words, or the signal.
+/// Exit status of the harness for what is wrong on our side (a malformed tests file, an
+/// unknown operation). Reserved so that an answer calling `exit(2)` is not taken for it.
+pub const HARNESS_FAILURE: i32 = 111;
+
+/// A readable reason for a stop: the program's last words, or the signal, or the status
+/// of an answer that exited by itself.
 fn crash_message(code: Option<i32>, stderr: &str) -> String {
     let text = stderr.trim();
     let signal = match code {
@@ -268,9 +279,14 @@ fn crash_message(code: Option<i32>, stderr: &str) -> String {
         _ => None,
     };
     match (text.is_empty(), signal, code) {
+        // A panic or an uncaught exception exits with 1 and says why; another status with
+        // a message is an answer that printed then exited, so its status is named too.
+        (false, None, Some(c)) if c != 1 => {
+            format!("{text}\n(the program exited by itself with status {c})")
+        }
         (false, _, _) => text.to_string(),
         (true, Some(s), _) => s.to_string(),
-        (true, None, Some(c)) => format!("the program exited with status {c}"),
+        (true, None, Some(c)) => format!("the program exited by itself with status {c}"),
         (true, None, None) => "the program was killed by a signal".to_string(),
     }
 }
@@ -508,6 +524,7 @@ pub fn test_answer(
             language.flag()
         ));
     }
+    saves::refuse_saved_file(home, language, &file, &answer)?;
     let tests_path = folder.join("tests.json");
     let mut tests: Value = serde_json::from_str(
         &fs::read_to_string(&tests_path)
@@ -728,19 +745,48 @@ pub fn run(
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
     let tested = test_answer(backend, &home::home()?, &cwd, n, chosen, examples)?;
-    if json {
-        let value = verdict_json(n, tested.language, &tested.file, examples, &tested.verdict);
-        println!("{value}");
-    } else {
-        println!("{}", colored(&tested.verdict));
-    }
+    report(&mut std::io::stdout().lock(), n, &tested, examples, json)?;
     Ok(matches!(tested.verdict, Verdict::Accepted { .. }))
+}
+
+/// Writes the verdict, as text or as JSON.
+fn report(
+    out: &mut impl std::io::Write,
+    n: u32,
+    tested: &Tested,
+    examples: bool,
+    json: bool,
+) -> Result<(), String> {
+    let text = if json {
+        let value = verdict_json(n, tested.language, &tested.file, examples, &tested.verdict);
+        format!("{value}\n")
+    } else {
+        format!("{}\n", colored(&tested.verdict))
+    };
+    output::write_text(out, &text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::tests::ClosedPipe;
     use serde_json::json;
+
+    #[test]
+    fn a_verdict_written_into_a_closed_pipe_is_not_an_error() {
+        let tested = Tested {
+            verdict: Verdict::Accepted {
+                tests: 1,
+                max_ms: 1.0,
+                peak_mb: None,
+            },
+            language: &language::LANGUAGES[0],
+            file: "0001-two-sum.odin".into(),
+        };
+        for json in [false, true] {
+            assert!(report(&mut ClosedPipe, 1, &tested, false, json).is_ok());
+        }
+    }
 
     fn two_sum() -> Problem {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema/examples/0001-two-sum");
@@ -875,6 +921,18 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_limit_after_the_last_result_stays_within_the_count() {
+        assert_eq!(
+            verdict(&[OK0, OK1], End::OutOfMemory),
+            Verdict::MemoryLimit {
+                test: 2,
+                tests: 2,
+                limit_mb: 256
+            }
+        );
+    }
+
+    #[test]
     fn a_crash_is_a_runtime_error_with_its_message() {
         let crash = End::Crashed {
             code: Some(133),
@@ -901,10 +959,30 @@ mod tests {
     #[test]
     fn a_harness_failure_is_an_error_not_a_verdict() {
         let broken = End::Crashed {
-            code: Some(2),
+            code: Some(HARNESS_FAILURE),
             stderr: "invalid JSON".into(),
         };
-        assert!(judge(&two_sum(), &tests(), &run_of(&[], broken), LIMITS).is_err());
+        let error = judge(&two_sum(), &tests(), &run_of(&[], broken), LIMITS).unwrap_err();
+        assert!(error.contains("the harness failed: invalid JSON"));
+    }
+
+    #[test]
+    fn an_answer_that_exits_by_itself_is_a_runtime_error_with_its_status() {
+        for code in [0, 2, 3] {
+            let end = if code == 0 {
+                End::Finished
+            } else {
+                End::Crashed {
+                    code: Some(code),
+                    stderr: String::new(),
+                }
+            };
+            let Verdict::RuntimeError { test, message, .. } = verdict(&[OK0], end) else {
+                panic!("not a runtime error for status {code}");
+            };
+            assert_eq!(test, 2);
+            assert!(message.contains(&format!("exited by itself with status {code}")));
+        }
     }
 
     #[test]
@@ -1083,6 +1161,15 @@ mod variants {
         let _ = fs::remove_dir_all(home.parent().unwrap());
     }
 
+    /// An answer that ends the program by itself: a Runtime Error naming its status.
+    fn exits_with_3(v: Verdict) {
+        assert!(
+            matches!(&v, Verdict::RuntimeError { test: 1, message, .. }
+                if message.contains("exited by itself with status 3")),
+            "{v:?}"
+        )
+    }
+
     fn all_variants(backend: &dyn Backend, with_memory: bool) {
         check(backend, "accepted", |v| {
             assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
@@ -1141,6 +1228,7 @@ mod variants {
         check(backend, "crashing", |v| {
             assert!(matches!(v, Verdict::RuntimeError { test: 1, .. }), "{v:?}")
         });
+        check(backend, "exiting", exits_with_3);
         check(backend, "broken", |v| {
             assert!(matches!(v, Verdict::CompileError { .. }), "{v:?}")
         });
@@ -1370,6 +1458,10 @@ mod variants {
             "crashing",
             &|v| matches!(v, Verdict::RuntimeError { test: 1, message, .. } if message.contains(crash)),
         );
+        judge("exiting", &|v| {
+            matches!(v, Verdict::RuntimeError { test: 1, message, .. }
+                if message.contains("exited by itself with status 3"))
+        });
         judge(
             "broken",
             &|v| matches!(v, Verdict::CompileError { message } if message.contains(compile)),

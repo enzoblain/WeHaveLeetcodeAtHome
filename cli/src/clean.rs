@@ -1,10 +1,11 @@
 //! `whlah clean` and `whlah reset`: removing what lives in the home folder.
 
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
 use crate::home;
+use crate::output;
 
 /// Folders that `clean` empties: build output and downloaded caches.
 const DISPOSABLE: [&str; 2] = ["build", "cache"];
@@ -110,8 +111,7 @@ fn user_home() -> Option<PathBuf> {
 pub fn clean(data: bool) -> Result<(), String> {
     let home = home::home()?;
     clean_in(&home, user_home().as_deref(), data)?;
-    println!("cleaned {}", home.display());
-    Ok(())
+    output::print(&format!("cleaned {}\n", home.display()))
 }
 
 /// True when the line typed by the user is the confirmation word.
@@ -125,18 +125,16 @@ pub fn reset(yes: bool) -> Result<(), String> {
     let home: PathBuf = home::home()?;
     if !yes {
         check_home(&home, user_home().as_deref())?;
-        print!(
+        output::print(&format!(
             "This deletes everything in {}, including your solutions, history and stats.\nType `{CONFIRMATION}` to continue: ",
             home.display()
-        );
-        io::stdout().flush().ok();
+        ))?;
         if !confirmed(&mut io::stdin().lock()) {
             return Err("reset cancelled: nothing was deleted".to_string());
         }
     }
     reset_in(&home, user_home().as_deref())?;
-    println!("reset {}", home.display());
-    Ok(())
+    output::print(&format!("reset {}\n", home.display()))
 }
 
 #[cfg(test)]
@@ -152,7 +150,7 @@ mod tests {
             fs::write(home.join(dir).join("f"), "x").unwrap();
         }
         fs::write(home.join("stats.json"), "{}").unwrap();
-        home::mark(&home).unwrap();
+        fs::write(home.join(home::MARKER), "whlah home\n").unwrap();
         home
     }
 
@@ -237,7 +235,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         let user = base.join("alice");
         fs::create_dir_all(user.join("build")).unwrap();
-        home::mark(&user).unwrap();
+        fs::write(user.join(home::MARKER), "whlah home\n").unwrap();
         user
     }
 

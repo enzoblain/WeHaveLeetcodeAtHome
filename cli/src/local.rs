@@ -1,7 +1,9 @@
 //! The local backend of `whlah test --local`: the same build folder and tests as Docker,
 //! with the compiler and the program run directly on this machine.
 //!
-//! Nothing isolates the answer here, and the limits are approximate: the time limit is
+//! The answer runs in its own process group with a CPU limit, a process limit (macOS) and an
+//! address space limit (Linux), and the group is killed when the program ends. Nothing else isolates
+//! it, and the limits are approximate: the time limit is
 //! checked on the wall clock and the memory limit by sampling the resident size of the
 //! process, so a program can overshoot briefly before it is stopped. The peak resident
 //! size the kernel recorded for the program is checked once it exits, so a short burst
@@ -58,6 +60,67 @@ struct Rusage {
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
     fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Rusage) -> i32;
+}
+
+#[repr(C)]
+struct Rlimit {
+    cur: u64,
+    max: u64,
+}
+
+extern "C" {
+    fn setrlimit(resource: i32, limit: *const Rlimit) -> i32;
+}
+
+const RLIMIT_CPU: i32 = 0;
+#[cfg(target_os = "macos")]
+const RLIMIT_NPROC: i32 = 7;
+/// Address space; macOS does not enforce it, so the sampled resident size is all there.
+#[cfg(not(target_os = "macos"))]
+const RLIMIT_AS: i32 = 9;
+
+/// CPU seconds added to the budget of a run for start-up and slow tests.
+const CPU_SLACK_SECONDS: u64 = 30;
+
+/// CPU seconds a whole run may use: a backstop well above what the per-test time limit
+/// allows over all tests, so it only stops a program the wall-clock check missed and
+/// never fails a correct answer. An unreadable test file gets only the slack.
+fn cpu_budget(tests: &Path, time_ms: u64) -> u64 {
+    let count = std::fs::read_to_string(tests)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value["tests"].as_array().map(Vec::len))
+        .unwrap_or(0) as u64;
+    (count * time_ms).div_ceil(1000) * 2 + CPU_SLACK_SECONDS
+}
+
+/// Processes the user may have, counting every one of theirs: high enough for a normal
+/// session, low enough to stop a fork bomb from filling the machine. Only set on macOS:
+/// on Linux the limit counts every thread of the user too, so any value would fail
+/// correct answers on a busy desktop; the group kill and the wall clock stop a fork bomb.
+#[cfg(target_os = "macos")]
+const MAX_PROCESSES: u64 = 2048;
+
+/// Sets the CPU, process and memory limits of the program. Failures are ignored: a limit
+/// the system refuses leaves the other checks (wall clock, sampling) in charge.
+fn apply_limits(memory_mb: u64, cpu_seconds: u64) {
+    let set = |resource: i32, value: u64| {
+        let limit = Rlimit {
+            cur: value,
+            max: value,
+        };
+        // SAFETY: `limit` is a valid `struct rlimit` for the two word-sized fields.
+        unsafe { setrlimit(resource, &limit) };
+    };
+    set(RLIMIT_CPU, cpu_seconds);
+    #[cfg(target_os = "macos")]
+    set(RLIMIT_NPROC, MAX_PROCESSES);
+    // Only a backstop, far above the limit: the sampled resident size must report the
+    // Memory Limit first, not a failed allocation inside the program.
+    #[cfg(not(target_os = "macos"))]
+    set(RLIMIT_AS, (memory_mb * 32).max(32768) * 1024 * 1024);
+    #[cfg(target_os = "macos")]
+    let _ = memory_mb;
 }
 
 /// The signal that cannot be caught.
@@ -147,73 +210,103 @@ impl Backend for Local {
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
         let adapter = build_language(build)?.adapter()?;
-        let command = (adapter.run)(&build.join("out"), &build.join("tests.json"));
-        let mut child = Command::new(&command[0])
-            .args(&command[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run the program: {e}"))?;
-        let pid = child.id();
-        let stderr = child.stderr.take().ok_or("no stderr from the program")?;
-        let stderr_reader = thread::spawn(move || read_stderr(stderr));
-        let stdout = child.stdout.take().ok_or("no stdout from the program")?;
-        let (sender, receiver) = mpsc::channel();
-        let stdout_reader = thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
+        let tests = build.join("tests.json");
+        let command = (adapter.run)(&build.join("out"), &tests);
+        let mut cmd = Command::new(&command[0]);
+        cmd.args(&command[1..]);
+        supervise(cmd, limits, cpu_budget(&tests, limits.time_ms))
+    }
+}
+
+/// Runs `cmd` in its own process group under resource limits and judges its output.
+/// The whole group is killed as soon as the program exits or is stopped, so a child it
+/// left holding the output pipe can neither delay the verdict nor outlive it.
+fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let memory_mb = limits.memory_mb;
+    // SAFETY: the closure only calls `setrlimit`, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            apply_limits(memory_mb, cpu_seconds);
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot run the program: {e}"))?;
+    let pid = child.id();
+    let group = pid as i32;
+    let stderr = child.stderr.take().ok_or("no stderr from the program")?;
+    let stderr_reader = thread::spawn(move || read_stderr(stderr));
+    let stdout = child.stdout.take().ok_or("no stdout from the program")?;
+    let (sender, receiver) = mpsc::channel();
+    let stdout_reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    // Reaps the program and kills what it left behind, which closes the pipes.
+    let waiter = thread::spawn(move || {
+        let result = wait_with_peak(pid);
+        // SAFETY: plain system call; a negative pid signals the whole group.
+        unsafe { kill(-group, SIGKILL) };
+        result
+    });
+
+    let per_test = Duration::from_millis(limits.time_ms) + GRACE;
+    let mut lines = Vec::new();
+    let mut since = Instant::now();
+    let mut stopped = None;
+    loop {
+        match receiver.recv_timeout(SAMPLE) {
+            Ok(line) => {
+                lines.push(line);
+                since = Instant::now();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let wait = if lines.is_empty() {
+                    per_test + START_GRACE
+                } else {
+                    per_test
+                };
+                if since.elapsed() > wait {
+                    stopped = Some(End::TimedOut);
+                } else if resident_mb(pid).is_some_and(|mb| mb > limits.memory_mb) {
+                    stopped = Some(End::OutOfMemory);
+                }
+                if stopped.is_some() {
+                    // SAFETY: plain system call; a negative pid signals the whole group.
+                    unsafe { kill(-group, SIGKILL) };
                     break;
                 }
             }
-        });
-
-        let per_test = Duration::from_millis(limits.time_ms) + GRACE;
-        let mut lines = Vec::new();
-        let mut since = Instant::now();
-        let mut stopped = None;
-        loop {
-            match receiver.recv_timeout(SAMPLE) {
-                Ok(line) => {
-                    lines.push(line);
-                    since = Instant::now();
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let wait = if lines.is_empty() {
-                        per_test + START_GRACE
-                    } else {
-                        per_test
-                    };
-                    if since.elapsed() > wait {
-                        stopped = Some(End::TimedOut);
-                    } else if resident_mb(pid).is_some_and(|mb| mb > limits.memory_mb) {
-                        stopped = Some(End::OutOfMemory);
-                    }
-                    if stopped.is_some() {
-                        let _ = child.kill();
-                        break;
-                    }
-                }
-            }
         }
-        // `wait4` reaps the child, so `Child::wait` must not be called after it.
-        let (status, peak_mb) = wait_with_peak(pid)?;
-        if stopped.is_none() && peak_mb > limits.memory_mb {
-            stopped = Some(End::OutOfMemory);
-        }
-        let _ = stdout_reader.join();
-        let stderr = stderr_reader.join().unwrap_or_default();
-        let end = match stopped {
-            Some(end) => end,
-            None if status.success() => End::Finished,
-            None => End::Crashed {
-                code: status.code(),
-                stderr,
-            },
-        };
-        Ok(Run { lines, end })
     }
+    let (status, peak_mb) = waiter
+        .join()
+        .map_err(|_| "the program supervisor failed".to_string())??;
+    // The group is dead, so both pipes are closed and the readers end.
+    let _ = stdout_reader.join();
+    lines.extend(receiver.try_iter());
+    if stopped.is_none() && peak_mb > limits.memory_mb {
+        stopped = Some(End::OutOfMemory);
+    }
+    let stderr = stderr_reader.join().unwrap_or_default();
+    let end = match stopped {
+        Some(end) => end,
+        None if status.success() => End::Finished,
+        None => End::Crashed {
+            code: status.code(),
+            stderr,
+        },
+    };
+    Ok(Run { lines, end })
 }
 
 #[cfg(test)]
@@ -233,6 +326,80 @@ mod tests {
         std::mem::forget(child);
         assert_eq!(status.code(), Some(3));
         assert!(peak > 0);
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            time_ms: 500,
+            memory_mb: 256,
+        }
+    }
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { kill(pid, 0) == 0 }
+    }
+
+    /// Runs `script` with `sh`, which leaves a sleeping child holding stdout open and
+    /// records its pid; returns the run, how long it took and that pid.
+    fn run_with_leftover(name: &str, script: &str) -> (Run, Duration, i32) {
+        let dir = std::env::temp_dir().join(format!("whlah-local-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]).env("PIDFILE", &pidfile);
+        let start = Instant::now();
+        let run = supervise(cmd, limits(), 120).unwrap();
+        let took = start.elapsed();
+        let pid = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (run, took, pid)
+    }
+
+    fn settled(pid: i32) -> bool {
+        // A killed process stays visible until its parent reaps it.
+        (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(100));
+            !alive(pid)
+        })
+    }
+
+    #[test]
+    fn a_child_holding_stdout_does_not_delay_the_verdict() {
+        let (run, took, pid) =
+            run_with_leftover("finished", "sleep 30 & echo $! > \"$PIDFILE\"; echo done");
+        assert!(matches!(run.end, End::Finished));
+        assert_eq!(run.lines, ["done"]);
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert!(settled(pid), "the leftover child is still running");
+    }
+
+    #[test]
+    fn a_hung_answer_with_a_child_times_out_and_leaves_nothing() {
+        let (run, took, pid) =
+            run_with_leftover("hung", "sleep 30 & echo $! > \"$PIDFILE\"; sleep 30");
+        assert!(matches!(run.end, End::TimedOut));
+        assert!(took < Duration::from_secs(5), "took {took:?}");
+        assert!(settled(pid), "the leftover child is still running");
+    }
+
+    #[test]
+    fn the_cpu_budget_grows_with_the_number_of_tests() {
+        let dir = std::env::temp_dir().join(format!("whlah-cpu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tests.json");
+        std::fs::write(&path, format!("{{\"tests\": [{}]}}", ["{}"; 63].join(","))).unwrap();
+        // 63 tests of 5418 ms: the budget must exceed their total, 341 s.
+        assert!(cpu_budget(&path, 5418) > 341);
+        assert_eq!(
+            cpu_budget(&dir.join("missing.json"), 1000),
+            CPU_SLACK_SECONDS
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

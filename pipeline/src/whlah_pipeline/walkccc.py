@@ -29,14 +29,17 @@ def download(folder: Path) -> None:
     """Fetch walkccc/LeetCode and keep each problem's Python solutions as `<id>/<n>.py` in `folder`.
 
     `n` counts from 1 in the repository's order (`<id>.py`, `<id>-2.py`...). Does nothing when
-    `folder` already holds a complete extraction.
+    `folder` already holds a complete extraction of the pinned revision; a folder recorded at
+    another revision is downloaded again.
 
     Raises:
         OSError: if the download fails or does not match `ARCHIVE_SHA256`;
             the folder is then not marked complete.
     """
-    if (folder / _MARKER).exists():
+    marker = folder / _MARKER
+    if marker.exists() and marker.read_text(encoding="utf-8").strip() == REVISION:
         return
+    marker.unlink(missing_ok=True)
     files = archive.fetch(
         _URL.format(rev=REVISION),
         ARCHIVE_SHA256,
@@ -51,7 +54,7 @@ def download(folder: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(files[name])
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / _MARKER).write_text(REVISION + "\n", encoding="utf-8")
+    marker.write_text(REVISION + "\n", encoding="utf-8")
 
 
 def load_solutions(folder: Path, problem_id: int) -> list[str]:

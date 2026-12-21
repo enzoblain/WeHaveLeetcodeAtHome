@@ -58,17 +58,17 @@ require("whlah").setup({
 | `:Whlah list [filters]` | Picker over the catalogue, with the statement as preview |
 | `:Whlah hints` | Shows the tags of the current problem, hidden until asked |
 | `:Whlah lang <lang>` | Switches the answer to another language |
-| `:Whlah test [--local\|--docker]` | Judges the answer and shows the verdict |
-| `:Whlah examples [--local\|--docker]` | Judges only the official examples |
+| `:Whlah test [--local]` | Judges the answer and shows the verdict |
+| `:Whlah examples [--local]` | Judges only the official examples |
 | `:Whlah history` | Lists the attempts of the problem; choosing one opens a diff |
 | `:Whlah save` | Saves the answer as an attempt |
 | `:Whlah close` | Saves and closes the problem |
-| `:Whlah reset` | Deletes everything in `~/.whlah` (data, saved answers, history), only after a confirmation |
+| `:Whlah reset` | Deletes everything in your whlah home (`~/.whlah`, or `WHLAH_HOME`: the prompt names the real folder; data, saved answers, history), only after a confirmation |
 | `:Whlah timer [minutes\|off]` | Shows the time spent, or sets or removes the time box |
 | `:Whlah stats` | Opens the statistics tab |
 | `:Whlah show`, `clean`, `fetch`, `completions` | Passed to the binary; its output is shown as a notification |
 
-Closing the problem tab saves the answer.
+Closing the problem tab saves the answer. The plugin writes the answer file before `close`, `save` and `test`; if that write fails it shows an error and stops, and the answer buffer is never deleted while it has unsaved changes. Runs use Docker unless you pass `--local`.
 
 ## Keymaps
 
