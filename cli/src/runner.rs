@@ -1240,6 +1240,17 @@ mod variants {
         all_variants(&Docker, true);
     }
 
+    /// The memory limit must not depend on when the daemon records the OOM kill.
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn docker_memory_limit_is_stable() {
+        for _ in 0..20 {
+            check(&Docker, "hungry", |v| {
+                assert!(matches!(v, Verdict::MemoryLimit { test: 1, .. }), "{v:?}")
+            });
+        }
+    }
+
     /// The reference solutions of `adapters/odin/reference/` (21 problems) are accepted within
     /// the calibrated limits of the data built by `whlah fetch`.
     fn references_pass(backend: &dyn Backend) {

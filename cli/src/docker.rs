@@ -358,32 +358,30 @@ impl Backend for Docker {
 
 /// Whether Docker recorded that the kernel killed the stopped container for its memory.
 ///
-/// The `docker run` client can return before the daemon has processed the exit, and until it
-/// has, `State.OOMKilled` still reads false. So the flag is trusted only once the container's
-/// status is final (`exited` or `dead`); a container still `running` or `removing` is polled
-/// again, up to a few seconds.
+/// `docker run` returns once the container has exited, but with cgroup v2 containerd can
+/// deliver the OOM event after the exit one, and `State.OOMKilled` only turns true when the
+/// daemon handles it. Status alone is no signal, so the flag is polled for a short window:
+/// an OOM kill shows up within it, a kill from outside never does and costs the whole window.
 fn was_oom_killed(name: &str) -> bool {
     const POLL: Duration = Duration::from_millis(50);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + OOM_WINDOW;
     loop {
-        let state = docker(&[
-            "inspect",
-            "--format",
-            "{{.State.Status}} {{.State.OOMKilled}}",
-            name,
-        ])
-        .stderr(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-        match state.as_str() {
-            "exited true" | "dead true" => return true,
-            "exited false" | "dead false" => return false,
-            _ if Instant::now() >= deadline => return false,
-            _ => thread::sleep(POLL),
+        let flag = docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "true");
+        if flag {
+            return true;
         }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(POLL);
     }
 }
+
+/// How long the daemon may take to record an OOM kill after the container exited.
+const OOM_WINDOW: Duration = Duration::from_secs(3);
 
 /// How a program that exited with a non-zero `code` ended: exit 137 is a Memory Limit only
 /// when the container was OOM-killed, since anything else can send SIGKILL too.
@@ -475,5 +473,20 @@ mod tests {
                 stderr: "x".into()
             }
         );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn a_container_killed_from_outside_is_not_oom_killed() {
+        let name = container_name();
+        let started = docker(&["run", "-d", "--name", &name, "busybox", "sleep", "60"])
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "cannot start the container");
+        let _ = docker(&["kill", &name]).output();
+        let _ = docker(&["wait", &name]).output();
+        let oom = was_oom_killed(&name);
+        let _ = docker(&["rm", "-f", &name]).output();
+        assert!(!oom);
     }
 }
