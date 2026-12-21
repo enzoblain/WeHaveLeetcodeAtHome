@@ -5,12 +5,14 @@ local M = {}
 ---@field default_language string|nil Language `open` uses when none is given (`py`, `rust`...).
 ---@field layout { statement: "left"|"right", width: number } Statement side and its share of the tab.
 ---@field work_dir string|nil Folder holding the answer files `whlah open` creates; default: Neovim's state folder.
+---@field test_on_save boolean Run `:Whlah test` each time the answer is written.
 ---@field keymaps table<string, string> Normal-mode mappings: key sequence to `:Whlah` arguments.
 M.defaults = {
   binary = "whlah",
   default_language = nil,
   layout = { statement = "left", width = 0.5 },
   work_dir = nil,
+  test_on_save = false,
   keymaps = {},
 }
 

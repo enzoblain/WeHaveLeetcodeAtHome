@@ -11,6 +11,7 @@ local language_flags = {
 ---@param opts whlah.Config|nil
 function M.setup(opts)
   require("whlah.config").set(opts)
+  require("whlah.judge").setup()
   for lhs, args in pairs(require("whlah.config").options.keymaps) do
     vim.keymap.set("n", lhs, "<Cmd>Whlah " .. args .. "<CR>", { desc = "whlah " .. args })
   end

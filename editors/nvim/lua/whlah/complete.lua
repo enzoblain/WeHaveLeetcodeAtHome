@@ -4,17 +4,17 @@ local M = {}
 --- Subcommands of the `whlah` binary.
 M.commands = {
   "fetch", "list", "random", "show", "open", "save", "close", "test",
-  "stats", "history", "clean", "reset", "completions", "daily", "hints", "lang",
+  "stats", "history", "clean", "reset", "completions", "daily", "hints", "lang", "examples",
 }
 
 --- Subcommands whose first argument is a problem number or slug.
 local takes_problem = {
-  show = true, open = true, save = true, close = true, test = true,
+  show = true, open = true, save = true, close = true, test = true, examples = true,
   history = true, clean = true, reset = true,
 }
 
 --- Subcommands that accept a language.
-local takes_language = { open = true, save = true, close = true, test = true, random = true, lang = true }
+local takes_language = { open = true, save = true, close = true, test = true, examples = true, random = true, lang = true }
 
 -- The binary also accepts `python` and `haskell`; only the short canonical names are offered.
 M.languages = { "odin", "rust", "py", "cpp", "hs", "ocaml" }
