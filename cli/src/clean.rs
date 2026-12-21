@@ -152,7 +152,7 @@ mod tests {
             fs::write(home.join(dir).join("f"), "x").unwrap();
         }
         fs::write(home.join("stats.json"), "{}").unwrap();
-        home::mark(&home).unwrap();
+        fs::write(home.join(home::MARKER), "whlah home\n").unwrap();
         home
     }
 
@@ -237,7 +237,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         let user = base.join("alice");
         fs::create_dir_all(user.join("build")).unwrap();
-        home::mark(&user).unwrap();
+        fs::write(user.join(home::MARKER), "whlah home\n").unwrap();
         user
     }
 
