@@ -76,7 +76,7 @@ function M.complete(arglead, cmdline, _)
   local sub = words[2]
 
   if arglead:sub(1, 2) == "--" then
-    return starting_with({ "--lang", "--local", "--docker", "--examples", "--json" }, arglead)
+    return starting_with({ "--lang", "--local", "--examples", "--json" }, arglead)
   end
   if words[#words - (arglead ~= "" and 1 or 0)] == "--lang" or words[#words - (arglead ~= "" and 1 or 0)] == "-l" then
     return starting_with(M.languages, arglead)

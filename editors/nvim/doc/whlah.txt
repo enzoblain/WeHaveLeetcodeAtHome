@@ -98,11 +98,11 @@ Defaults are shown; every key is optional. >lua
     Show the tags of the problem, hidden until asked.
 :Whlah lang {lang}
     Switch the answer to another language.
-:Whlah test [--local|--docker]
+:Whlah test [--local]
     Judge the answer. The verdict appears in a floating window; a Wrong Answer
     opens the failing test in a diff, a compile error goes to the quickfix
     list and to diagnostics.
-:Whlah examples [--local|--docker]
+:Whlah examples [--local]
     Judge only the official examples.
 :Whlah history
     List the attempts of the problem; choosing one opens a diff against the

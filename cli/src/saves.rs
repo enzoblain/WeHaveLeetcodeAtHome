@@ -111,14 +111,27 @@ pub fn close_save(
 ) -> Result<(), String> {
     refuse_saved_file(home, language, file, answer)?;
     let new = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
+    keep_previous(home, n, language, file, &new)?;
+    dated_copy(home, n, language.extension, tag, &new)?;
+    save_latest(home, language, file, answer)
+}
+
+/// Gives the latest saved answer a `previous` dated copy before `new` replaces it, unless it
+/// equals `new` or a history copy already holds it.
+fn keep_previous(
+    home: &Path,
+    n: u32,
+    language: &Language,
+    file: &str,
+    new: &[u8],
+) -> Result<(), String> {
     let extension = language.extension;
     if let Ok(old) = fs::read(latest_path(home, language, file)) {
         if old != new && !in_history(home, n, extension, &old) {
             dated_copy(home, n, extension, "previous", &old)?;
         }
     }
-    dated_copy(home, n, extension, tag, &new)?;
-    save_latest(home, language, file, answer)
+    Ok(())
 }
 
 /// Whether a dated copy with this extension in `history/<n>/` already holds exactly `bytes`.
@@ -156,6 +169,9 @@ pub fn record(
     verdict: &Verdict,
     limits: Limits,
 ) -> Result<(), String> {
+    refuse_saved_file(home, language, file, answer)?;
+    let bytes = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
+    keep_previous(home, n, language, file, &bytes)?;
     save_latest(home, language, file, answer)?;
     let extension = language.extension;
     let dir = home.join("history").join(n.to_string());
@@ -238,5 +254,40 @@ mod tests {
         assert_eq!(stamp(0), "19700101-000000-000");
         // 2024-02-29 12:34:56.789 UTC
         assert_eq!(stamp(1_709_210_096_789), "20240229-123456-789");
+    }
+
+    #[test]
+    fn a_test_run_keeps_the_previous_save_as_a_copy() {
+        let home = std::env::temp_dir().join(format!("whlah-saves-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let language = crate::language::default();
+        let file = language.file_name("two-sum");
+        let saved = latest_path(&home, language, &file);
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, "old").unwrap();
+        let answer = home.join(&file);
+        fs::write(&answer, "new").unwrap();
+        let limits = Limits {
+            time_ms: 1000,
+            memory_mb: 256,
+        };
+        let verdict = Verdict::NotJudged {
+            checker: "c".into(),
+        };
+        record(&home, 1, language, &file, &answer, &verdict, limits).unwrap();
+        let mut texts: Vec<String> = fs::read_dir(home.join("history/1"))
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| x == language.extension)
+            })
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, vec!["new", "old"]);
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "new");
+        let _ = fs::remove_dir_all(&home);
     }
 }

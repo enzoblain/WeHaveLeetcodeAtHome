@@ -58,8 +58,8 @@ require("whlah").setup({
 | `:Whlah list [filters]` | Picker over the catalogue, with the statement as preview |
 | `:Whlah hints` | Shows the tags of the current problem, hidden until asked |
 | `:Whlah lang <lang>` | Switches the answer to another language |
-| `:Whlah test [--local\|--docker]` | Judges the answer and shows the verdict |
-| `:Whlah examples [--local\|--docker]` | Judges only the official examples |
+| `:Whlah test [--local]` | Judges the answer and shows the verdict |
+| `:Whlah examples [--local]` | Judges only the official examples |
 | `:Whlah history` | Lists the attempts of the problem; choosing one opens a diff |
 | `:Whlah save` | Saves the answer as an attempt |
 | `:Whlah close` | Saves and closes the problem |

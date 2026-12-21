@@ -300,8 +300,9 @@ end
 
 --- `:Whlah reset`: delete the whole home folder, only after an explicit yes.
 function M.reset()
+  local home = require("whlah.complete").home()
   local ok, choice = pcall(vim.fn.confirm,
-    "Delete everything in ~/.whlah (data, saved code and history)? This cannot be undone.",
+    ("Delete everything in %s (data, saved code and history)? This cannot be undone."):format(home),
     "&Yes\n&No", 2)
   if not ok or choice ~= 1 then
     return vim.notify("Whlah: reset cancelled")
