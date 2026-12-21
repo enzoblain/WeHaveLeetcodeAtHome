@@ -221,6 +221,19 @@ function M.open(problem, lang)
       return warn(err or "cannot read the problem")
     end
     local dir = work_dir()
+    -- Answers of other languages stay in the folder, and the binary refuses to guess between
+    -- them: name the language of the most recently touched one.
+    if not lang then
+      local newest, when = nil, -1
+      for _, f in ipairs(vim.fn.glob(vim.fs.joinpath(dir, ("%04d-%s.*"):format(data.id, data.slug)), false, true)) do
+        local st = vim.uv.fs_stat(f)
+        local t = st and (st.mtime.sec * 1e9 + st.mtime.nsec) or -1
+        if lang_of(f) and t > when then
+          newest, when = lang_of(f), t
+        end
+      end
+      lang = newest
+    end
     local args = { "open", tostring(data.id) }
     if lang then
       vim.list_extend(args, { "--lang", lang })
@@ -325,7 +338,20 @@ M.commands = {
   end,
   random = function(args)
     local _, lang = M.parse({ "_", unpack(args, 2) })
-    cli.json({ "random" }, function(data, err)
+    -- Filters (`--difficulty easy`, `--tag dp`...) go to the binary; language words do not.
+    local forward = { "random" }
+    local skip = false
+    for i = 2, #args do
+      local a = args[i]
+      if skip then
+        skip = false
+      elseif a == "--lang" or a == "-l" then
+        skip = true
+      elseif not (canonical[a] or (a:sub(1, 2) == "--" and canonical[a:sub(3)])) then
+        table.insert(forward, a)
+      end
+    end
+    cli.json(forward, function(data, err)
       if not data then
         return warn(err or "no random problem")
       end

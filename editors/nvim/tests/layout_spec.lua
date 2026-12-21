@@ -132,6 +132,31 @@ return {
     cleanup()
   end,
 
+  open_without_language_after_a_switch_names_one = function()
+    local dir = fake_binary()
+    open(dir, "open two-sum")
+    vim.cmd("Whlah lang py")
+    local _, right = sides()
+    wait(function()
+      return vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(right)):match("%.py$")
+    end)
+    cleanup()
+    vim.wait(200)
+    local n = #calls(dir)
+    open(dir, "open two-sum")
+    wait(function()
+      return vim.tbl_contains(vim.list_slice(calls(dir), n + 1), "open 1 --lang py")
+    end, vim.inspect(calls(dir)))
+    cleanup()
+  end,
+
+  random_forwards_filters = function()
+    local dir = fake_binary()
+    open(dir, "random --difficulty easy --py")
+    assert(vim.tbl_contains(calls(dir), "random --difficulty easy --json"), vim.inspect(calls(dir)))
+    cleanup()
+  end,
+
   parse_reads_problem_and_language = function()
     local parse = require("whlah.layout").parse
     eq({ parse({ "1" }) }, { "1" })
