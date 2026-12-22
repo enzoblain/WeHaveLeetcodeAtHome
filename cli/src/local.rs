@@ -17,6 +17,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::interrupt;
 use crate::language::{self, Language};
 use crate::problem::Limits;
 use crate::runner::{
@@ -187,6 +188,7 @@ impl Backend for Local {
         let child =
             spawn_piped(&mut cmd).map_err(|e| format!("cannot run `{}`: {e}", command[0]))?;
         let group = child.id() as i32;
+        let _watch = interrupt::watch_group(group);
         let Some(out) = wait_bounded(child, timeout, |_| {
             // SAFETY: plain system call; a negative pid signals the whole group.
             unsafe { kill(-group, SIGKILL) };
@@ -239,6 +241,7 @@ fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, 
         .map_err(|e| format!("cannot run the program: {e}"))?;
     let pid = child.id();
     let group = pid as i32;
+    let _watch = interrupt::watch_group(group);
     let stderr = child.stderr.take().ok_or("no stderr from the program")?;
     let stderr_reader = thread::spawn(move || read_stderr(stderr));
     let stdout = child.stdout.take().ok_or("no stdout from the program")?;

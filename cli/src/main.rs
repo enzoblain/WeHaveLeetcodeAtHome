@@ -9,6 +9,7 @@ mod fetch;
 mod haskell;
 mod home;
 mod index;
+mod interrupt;
 mod language;
 mod local;
 mod ocaml;
@@ -37,7 +38,7 @@ use index::ProblemRef;
     name = "whlah",
     version,
     about = "A local LeetCode in the terminal",
-    after_help = "Exit codes:\n  0  success, or the answer is Accepted\n  1  any other verdict\n  2  usage or system error\n\nExamples:\n  whlah fetch\n  whlah list two sum\n  whlah open two-sum --py\n  whlah test 1 --py\n  whlah completions zsh > ~/.zfunc/_whlah"
+    after_help = "Exit codes:\n  0  success, or the answer is Accepted\n  1  any other verdict\n  2  usage or system error\n  129, 130, 143  interrupted by SIGHUP, SIGINT or SIGTERM\n\nExamples:\n  whlah fetch\n  whlah list two sum\n  whlah open two-sum --py\n  whlah test 1 --py\n  whlah completions zsh > ~/.zfunc/_whlah"
 )]
 struct Cli {
     /// When to color verdicts and errors (`NO_COLOR` is respected in auto mode)
@@ -323,6 +324,7 @@ impl From<CompletionShell> for Shell {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     style::init(cli.color);
+    interrupt::install();
     let result = match cli.command {
         Command::Test {
             problem,

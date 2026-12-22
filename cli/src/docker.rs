@@ -12,6 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::interrupt;
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
 use crate::runner::{
@@ -223,6 +224,7 @@ impl Backend for Docker {
         .map(String::from);
         let mut cmd = Command::new("docker");
         cmd.args(with_command(args.to_vec(), command));
+        let _watch = interrupt::watch_container(&name);
         let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `docker`: {e}"))?;
         let Some(result) = wait_bounded(child, timeout, |_| {
             // Killing the client alone would leave the container compiling.
@@ -289,6 +291,7 @@ impl Backend for Docker {
             &tag,
         ]
         .map(String::from);
+        let _watch = interrupt::watch_container(&name);
         let mut child = Command::new("docker")
             .args(with_command(args.to_vec(), command))
             .stdin(Stdio::null())
