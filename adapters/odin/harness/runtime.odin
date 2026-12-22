@@ -250,6 +250,19 @@ whlah_decode :: proc(v: json.Value, $T: typeid) -> T {
 	}
 }
 
+// The text with U+FFFD in place of bytes that are not valid UTF-8, which the marshaller
+// would write as an escape no JSON reader accepts, and which is never an expected output.
+whlah_valid_text :: proc(x: string) -> string {
+	if utf8.valid_string(x) {
+		return x
+	}
+	fixed := strings.builder_make()
+	for r in x {
+		strings.write_rune(&fixed, r)
+	}
+	return strings.to_string(fixed)
+}
+
 // Converts an Odin value to JSON, the inverse of `whlah_decode`.
 whlah_encode :: proc(x: $T) -> json.Value {
 	when T == int {
@@ -268,16 +281,7 @@ whlah_encode :: proc(x: $T) -> json.Value {
 	} else when T == bool {
 		return json.Boolean(x)
 	} else when T == string {
-		// Bytes that are not valid UTF-8 become U+FFFD, which is never expected: the
-		// marshaller would write them as an escape no JSON reader accepts.
-		if !utf8.valid_string(x) {
-			fixed := strings.builder_make()
-			for r in x {
-				strings.write_rune(&fixed, r)
-			}
-			return json.String(strings.to_string(fixed))
-		}
-		return json.String(x)
+		return json.String(whlah_valid_text(x))
 	} else when intrinsics.type_is_slice(T) {
 		out := make(json.Array, len(x))
 		for item, i in x {
