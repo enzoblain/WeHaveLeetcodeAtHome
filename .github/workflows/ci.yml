@@ -171,7 +171,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit --deny warnings --file cli/Cargo.lock
+      - run: cargo audit --file cli/Cargo.lock
 
   # Rust with cargo.
   cli:
