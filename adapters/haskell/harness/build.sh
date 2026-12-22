@@ -16,8 +16,9 @@ done
 [ -n "$answer" ] || { echo "no answer file in $src" >&2; exit 1; }
 cd "$src"
 # Without the header GHC calls the file `Main` and fails on a missing `main`, which says
-# nothing about what to change.
-grep -Eq '^module[[:space:]]+Solution([[:space:]]|\(|$)' "$answer" || {
+# nothing about what to change. The header may be indented or span lines, so the file is
+# searched as one line.
+tr '\n' ' ' <"$answer" | grep -Eq '(^|[[:space:]])module[[:space:]]+Solution([[:space:]]|\(|$)' || {
     echo "$answer must start with \`module Solution where\`: the harness imports the answer as the module Solution" >&2
     exit 1
 }
