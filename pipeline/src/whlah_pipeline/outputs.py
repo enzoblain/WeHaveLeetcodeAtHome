@@ -19,7 +19,10 @@ def _signature(problem: dict) -> Signature:
 
 
 def checker_outputs(data: Path, solutions: Callable[[int], list[str]]) -> dict:
-    """Run the doocs solutions of every function problem with a `checker` mode in `data`.
+    """Run the doocs solutions of every problem with a `checker` mode in `data`.
+
+    A design problem is listed without any run: its expected outputs already are what its doocs
+    solutions return.
 
     Returns `{"problems": [{"folder", "checker", "solutions": [run, ...]}]}`, where each run is
     what differential.run_solution gives: `{"loadError": ...}` or `{"results": [...]}`.
@@ -28,13 +31,15 @@ def checker_outputs(data: Path, solutions: Callable[[int], list[str]]) -> dict:
     for folder in sorted((data / "problems").iterdir()):
         problem = json.loads((folder / "problem.json").read_text())
         comparison = problem["comparison"]
-        if comparison["mode"] != "checker" or problem["signature"]["kind"] != "function":
+        if comparison["mode"] != "checker":
             continue
         tests = json.loads((folder / "tests.json").read_text())["tests"]
         jobs.append((folder.name, comparison["checker"], problem, tests))
 
     def run(job: tuple) -> dict:
         name, checker, problem, tests = job
+        if problem["signature"]["kind"] != "function":
+            return {"folder": name, "checker": checker, "solutions": []}
         signature = _signature(problem)
         runs = [run_solution(code, signature, tests) for code in solutions(problem["id"])]
         return {"folder": name, "checker": checker, "solutions": runs}
