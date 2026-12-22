@@ -154,6 +154,20 @@ def test_small_problems_get_no_large_test():
     assert outcome.tests == [] and outcome.size == 500
 
 
+def test_a_validation_that_runs_too_long_is_stopped_and_reported(monkeypatch):
+    slow = job([FAST], "1 <= nums.length <= 10^5", "1 <= nums[i] <= 10^9", "1 <= k <= 5")
+
+    def endless(*_: object) -> None:
+        while True:
+            pass
+
+    monkeypatch.setattr(slow.validator, "rejection", endless)
+    monkeypatch.setattr(large, "CANDIDATES_SECONDS", 0.2)
+    outcome = large.generate(slow)
+    assert outcome.tests == [] and outcome.size == 10**5
+    assert outcome.reason == "generating and validating the inputs takes over 0.2 s"
+
+
 def test_a_missing_range_is_the_reason_reported():
     outcome = large.generate(job([FAST], "1 <= nums.length <= 10^5", "1 <= k <= 5"))
     assert outcome.tests == [] and outcome.reason == "no stated range for the values of nums"

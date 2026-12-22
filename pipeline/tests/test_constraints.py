@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from whlah_pipeline import predicates
 from whlah_pipeline.build import Report, build
 from whlah_pipeline.constraints import apply, build_validator, kind
 from whlah_pipeline.signature import parse_signature
@@ -410,3 +411,41 @@ def test_guarantees_are_their_own_kind_and_leave_the_rate():
     report.constraint_lines_by_kind = {"guarantee": [{}] * 6, "count": [{}] * 4}
     assert report.unread_rate(with_guarantees=True) == 0.1
     assert report.unread_rate(with_guarantees=False) == round(4 / 94, 4)
+
+
+def test_an_equality_across_two_lists_is_checked_in_linear_time():
+    sig = signature("rectangles: List[List[int]], points: List[List[int]]")
+    parsed = build_validator(
+        statement("rectangles[i].length == points[j].length == 2"),
+        sig,
+        [official(rectangles=[[1, 2]], points=[[2, 1]])],
+    )
+    many = [[1, 2]] * 50_000
+    # A loop over every pair (i, j) took minutes on these.
+    assert not rejects(parsed, rectangles=many, points=many)
+    assert rejects(parsed, rectangles=many, points=many + [[1, 2, 3]])
+    # As in the loop over pairs, nothing is compared when one of the lists is empty.
+    assert not rejects(parsed, rectangles=[[1, 2, 3]], points=[])
+
+
+def test_a_count_bounding_every_node_is_computed_once():
+    sig = signature("root: Optional[TreeNode]")
+    parsed = build_validator(
+        statement("The number of nodes in the tree is n.", "2 <= n <= 10^5", "1 <= Node.val <= n"),
+        sig,
+        [official(root=[1, 2])],
+    )
+    assert "count(root)" in " ".join(c.text for c in parsed.validator.clauses)
+    nodes = list(range(1, 100_001))
+    assert not rejects(parsed, root=nodes)
+    assert rejects(parsed, root=nodes[:-1] + [100_001])
+
+
+def test_predicates_stay_linear_on_long_chains():
+    chain = [-1, *range(100_000)]
+    assert predicates.parent_tree(chain)
+    assert not predicates.parent_tree([-1, 2, 1])
+    assert not predicates.parent_tree([-1, 0, 5])
+    dense = [[b for b in range(2_000) if b != a] for a in range(2_000)]
+    assert predicates.symmetric(dense)
+    assert not predicates.symmetric([[1], []])

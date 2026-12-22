@@ -14,6 +14,9 @@ import ast
 import gzip
 import json
 import random
+import signal
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from . import bounds, uniqueness
@@ -520,13 +523,47 @@ def generate_pending(index: int) -> Outcome:
     return generate(PENDING[index])
 
 
+# The longest one problem may spend generating and validating its inputs. Every eligible
+# problem takes seconds; a validator slower than linear took hours and held the whole build.
+CANDIDATES_SECONDS = 120.0
+
+
+class _Overtime(BaseException):
+    """Raised by the timer of `_budget`; a BaseException, so that the validator's
+    `except Exception` (a clause that fails to evaluate) does not swallow it."""
+
+
+@contextmanager
+def _budget(seconds: float):
+    """Raise _Overtime once `seconds` have passed, in the main thread of a process only (a
+    build's forked workers); elsewhere no timer can interrupt the work, so none is set."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def expire(*_: object) -> None:
+        raise _Overtime
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def generate(job: Job) -> Outcome:
     """The large tests of one problem (see the module docstring)."""
+    found = read_bounds(job.validator, [n for n, _ in job.signature.params])
     try:
-        size, inputs = candidates(job)
+        with _budget(CANDIDATES_SECONDS):
+            size, inputs = candidates(job)
     except Unfit as error:
-        found = read_bounds(job.validator, [n for n, _ in job.signature.params])
         return Outcome(job.problem_id, job.slug, stated_size(found), reason=str(error))
+    except _Overtime:
+        reason = f"generating and validating the inputs takes over {CANDIDATES_SECONDS:g} s"
+        return Outcome(job.problem_id, job.slug, stated_size(found), reason=reason)
     if not inputs:
         return Outcome(job.problem_id, job.slug, size, reason="stated size below 10^4")
     tests, reason, limits = _agreed(job, inputs)
