@@ -7,6 +7,7 @@
 //! the foreground group only, which holds the Docker client but neither the answer's own
 //! group nor the container, so they have to be stopped here.
 
+use std::ffi::c_void;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -15,8 +16,8 @@ use std::thread;
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
     fn pipe(fds: *mut i32) -> i32;
-    fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-    fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+    fn read(fd: i32, buf: *mut c_void, count: usize) -> isize;
+    fn write(fd: i32, buf: *const c_void, count: usize) -> isize;
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
 }
 
@@ -106,7 +107,13 @@ pub fn watch_container(name: &str) -> Guard {
 extern "C" fn on_signal(sig: i32) {
     let byte = sig as u8;
     // SAFETY: `write` is async-signal-safe and the byte lives on this stack frame.
-    unsafe { write(PIPE_WRITE.load(Ordering::Relaxed), &byte, 1) };
+    unsafe {
+        write(
+            PIPE_WRITE.load(Ordering::Relaxed),
+            (&raw const byte).cast(),
+            1,
+        )
+    };
 }
 
 /// Starts handling SIGINT, SIGTERM and SIGHUP. A handler can do almost nothing safely, so it
@@ -123,7 +130,7 @@ pub fn install() {
         let mut byte = 0u8;
         loop {
             // SAFETY: `byte` is valid for one byte of writes.
-            let n = unsafe { read(reader, &mut byte, 1) };
+            let n = unsafe { read(reader, (&raw mut byte).cast(), 1) };
             if n == 1 {
                 break;
             }
