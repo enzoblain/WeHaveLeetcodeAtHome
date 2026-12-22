@@ -8,6 +8,7 @@ with `whlah_` or `_whlah` so it never clashes with the answer.
     python3 -I -B whlah_main.py TESTS           runs the answer on the tests file TESTS
 """
 
+import builtins
 import collections.abc
 import importlib
 import importlib.util
@@ -31,12 +32,16 @@ _WHLAH_MAX_NODES = 10_000_000
 
 
 # Names LeetCode makes usable without an import, as `from <module> import *` does for the
-# first group (`None` as the names) and a few names for the second. Modules are bound under
+# first group, plus `ListNode` and `TreeNode`. Modules are bound under
 # their own name too. Whatever the answer defines or imports itself replaces them, since
 # they are in place before it runs. `typing` comes first so that `collections.Counter`
-# and `collections.deque` win over the `typing` aliases of the same name.
+# and `collections.deque` win over the `typing` aliases of the same name. A built-in name
+# (`pow`, which `math` also has) stays the built-in, as LeetCode's last `from builtins
+# import *` keeps it.
 _WHLAH_STAR_MODULES = (
     "typing",
+    "math",
+    "random",
     "collections",
     "itertools",
     "functools",
@@ -44,7 +49,6 @@ _WHLAH_STAR_MODULES = (
     "bisect",
     "sortedcontainers",
 )
-_WHLAH_NAMED = (("math", ("inf", "nan")),)
 _WHLAH_PLAIN_MODULES = (
     "array",
     "bisect",
@@ -137,15 +141,16 @@ def whlah_prepare_module(module):
         found = load(name)
         if found is not None:
             exported = getattr(found, "__all__", None) or [n for n in vars(found) if not n.startswith("_")]
-            names.update((n, getattr(found, n)) for n in exported if hasattr(found, n))
-    for name, wanted in _WHLAH_NAMED:
-        found = load(name)
-        if found is not None:
-            names.update((n, getattr(found, n)) for n in wanted if hasattr(found, n))
+            names.update(
+                (n, getattr(found, n)) for n in exported if hasattr(found, n) and not hasattr(builtins, n)
+            )
     for name in _WHLAH_PLAIN_MODULES:
         found = load(name)
         if found is not None:
             names[name] = found
+    # LeetCode defines the node classes before the answer, whose annotations name them.
+    names["ListNode"] = _WhlahListNode
+    names["TreeNode"] = _WhlahTreeNode
     _WHLAH_PRELUDE.update(names)
     vars(module).update(names)
 
