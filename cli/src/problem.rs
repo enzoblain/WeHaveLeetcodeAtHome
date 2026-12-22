@@ -55,10 +55,19 @@ pub enum Signature {
 pub enum Comparison {
     /// Equal values, lists in order.
     Exact,
-    /// The outermost `levels` list levels may come in any order.
-    Unordered { levels: u32 },
-    /// Floats match within `tolerance * max(1, |expected|)`, the rest is exact.
-    Float { tolerance: f64 },
+    /// `levels` list levels may come in any order, below `ordered` outer levels that keep theirs.
+    Unordered {
+        levels: u32,
+        #[serde(default)]
+        ordered: u32,
+    },
+    /// Floats match within `tolerance`, absolute or (`relative`, for a statement that states
+    /// none) scaled by `max(1, |expected|)`; the rest is exact.
+    Float {
+        tolerance: f64,
+        #[serde(default)]
+        relative: bool,
+    },
     /// A checker built into the CLI judges the output.
     Checker { checker: String },
 }

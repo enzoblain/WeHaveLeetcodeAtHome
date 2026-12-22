@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/enzoblain/WeHaveLeetcodeAtHome/schema/tests.schema.json",
   "title": "tests.json",
-  "description": "Test cases of one problem, with values encoded as in docs/architecture.md. Whether each value matches the signature in problem.json is beyond JSON Schema and is checked separately (see schema/tests).",
+  "description": "Test cases of one problem, with values encoded as in docs/architecture.md. The same document, gzip-compressed, is the problem's large.json.gz: the generated tests near the stated maximum size, kept apart so tests.json stays small. Whether each value matches the signature in problem.json is beyond JSON Schema and is checked separately (see schema/tests).",
   "type": "object",
   "additionalProperties": false,
   "required": ["formatVersion", "problemId", "kind", "tests"],

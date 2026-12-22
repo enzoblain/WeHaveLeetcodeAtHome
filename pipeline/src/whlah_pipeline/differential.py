@@ -41,7 +41,8 @@ class Cleaning:
     `failing` says why each loaded solution that still fails a kept test under `comparison`
     (timeouts aside) fails (see `_failing`); `reason` says why a checker is needed when
     `comparison` is one. `excluded` lists the second-source solutions left out, each as
-    `{"solution": number from 1, "reason"}`.
+    `{"solution": number from 1, "reason"}`. `trusted` holds the code of the trusted solutions
+    and of the second-source ones used, which the large tests take their outputs from.
     """
 
     tests: list[dict]
@@ -53,10 +54,17 @@ class Cleaning:
     failing: list[dict] = field(default_factory=list)
     limits: Limits = DEFAULT
     excluded: list[dict] = field(default_factory=list)
+    trusted: list[str] = field(default_factory=list)
 
 
-def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
-    """Run one solution on all tests in a fresh process.
+def run_solution(
+    code: str,
+    signature: Signature,
+    tests: list[dict],
+    limit: float = TEST_LIMIT_SECONDS,
+    run_limit: float = RUN_LIMIT_SECONDS,
+) -> dict:
+    """Run one solution on all tests in a fresh process, `limit` seconds per test at most.
 
     Returns `{"loadError": reason}` or `{"results": [...]}` with one entry per test.
     """
@@ -69,9 +77,9 @@ def run_solution(code: str, signature: Signature, tests: list[dict]) -> dict:
         if signature.mutates
         else None,
         "tests": tests,
-        "limit": TEST_LIMIT_SECONDS,
+        "limit": limit,
     }
-    outcome = sandbox.run([sys.executable, "-I", str(_RUNNER)], json.dumps(job), RUN_LIMIT_SECONDS)
+    outcome = sandbox.run([sys.executable, "-I", str(_RUNNER)], json.dumps(job), run_limit)
     try:
         # Processes a solution forked inherit stdout and may add results: only the first counts.
         return json.JSONDecoder().raw_decode(outcome.stdout.lstrip())[0]
@@ -167,9 +175,12 @@ def clean(
     loose = lenient(signature.returns)
     loaded = [run["results"] for run in runs if "results" in run]
     numbers = [number for number, run in enumerate(runs, 1) if "results" in run]
-    trusted_runs = [
-        run for run in runs if "results" in run and _trusted(run["results"], tests, loose)
+    trusted_codes = [
+        (code, run)
+        for code, run in zip(solutions, runs, strict=True)
+        if "results" in run and _trusted(run["results"], tests, loose)
     ]
+    trusted_runs = [run for _, run in trusted_codes]
     trusted = [run["results"] for run in trusted_runs]
     sane = sum(_sane(results, tests) for results in loaded) - len(trusted)
     detection = (
@@ -207,6 +218,7 @@ def clean(
     if not used:
         keep, removed = _keep(tests, trusted, [own] * len(trusted), comparison)
     cleaning.usable = len(trusted) + len(used)
+    cleaning.trusted = [code for code, _ in trusted_codes] + [second[n - 1] for n, _ in used]
     cleaning.tests, cleaning.removed = [tests[i] for i in keep], removed
     size = len(json.dumps(cleaning.tests))
     # Limits stay calibrated on doocs where it has a trusted solution, as before this source.

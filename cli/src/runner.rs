@@ -46,6 +46,12 @@ const COMPILE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest value shown in a verdict, in characters.
 const SHOWN: usize = 300;
 
+/// Longest value kept whole in the JSON of a verdict, in characters.
+const JSON_SHOWN: usize = 2000;
+
+/// Compressed large tests of a problem folder, in the `tests.json` format.
+const LARGE_FILE: &str = "large.json.gz";
+
 /// Longest stderr kept from the program, in bytes: enough for a crash message, bounded
 /// for an answer that prints without end.
 const STDERR_CAP: usize = 64 * 1024;
@@ -399,13 +405,106 @@ pub fn execute(
     judge(problem, tests, &run, limits)
 }
 
-fn shown(value: &Value) -> String {
+/// Items of a long list shown on each side of the first difference.
+const AROUND: usize = 3;
+
+/// Items shown at the start of a long list when no difference points elsewhere.
+const FIRST_ITEMS: usize = 8;
+
+/// Characters of a long string shown before and after the first difference.
+const AROUND_CHARS: usize = 40;
+
+/// Where `expected` and `got` first differ, when both are lists or both are strings: the
+/// index of the first differing item or character (or the end of the shorter one).
+pub fn first_difference(expected: &Value, got: &Value) -> Option<usize> {
+    let first = |n: usize, same: &dyn Fn(usize) -> bool| (0..n).find(|&i| !same(i));
+    match (expected, got) {
+        (Value::Array(a), Value::Array(b)) => first(a.len().min(b.len()), &|i| a[i] == b[i])
+            .or((a.len() != b.len()).then(|| a.len().min(b.len()))),
+        (Value::String(a), Value::String(b)) => {
+            let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+            first(a.len().min(b.len()), &|i| a[i] == b[i])
+                .or((a.len() != b.len()).then(|| a.len().min(b.len())))
+        }
+        _ => None,
+    }
+}
+
+/// `value` as JSON when it is at most `budget` characters, otherwise a readable extract:
+/// the items (or characters) around `focus`, or the first ones, with what was left out
+/// counted (`… 12 items`, `(90000 items)`), each parameter of an input shortened on its own.
+pub fn extract(value: &Value, focus: Option<usize>, budget: usize) -> String {
     let text = value.to_string();
-    if text.chars().count() <= SHOWN {
+    let length = text.chars().count();
+    if length <= budget {
         return text;
     }
-    let cut: String = text.chars().take(SHOWN).collect();
-    format!("{cut}... ({} characters)", text.chars().count())
+    match value {
+        Value::Array(items) => {
+            let (from, to) = match focus {
+                Some(i) => (i.saturating_sub(AROUND), (i + AROUND + 1).min(items.len())),
+                None => (0, FIRST_ITEMS.min(items.len())),
+            };
+            let mut parts = Vec::new();
+            if from > 0 {
+                parts.push(format!("… {from} items"));
+            }
+            let inner = (budget / 4).max(40);
+            parts.extend(items[from..to].iter().map(|v| extract(v, None, inner)));
+            if to < items.len() {
+                parts.push(format!("… {} items", items.len() - to));
+            }
+            format!("[{}] ({} items)", parts.join(", "), items.len())
+        }
+        Value::Object(fields) => {
+            let each = (budget / fields.len().max(1)).max(80);
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| format!("{}: {}", Value::from(k.as_str()), extract(v, None, each)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Value::String(s) => {
+            let chars: Vec<char> = s.chars().collect();
+            let (from, to) = match focus {
+                Some(i) => (
+                    i.saturating_sub(AROUND_CHARS),
+                    (i + AROUND_CHARS).min(chars.len()),
+                ),
+                None => (0, budget.saturating_sub(20).min(chars.len())),
+            };
+            let cut: String = chars[from..to].iter().collect();
+            let before = if from > 0 { "…" } else { "" };
+            let after = if to < chars.len() { "…" } else { "" };
+            format!(
+                "{before}{}{after} ({} characters)",
+                Value::from(cut),
+                chars.len()
+            )
+        }
+        _ => {
+            let cut: String = text.chars().take(budget).collect();
+            format!("{cut}… ({length} characters)")
+        }
+    }
+}
+
+/// The three values of a wrong answer as the verdict shows them, and the index of the first
+/// difference when a value was too long to be shown whole.
+fn wrong_answer_extracts(
+    input: &Value,
+    expected: &Value,
+    got: &Value,
+    budget: usize,
+) -> (String, String, String, Option<usize>) {
+    let long = |v: &Value| v.to_string().chars().count() > budget;
+    let focus = first_difference(expected, got).filter(|_| long(expected) || long(got));
+    (
+        extract(input, None, budget),
+        extract(expected, focus, budget),
+        extract(got, focus, budget),
+        focus,
+    )
 }
 
 /// The text printed for a verdict.
@@ -425,12 +524,15 @@ pub fn render(verdict: &Verdict) -> String {
             input,
             expected,
             got,
-        } => format!(
-            "Wrong Answer on test {test}/{tests}\n  input:    {}\n  expected: {}\n  got:      {}",
-            shown(input),
-            shown(expected),
-            shown(got)
-        ),
+        } => {
+            let (input, expected, got, focus) = wrong_answer_extracts(input, expected, got, SHOWN);
+            let at = focus.map_or(String::new(), |i| {
+                format!("\n  first difference at index {i}")
+            });
+            format!(
+                "Wrong Answer on test {test}/{tests}\n  input:    {input}\n  expected: {expected}\n  got:      {got}{at}"
+            )
+        }
         Verdict::TimeLimit {
             test,
             tests,
@@ -460,6 +562,55 @@ fn indent(text: &str) -> String {
         .map(|l| format!("  {l}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The tests of a problem folder in the order they run: the official examples, then the
+/// other tests of `tests.json` from the smallest input, then those of `large.json.gz` (when
+/// the folder has one) from the smallest, so a wrong idea fails on a small test that is
+/// easy to read. With `examples`, only the official examples.
+pub fn load_tests(folder: &Path, examples: bool) -> Result<Value, String> {
+    let read = |path: &Path, text: Result<String, String>| -> Result<Value, String> {
+        serde_json::from_str(&text?).map_err(|e| format!("invalid {}: {e}", path.display()))
+    };
+    let path = folder.join("tests.json");
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()));
+    let mut tests = read(&path, text)?;
+    let mut cases = tests["tests"]
+        .as_array_mut()
+        .map(std::mem::take)
+        .ok_or("tests.json has no `tests`")?;
+    let large_path = folder.join(LARGE_FILE);
+    let mut large = Vec::new();
+    if !examples && large_path.is_file() {
+        let mut text = String::new();
+        fs::File::open(&large_path)
+            .map(flate2::read::GzDecoder::new)
+            .and_then(|mut gz| gz.read_to_string(&mut text))
+            .map_err(|e| format!("cannot read {}: {e}", large_path.display()))?;
+        let mut document = read(&large_path, Ok(text))?;
+        large = document["tests"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .ok_or_else(|| format!("{} has no `tests`", large_path.display()))?;
+    }
+    let official = |c: &Value| c["official"].as_bool().unwrap_or(false);
+    if examples {
+        cases.retain(official);
+    }
+    let by_size = |cases: &mut Vec<Value>, first: &dyn Fn(&Value) -> bool| {
+        let mut keyed: Vec<(bool, usize, Value)> = cases
+            .drain(..)
+            .map(|c| (!first(&c), c["input"].to_string().len(), c))
+            .collect();
+        keyed.sort_by_key(|(later, size, _)| (*later, *size));
+        cases.extend(keyed.into_iter().map(|(_, _, c)| c));
+    };
+    by_size(&mut cases, &official);
+    by_size(&mut large, &|_| false);
+    cases.extend(large);
+    tests["tests"] = Value::Array(cases);
+    Ok(tests)
 }
 
 /// Tests the answer of problem `n` found in `dir`, using `home` for data and build files;
@@ -525,22 +676,11 @@ pub fn test_answer(
         ));
     }
     saves::refuse_saved_file(home, language, &file, &answer)?;
-    let tests_path = folder.join("tests.json");
-    let mut tests: Value = serde_json::from_str(
-        &fs::read_to_string(&tests_path)
-            .map_err(|e| format!("cannot read {}: {e}", tests_path.display()))?,
-    )
-    .map_err(|e| format!("invalid {}: {e}", tests_path.display()))?;
-    if examples {
-        let cases = tests["tests"]
-            .as_array_mut()
-            .ok_or("tests.json has no `tests`")?;
-        cases.retain(|c| c["official"].as_bool().unwrap_or(false));
-        if cases.is_empty() {
-            return Err(format!("problem {n} has no official example"));
-        }
+    let tests = load_tests(&folder, examples)?;
+    if examples && tests["tests"].as_array().is_none_or(Vec::is_empty) {
+        return Err(format!("problem {n} has no official example"));
     }
-    let limits = problem.limits.unwrap_or(DEFAULT_LIMITS);
+    let limits = language.limits(problem.limits.unwrap_or(DEFAULT_LIMITS));
     // No checker yet: nothing to compile or run, but the work is still kept.
     let missing = match &problem.comparison {
         Comparison::Checker { checker } if !checkers::is_built_in(checker) => Some(checker),
@@ -553,12 +693,10 @@ pub fn test_answer(
     } else {
         backend.prepare_for(language)?;
         let build = home.join("build").join(n.to_string());
-        assemble(&build, &problem, &answer, &tests_path)?;
-        if examples {
-            // Only the examples run: the harness reads this file instead of the full one.
-            fs::write(build.join("tests.json"), tests.to_string())
-                .map_err(|e| format!("cannot write the examples: {e}"))?;
-        }
+        assemble(&build, &problem, &answer, &folder.join("tests.json"))?;
+        // The harness reads the tests in the order they are judged, large ones included.
+        fs::write(build.join("tests.json"), tests.to_string())
+            .map_err(|e| format!("cannot write the tests: {e}"))?;
         execute(backend, &build, &problem, &tests, limits)?
     };
     if !examples {
@@ -687,9 +825,22 @@ pub fn verdict_json(
         } => {
             set("test", json!(test));
             set("tests", json!(tests));
-            set("input", input.clone());
-            set("expected", expected.clone());
-            set("got", got.clone());
+            // A long value is replaced by its extract (a string), so the JSON of a large
+            // test stays readable; `shortened` says so.
+            let long = |v: &Value| v.to_string().chars().count() > JSON_SHOWN;
+            if [input, expected, got].into_iter().any(long) {
+                let (i, e, g, focus) = wrong_answer_extracts(input, expected, got, JSON_SHOWN);
+                let keep = |v: &Value, text: String| if long(v) { json!(text) } else { v.clone() };
+                set("input", keep(input, i));
+                set("expected", keep(expected, e));
+                set("got", keep(got, g));
+                set("shortened", json!(true));
+                set("firstDifference", json!(focus));
+            } else {
+                set("input", input.clone());
+                set("expected", expected.clone());
+                set("got", got.clone());
+            }
         }
         Verdict::TimeLimit {
             test,
@@ -1004,11 +1155,104 @@ mod tests {
     }
 
     #[test]
+    fn small_tests_run_first_then_the_large_ones() {
+        use std::io::Write;
+        let folder = std::env::temp_dir().join(format!("whlah-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let case = |n: usize, official: bool| json!({"input": {"nums": vec![1; n]}, "output": n, "official": official});
+        let small =
+            json!({"tests": [case(5, false), case(2, false), case(9, true), case(1, false)]});
+        fs::write(folder.join("tests.json"), small.to_string()).unwrap();
+        let sizes = |tests: &Value| -> Vec<u64> {
+            tests["tests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["output"].as_u64().unwrap())
+                .collect()
+        };
+        assert_eq!(sizes(&load_tests(&folder, false).unwrap()), [9, 1, 2, 5]);
+        let large = json!({"tests": [case(900, false), case(700, false)]});
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(large.to_string().as_bytes()).unwrap();
+        fs::write(folder.join(LARGE_FILE), gz.finish().unwrap()).unwrap();
+        assert_eq!(
+            sizes(&load_tests(&folder, false).unwrap()),
+            [9, 1, 2, 5, 700, 900]
+        );
+        assert_eq!(sizes(&load_tests(&folder, true).unwrap()), [9]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_answer_on_a_large_input_shows_where_it_differs() {
+        let expected: Vec<i64> = (0..90_000).collect();
+        let mut got = expected.clone();
+        got[45_000] = -1;
+        let verdict = Verdict::WrongAnswer {
+            test: 7,
+            tests: 7,
+            input: json!({"nums": expected, "k": 3}),
+            expected: json!(expected),
+            got: json!(got),
+        };
+        let text = render(&verdict);
+        assert!(text.lines().all(|l| l.chars().count() < 400), "{text}");
+        assert!(text.contains("44999, 45000, 45001"), "{text}");
+        assert!(text.contains("44999, -1, 45001"), "{text}");
+        assert!(
+            text.contains("(90000 items)") && text.contains("\"k\": 3"),
+            "{text}"
+        );
+        assert!(text.contains("first difference at index 45000"), "{text}");
+        let python = language::by_id("python").unwrap();
+        let out = verdict_json(239, python, "a.py", false, &verdict);
+        assert!(out.to_string().len() < 5 * JSON_SHOWN, "{out}");
+        assert_eq!(out["shortened"], json!(true));
+        assert_eq!(out["firstDifference"], json!(45_000));
+        assert!(out["got"].as_str().unwrap().contains("-1"));
+    }
+
+    #[test]
+    fn short_wrong_answers_keep_their_values() {
+        let verdict = Verdict::WrongAnswer {
+            test: 1,
+            tests: 1,
+            input: json!({"nums": [1, 2]}),
+            expected: json!([1, 2]),
+            got: json!([2, 1]),
+        };
+        let python = language::by_id("python").unwrap();
+        let out = verdict_json(1, python, "a.py", false, &verdict);
+        assert_eq!(out["got"], json!([2, 1]));
+        assert!(out.get("shortened").is_none());
+        assert!(!render(&verdict).contains("first difference"));
+        assert_eq!(first_difference(&json!("abc"), &json!("abd")), Some(2));
+        assert_eq!(first_difference(&json!([1, 2]), &json!([1, 2, 3])), Some(2));
+        assert_eq!(first_difference(&json!(1), &json!(2)), None);
+    }
+
+    #[test]
+    fn each_language_gets_its_time_margin() {
+        let limits = Limits {
+            time_ms: 1000,
+            memory_mb: 256,
+        };
+        let python = language::by_id("python").unwrap().limits(limits);
+        assert_eq!(python.time_ms, 1500);
+        assert_eq!(python.memory_mb, 256);
+        assert_eq!(language::by_id("cpp").unwrap().limits(limits).time_ms, 1000);
+    }
+
+    #[test]
     fn long_values_are_cut() {
         let long = json!(vec![1234567; 100]);
-        let text = shown(&long);
+        let text = extract(&long, None, SHOWN);
         assert!(text.chars().count() < long.to_string().chars().count());
-        assert!(text.contains("characters)"));
+        assert!(text.contains("(100 items)"));
+        let string = json!("ab".repeat(500));
+        assert!(extract(&string, None, SHOWN).contains("(1000 characters)"));
     }
 
     #[test]
@@ -1630,6 +1874,57 @@ mod variants {
         "let two_sum (nums : int array) (target : int) : int array =",
         "type lru_cache = {",
     ];
+
+    /// On the large tests, the fast Python answers of `adapters/python/large/` are accepted
+    /// and the slow ones (O(n^3) for 3, 53 and 84, O(n^2) for 128, O(nk) for 239) get Time
+    /// Limit Exceeded within the calibrated limits.
+    fn python_large_inputs_judged(backend: &dyn Backend, tag: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-large-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let index = index::load(&real).unwrap();
+        let python = language::by_id("python").unwrap();
+        for n in [3, 53, 84, 128, 239] {
+            let entry = index.problems.iter().find(|e| e.id == n).unwrap();
+            let folder = real.join("problems").join(&entry.folder);
+            assert!(folder.join(LARGE_FILE).is_file(), "{n} has no large tests");
+            for (speed, fast) in [("fast", true), ("slow", false)] {
+                let _ = fs::remove_dir_all(&user);
+                fs::create_dir_all(&user).unwrap();
+                let answer = root().join(format!("adapters/python/large/{n:04}-{speed}.py"));
+                fs::copy(&answer, user.join(python.file_name(&entry.folder))).unwrap();
+                let verdict = test_in(backend, &home, &user, n).unwrap();
+                println!("{n} {speed}: {}", render(&verdict));
+                if fast {
+                    assert!(
+                        matches!(verdict, Verdict::Accepted { .. }),
+                        "{n}: {verdict:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(verdict, Verdict::TimeLimit { .. }),
+                        "{n}: {verdict:?}"
+                    );
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_on_large_inputs_in_docker() {
+        python_large_inputs_judged(&Docker, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs python3 and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_on_large_inputs_without_a_container() {
+        python_large_inputs_judged(&Local, "local");
+    }
 
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
