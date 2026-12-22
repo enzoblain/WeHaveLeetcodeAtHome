@@ -57,7 +57,12 @@ function M.pretty(v, indent)
   local count = is_list and #v or #keys
   for i = 1, count do
     local key = keys and keys[i]
-    local sub = M.pretty(is_list and v[i] or v[key], indent .. "  ")
+    -- not `is_list and v[i] or v[key]`: a `false` item would fall through
+    local item = v[i]
+    if key then
+      item = v[key]
+    end
+    local sub = M.pretty(item, indent .. "  ")
     if key then
       sub[1] = indent .. "  " .. vim.json.encode(key) .. ": " .. vim.trim(sub[1])
     end
@@ -68,6 +73,33 @@ function M.pretty(v, indent)
   end
   table.insert(lines, indent .. (is_list and "]" or "}"))
   return lines
+end
+
+--- Decode the `test --json` object. A field that does not apply is nil, but the values of a wrong
+--- answer keep their `null`s (as `vim.NIL`): dropping them would change a tree like `[1,null,2]`.
+---@param text string
+---@return table|nil r nil when `text` is not a verdict
+function M.decode(text)
+  local ok, r = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+  if not ok or type(r) ~= "table" or not r.verdict then
+    return nil
+  end
+  local raw = vim.json.decode(text)
+  r.input, r.expected, r.got = raw.input, raw.expected, raw.got
+  return r
+end
+
+--- Lines of a value of a wrong answer. In a `shortened` verdict the long values are extracts,
+--- already readable text (`[… 3 items, 1, 2] (90000 items)`): encoding them again would quote them.
+---@param r table
+---@param value any
+---@return string[]
+local function value_lines(r, value)
+  if r.shortened and type(value) == "string"
+    and (value == r.input or value:match("%(%d+ items%)$") or value:match("%(%d+ characters%)$")) then
+    return vim.split(value, "\n", { plain = true })
+  end
+  return M.pretty(value)
 end
 
 --- Lines of the verdict window.
@@ -89,6 +121,12 @@ function M.summary(r)
     add(("slowest %s ms, peak %s MB"):format(num(r.maxMs, "%.2f"), num(r.peakMb, "%.1f")))
   elseif r.verdict == "wrong-answer" then
     add(("test %d of %d"):format(r.test, r.tests))
+    if r.shortened then
+      add("long values are shortened")
+    end
+    if r.firstDifference then
+      add(("first difference at index %d"):format(r.firstDifference))
+    end
   elseif r.verdict == "time-limit" then
     add(("test %d of %d, limit %d ms"):format(r.test, r.tests, r.limitMs))
   elseif r.verdict == "memory-limit" then
@@ -144,7 +182,7 @@ function M.diff(r)
   local tab = vim.api.nvim_get_current_tabpage()
   local function fill(win, name, value)
     local buf = vim.api.nvim_create_buf(false, true)
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, M.pretty(value))
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, value_lines(r, value))
     vim.bo[buf].filetype = "json"
     vim.bo[buf].modifiable = false
     vim.bo[buf].bufhidden = "wipe"
@@ -155,6 +193,8 @@ function M.diff(r)
     vim.api.nvim_win_call(win, function()
       vim.cmd("diffthis")
     end)
+    -- an extract is one long line, and diff mode turns wrapping off
+    vim.wo[win].wrap = r.shortened == true
     return buf
   end
   local left = vim.api.nvim_get_current_win()
@@ -162,7 +202,7 @@ function M.diff(r)
   vim.cmd("rightbelow vsplit")
   local right = vim.api.nvim_get_current_win()
   fill(right, "got", r.got)
-  local input = r.input ~= nil and table.concat(M.pretty(r.input), " "):gsub("%s+", " ") or ""
+  local input = r.input ~= nil and table.concat(value_lines(r, r.input), " "):gsub("%s+", " ") or ""
   if input ~= "" then
     vim.wo[left].winbar = vim.wo[left].winbar .. "  " .. input:gsub("%%", "%%%%")
   end
@@ -170,31 +210,47 @@ function M.diff(r)
   return tab
 end
 
---- Replace the diagnostics and the quickfix list by the compile error, or clear them.
+--- Buffer of the answer of a session, or -1.
 ---@param s whlah.Session
----@param r table
-local function report_errors(s, r)
+---@return integer
+local function answer_buffer(s)
   local path = layout.answer_path(s)
   local buf = path and vim.fn.bufnr(path) or -1
   if buf == -1 and vim.api.nvim_win_is_valid(s.answer_win) then
     buf = vim.api.nvim_win_get_buf(s.answer_win)
   end
-  if buf ~= -1 then
-    vim.diagnostic.reset(ns, buf)
-  end
-  if r.verdict ~= "compile-error" then
+  return buf
+end
+
+--- Replace the diagnostics of the answer by the compile error, or clear them.
+---@param s whlah.Session
+---@param r table
+local function set_diagnostics(s, r)
+  local buf = answer_buffer(s)
+  if buf == -1 then
     return
   end
+  vim.diagnostic.reset(ns, buf)
   local loc = r.location
-  local message = vim.trim(r.message or "")
-  if type(loc) == "table" and loc.line and buf ~= -1 then
+  if r.verdict == "compile-error" and type(loc) == "table" and loc.line then
     vim.diagnostic.set(ns, buf, { {
       lnum = loc.line - 1,
       col = (loc.column or 1) - 1,
       severity = vim.diagnostic.severity.ERROR,
       source = "whlah",
-      message = message,
+      message = vim.trim(r.message or ""),
     } })
+  end
+end
+
+--- Open the compile error in the quickfix list.
+---@param s whlah.Session
+---@param r table
+local function open_quickfix(s, r)
+  local buf = answer_buffer(s)
+  local loc = r.location
+  local message = vim.trim(r.message or "")
+  if type(loc) == "table" and loc.line and buf ~= -1 then
     vim.fn.setqflist({}, " ", {
       title = "whlah: compile error",
       items = { { bufnr = buf, lnum = loc.line, col = loc.column or 1, text = message, type = "E" } },
@@ -206,6 +262,62 @@ local function report_errors(s, r)
     })
   end
   vim.cmd("botright copen")
+end
+
+--- Open the windows of a verdict in the current tab, which must be the one of its problem.
+---@param s whlah.Session
+---@param r table
+local function show(s, r)
+  if r.verdict == "compile-error" then
+    open_quickfix(s, r)
+  elseif r.verdict == "wrong-answer" then
+    M.diff(r)
+  end
+  float(M.summary(r), M.highlight(r.verdict))
+end
+
+--- Whether the layout of a session is still open, and in the current tab.
+---@param s whlah.Session
+---@return boolean open, boolean front
+local function placement(s)
+  local open = layout.session_of_tab(s.tab) == s
+  return open, open and vim.api.nvim_get_current_tabpage() == s.tab
+end
+
+--- Show a verdict in the tab of its problem. When another tab is in front, the focus stays there:
+--- a notification tells the verdict, and its windows open when the user returns to the problem.
+---@param s whlah.Session
+---@param r table
+local function deliver(s, r)
+  local open, front = placement(s)
+  if front then
+    return show(s, r)
+  end
+  vim.notify(
+    ("Whlah: %d. %s: %s%s"):format(s.id, s.data.title, titles[r.verdict] or r.verdict,
+      open and " (details in its tab)" or ""),
+    r.verdict == "accepted" and vim.log.levels.INFO or vim.log.levels.WARN
+  )
+  if not open then
+    return
+  end
+  s.pending = r
+  vim.api.nvim_create_autocmd("TabEnter", {
+    group = "whlah_tab_" .. s.tab, -- goes with the layout
+    callback = function()
+      if not s.pending then
+        return true
+      end
+      -- scheduled: opening windows inside TabEnter would disturb the command that switched tabs
+      vim.schedule(function()
+        local pending = s.pending
+        if pending and select(2, placement(s)) then
+          s.pending = nil
+          show(s, pending)
+        end
+      end)
+    end,
+  })
 end
 
 --- Spinner in the answer window's winbar until the returned function is called.
@@ -261,6 +373,7 @@ function M.run(args, examples)
     s.judging = false
     return
   end
+  s.pending = nil
   local cmd = { "test", tostring(s.id), "--json" }
   if lang then
     vim.list_extend(cmd, { "--lang", lang })
@@ -276,16 +389,13 @@ function M.run(args, examples)
     stop()
     s.judging = false
     -- `test --json` exits non-zero for any verdict but Accepted; a failure to judge is not JSON.
-    local ok, r = pcall(vim.json.decode, res.stdout, { luanil = { object = true, array = true } })
-    if not ok or type(r) ~= "table" or not r.verdict then
+    local r = M.decode(res.stdout)
+    if not r then
       return warn(vim.trim(res.stderr ~= "" and res.stderr or res.stdout))
     end
     s.verdict = r.verdict
-    report_errors(s, r)
-    if r.verdict == "wrong-answer" then
-      M.diff(r)
-    end
-    float(M.summary(r), M.highlight(r.verdict))
+    set_diagnostics(s, r)
+    deliver(s, r)
     vim.api.nvim_exec_autocmds("User", { pattern = "WhlahVerdict", data = r })
   end, s.dir)
 end

@@ -88,8 +88,8 @@ Defaults are shown; every key is optional. >lua
 :Whlah open {problem} [lang]
     Open a tab with the statement (read-only Markdown) on one side and your
     answer on the other. Closing the tab saves the answer. If the answer
-    cannot be written, `close`, `save` and `test` stop with an error and the
-    buffer is kept.
+    cannot be written, `close`, `save`, `test` and `lang` stop with an error
+    and the buffer is kept.
 :Whlah random [lang]
     Open a random problem.
 :Whlah daily
@@ -103,7 +103,10 @@ Defaults are shown; every key is optional. >lua
 :Whlah test [--local]
     Judge the answer. The verdict appears in a floating window; a Wrong Answer
     opens the failing test in a diff, a compile error goes to the quickfix
-    list and to diagnostics.
+    list and to diagnostics. Long values are shortened to the part around
+    the first difference. If another tab is in front when the test ends, a
+    notification tells the verdict and its windows open when you go back to
+    the problem.
 :Whlah examples [--local]
     Judge only the official examples.
 :Whlah history
@@ -112,7 +115,8 @@ Defaults are shown; every key is optional. >lua
 :Whlah save
     Save the answer as an attempt.
 :Whlah close
-    Save and close the problem.
+    Save and close the problem. Refused while a test runs; if `whlah close`
+    fails, the tab and the answer stay open.
 :Whlah reset
     Delete everything in the whlah home (~/.whlah or $WHLAH_HOME, as the
     prompt says; data, saved answers and history), only after a
