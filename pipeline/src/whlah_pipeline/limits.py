@@ -60,3 +60,8 @@ def calibrate(runs: list[dict], keep: list[int], tests_bytes: int) -> Limits:
         min(max(time_ms, DEFAULT_TIME_MS), MAX_TIME_MS),
         min(max(memory_mb, DEFAULT_MEMORY_MB), MAX_MEMORY_MB),
     )
+
+
+def widest(first: Limits, second: Limits) -> Limits:
+    """The limits that leave room for both: the small tests' and the large tests' calibration."""
+    return Limits(max(first.time_ms, second.time_ms), max(first.memory_mb, second.memory_mb))

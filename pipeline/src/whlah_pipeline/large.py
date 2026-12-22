@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from . import bounds, uniqueness
 from .comparison import matches
 from .constraints import _INDEX_PREFIX, _VALUES, Validator, _eval
+from .limits import Limits, calibrate
 from .signature import Signature
 
 FILE = "large.json.gz"
@@ -71,6 +72,8 @@ class Outcome:
     tests: list[dict] = field(default_factory=list)
     reason: str | None = None
     largest: int = 0
+    # Calibrated on the trusted solutions' runs of the kept tests (see limits.calibrate).
+    limits: Limits | None = None
 
 
 def _subject(node: ast.expr, params: set[str]) -> tuple[str, str, int] | None:
@@ -344,12 +347,13 @@ def candidates(job: Job) -> tuple[int | None, list[dict]]:
     return size, inputs
 
 
-def _agreed(job: Job, inputs: list[dict]) -> tuple[list[dict], str | None]:
-    """The tests every trusted solution answers alike, and why the others were left out."""
+def _agreed(job: Job, inputs: list[dict]) -> tuple[list[dict], str | None, Limits | None]:
+    """The tests every trusted solution answers alike, why the others were left out, and the
+    limits the trusted solutions need on them."""
     from .differential import run_solution
 
     if not job.solutions:
-        return [], "no trusted solution"
+        return [], "no trusted solution", None
     tests = [{"input": i, "output": None} for i in inputs]
     runs = [
         run_solution(code, job.signature, tests, LIMIT_SECONDS, RUN_LIMIT_SECONDS)
@@ -358,7 +362,7 @@ def _agreed(job: Job, inputs: list[dict]) -> tuple[list[dict], str | None]:
     exact = {"mode": "exact"}
     # A checker accepts several answers: only identical ones show the solutions agree.
     comparison = exact if job.comparison.get("mode") == "checker" else job.comparison
-    kept, reason = [], None
+    kept, reason, indices = [], None, []
     for k, test in enumerate(tests):
         results = [run["results"][k] if "results" in run else None for run in runs]
         if any(r is None or r["status"] != "ok" for r in results):
@@ -377,6 +381,7 @@ def _agreed(job: Job, inputs: list[dict]) -> tuple[list[dict], str | None]:
             reason = "the expected output breaks the constraints"
             continue
         kept.append({"input": test["input"], "output": first})
+        indices.append(k)
     kept, dropped = bounds.drop_outside(job.statement, kept)
     if dropped:
         reason = "the expected output leaves the promised integer width"
@@ -385,7 +390,9 @@ def _agreed(job: Job, inputs: list[dict]) -> tuple[list[dict], str | None]:
         if len(outcome.tests) < len(kept):
             reason = "the generated input breaks the uniqueness promise"
         kept = outcome.tests
-    return kept, reason
+    # Measured on every agreed test, a superset of the kept ones: the limit errs on the safe side.
+    size = len(json.dumps(kept, separators=(",", ":")))
+    return kept, reason, calibrate(runs, indices, size) if kept else None
 
 
 # The jobs of a build, set before its workers are forked (see build._add_large).
@@ -406,8 +413,10 @@ def generate(job: Job) -> Outcome:
         return Outcome(job.problem_id, job.slug, stated_size(found), reason=str(error))
     if not inputs:
         return Outcome(job.problem_id, job.slug, size, reason="stated size below 10^4")
-    tests, reason = _agreed(job, inputs)
-    outcome = Outcome(job.problem_id, job.slug, size, tests, None if tests else reason)
+    tests, reason, limits = _agreed(job, inputs)
+    outcome = Outcome(
+        job.problem_id, job.slug, size, tests, None if tests else reason, limits=limits
+    )
     outcome.largest = max((_largest(t["input"]) for t in tests), default=0)
     return outcome
 
