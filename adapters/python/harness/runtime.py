@@ -278,6 +278,23 @@ def whlah_items(value):
     return items
 
 
+def whlah_materialize(value, ty):
+    """The result with its lazy lists (generators, `map`, views...) expanded into lists.
+
+    Called inside the timed section: the work a generator does while it is read is the
+    answer's own, so it must count in the time and the memory of the call.
+    """
+    if ty.startswith("list<") and ty.endswith(">"):
+        items = whlah_items(value)
+        if items is None:
+            return value
+        inner = ty[5:-1]
+        if isinstance(value, (list, tuple)) and not inner.startswith("list<"):
+            return value
+        return [whlah_materialize(v, inner) for v in items]
+    return value
+
+
 def whlah_to_json(value, ty):
     if value is None:
         # An empty linked list or tree is an empty array, as in the tests.
@@ -357,7 +374,9 @@ def whlah_case_function(spec, module, case):
 
     def call():
         result = method(*args)
-        return (args[mutates], params[mutates]["type"]) if mutates >= 0 else (result, spec["returns"])
+        if mutates >= 0:
+            return args[mutates], params[mutates]["type"]
+        return whlah_materialize(result, spec["returns"]), spec["returns"]
 
     return call
 
@@ -397,7 +416,7 @@ def whlah_case_design(spec, module, case):
                 results.append((None, "void"))
             else:
                 result = getattr(obj, name)(*args)
-                results.append((None if returns == "void" else result, returns))
+                results.append((None if returns == "void" else whlah_materialize(result, returns), returns))
         return results, None
 
     return call

@@ -1996,6 +1996,34 @@ mod variants {
         }
     }
 
+    /// The work a returned generator does while it is read counts in the time of the call:
+    /// this one sleeps 0.3 s there, so the slowest test must show at least that.
+    fn python_lazy_result_is_timed(backend: &dyn Backend) {
+        check_file(
+            backend,
+            "py-lazy",
+            &adapter_variant("python", "py", "lazy"),
+            |v| {
+                assert!(
+                    matches!(&v, Verdict::Accepted { max_ms, .. } if *max_ms >= 300.0),
+                    "{v:?}"
+                )
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_lazy_result_is_timed_in_docker() {
+        python_lazy_result_is_timed(&Docker);
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_lazy_result_is_timed_without_a_container() {
+        python_lazy_result_is_timed(&Local);
+    }
+
     #[test]
     #[ignore = "needs Docker running"]
     fn python_environment_like_leetcode_in_docker() {
