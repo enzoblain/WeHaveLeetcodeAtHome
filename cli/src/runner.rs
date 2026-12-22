@@ -768,12 +768,13 @@ pub fn test_answer(
         }
     } else {
         backend.prepare_for(language)?;
-        let build = fresh_build_folder(home, n);
-        assemble(&build, &problem, &answer, &folder.join("tests.json"))?;
+        let folder_guard = BuildFolder::new(home, n);
+        let build = &folder_guard.0;
+        assemble(build, &problem, &answer, &folder.join("tests.json"))?;
         // The harness reads the tests in the order they are judged, large ones included.
         fs::write(build.join("tests.json"), tests.to_string())
             .map_err(|e| format!("cannot write the tests: {e}"))?;
-        execute(backend, &build, &problem, &tests, limits)?
+        execute(backend, build, &problem, &tests, limits)?
     };
     if !examples {
         saves::record(home, n, language, &file, &answer, &verdict, limits)?;
@@ -792,12 +793,24 @@ const STALE_BUILD: Duration = Duration::from_secs(3600);
 static BUILD_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// A build folder of its own for one run of problem `n` (`build/<n>-<pid>-<count>`), so
-/// simultaneous runs never write in the same folder; old ones are removed on the way.
-fn fresh_build_folder(home: &Path, n: u32) -> PathBuf {
-    let root = home.join("build");
-    remove_stale_builds(&root);
-    let count = BUILD_COUNTER.fetch_add(1, Ordering::Relaxed);
-    root.join(format!("{n}-{}-{count}", std::process::id()))
+/// simultaneous runs never write in the same folder. It goes with the run: it holds the
+/// program and every test, large ones included. An interrupted run leaves its own, which a
+/// later one removes.
+struct BuildFolder(PathBuf);
+
+impl BuildFolder {
+    fn new(home: &Path, n: u32) -> Self {
+        let root = home.join("build");
+        remove_stale_builds(&root);
+        let count = BUILD_COUNTER.fetch_add(1, Ordering::Relaxed);
+        Self(root.join(format!("{n}-{}-{count}", std::process::id())))
+    }
+}
+
+impl Drop for BuildFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Removes the build folders under `root` not touched for [`STALE_BUILD`]; errors are

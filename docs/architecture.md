@@ -29,7 +29,7 @@ The data never changes with the language: tests are JSON, and outputs are compar
 
 ## How a run ends
 
-`whlah test` (`cli/src/runner.rs`, with the backends `docker.rs` and `local.rs`) makes a build folder of its own, `build/<n>-<pid>-<count>/`, so simultaneous runs never share files; folders older than an hour are removed on the way. Every way for an answer to end gives a verdict, which is recorded:
+`whlah test` (`cli/src/runner.rs`, with the backends `docker.rs` and `local.rs`) makes a build folder of its own, `build/<n>-<pid>-<count>/`, so simultaneous runs never share files, and removes it at the end; what an interrupted run left goes once it is an hour old. Every way for an answer to end gives a verdict, which is recorded:
 
 - **Killed for its memory**: Memory Limit Exceeded. In Docker the program runs under a small shell wrapper that reads the cgroup's `oom_kill` counter right after a SIGKILL and reports it on stderr with a token made for the run, because Docker's own `State.OOMKilled` can be set too late or never. A container killed from outside is a Runtime Error.
 - **An exit status chosen by the answer**: Runtime Error naming it, 111, 125, 126 and 127 included. A harness that cannot read its tests ends with 111 and a marker line, and Docker's own 125 to 127 come without the wrapper's marker, so a real failure of whlah or Docker stays an error (exit status 2) and is not recorded.

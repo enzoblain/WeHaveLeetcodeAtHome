@@ -44,6 +44,8 @@ fn run_into_closed_pipe(home: &Path, cwd: &Path, args: &[&str]) -> (Option<i32>,
     let output = Command::new(env!("CARGO_BIN_EXE_whlah"))
         .args(args)
         .env("WHLAH_HOME", home)
+        // Images belong to the machine, not to the home: `clean` must not reach real ones.
+        .env("DOCKER_HOST", "unix:///nonexistent/whlah-test.sock")
         .current_dir(cwd)
         .stdout(Stdio::from(writer))
         .stderr(Stdio::piped())

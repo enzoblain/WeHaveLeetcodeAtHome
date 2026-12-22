@@ -286,4 +286,20 @@ return {
     eq(s.lang, "py")
     eq(#calls(dir, "open"), 1)
   end),
+
+  close_does_not_start_a_test_on_save = case(function()
+    local dir = fake_binary(wrong)
+    local options = require("whlah.config").options
+    options.test_on_save = true
+    local s, buf = open()
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved work" })
+    vim.cmd("Whlah close")
+    touch(dir .. "/go")
+    wait(function()
+      return not vim.api.nvim_tabpage_is_valid(s.tab)
+    end, "the tab is still there")
+    options.test_on_save = false
+    eq(#calls(dir, "close"), 1)
+    eq(#calls(dir, "test"), 0)
+  end),
 }

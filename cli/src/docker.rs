@@ -92,22 +92,29 @@ pub fn whlah_images() -> Result<Vec<String>, String> {
     Ok(images)
 }
 
-/// Removes the given images, which must be whlah's own; returns how many went.
+/// Removes the given images, which must be whlah's own; returns how many went. One that
+/// cannot go (a container uses it) does not keep the others.
 pub fn remove_images(images: &[String]) -> Result<usize, String> {
     let mut removed = 0;
+    let mut failures = Vec::new();
     for image in images.iter().filter(|i| is_whlah_image(i)) {
         let out = docker(&["image", "rm", image])
             .output()
             .map_err(|e| format!("cannot run `docker`: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
+        if out.status.success() {
+            removed += 1;
+        } else {
+            failures.push(format!(
                 "cannot remove the Docker image {image}:\n{}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        removed += 1;
     }
-    Ok(removed)
+    if failures.is_empty() {
+        Ok(removed)
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 /// The language a build folder was assembled for, its adapter and its image tag.
@@ -450,6 +457,27 @@ fn take_marker(stderr: &str, marker: &str) -> (String, bool) {
     (format!("{}{}", &stderr[..start], &stderr[end..]), true)
 }
 
+/// Takes the last line out of `stderr` when it is only what the shell of [`watched`] says of a
+/// program killed by the signal of `code`: the runner names that signal better, and in the
+/// same words as with `--local`.
+fn without_shell_words(code: Option<i32>, stderr: &str) -> String {
+    let words = match code {
+        Some(132) => "Illegal instruction",
+        Some(133) => "Trace/breakpoint trap",
+        Some(134) => "Aborted",
+        Some(135) => "Bus error",
+        Some(136) => "Floating point exception",
+        Some(139) => "Segmentation fault",
+        _ => return stderr.to_string(),
+    };
+    let text = stderr.trim_end();
+    let text = text.strip_suffix(" (core dumped)").unwrap_or(text);
+    match text.strip_suffix(words) {
+        Some(head) if head.is_empty() || head.ends_with('\n') => head.to_string(),
+        _ => stderr.to_string(),
+    }
+}
+
 /// Whether Docker recorded that the kernel killed the stopped container for its memory: a
 /// second opinion for when the wrapper itself was the process killed.
 fn was_oom_killed(name: &str) -> bool {
@@ -467,7 +495,7 @@ fn killed_end(code: Option<i32>, oom_killed: bool, stderr: &str) -> End {
     } else {
         End::Crashed {
             code,
-            stderr: stderr.to_string(),
+            stderr: without_shell_words(code, stderr),
         }
     }
 }
@@ -598,6 +626,19 @@ mod tests {
         }
         let (status, stderr) = wrapped(&["sh", "-c", "exit 3"]);
         assert_eq!((status, stderr.as_str()), (Some(3), ""));
+    }
+
+    #[test]
+    fn a_killed_program_keeps_its_own_words_but_not_the_shells() {
+        let kept = |code, text| without_shell_words(Some(code), text);
+        assert_eq!(kept(139, "Segmentation fault\n"), "");
+        assert_eq!(
+            kept(139, "mine\nSegmentation fault (core dumped)\n"),
+            "mine\n"
+        );
+        assert_eq!(kept(136, "Floating point exception\n"), "");
+        assert_eq!(kept(1, "Segmentation fault\n"), "Segmentation fault\n");
+        assert_eq!(kept(134, "my Aborted\n"), "my Aborted\n");
     }
 
     #[test]

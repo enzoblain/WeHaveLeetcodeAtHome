@@ -97,7 +97,7 @@ The answer may print for debugging. Before the first test, `whlah_load` keeps a 
 
 ## Running in Docker
 
-`whlah test <n>` (`cli/src/runner.rs`, `cli/src/docker.rs`) makes a new folder `~/.whlah/build/<n>-<pid>-<count>/` for every run (those older than an hour are removed):
+`whlah test <n>` (`cli/src/runner.rs`, `cli/src/docker.rs`) makes a new folder `~/.whlah/build/<n>-<pid>-<count>/` for every run and removes it at the end:
 
 ```
 src/0001-two-sum.odin   copy of the answer     src/runtime.odin, src/main.odin   the harness

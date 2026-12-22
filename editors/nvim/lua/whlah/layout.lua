@@ -233,12 +233,14 @@ function M.close(s)
   if s.judging then
     return warn("a test is running: close the problem after its verdict")
   end
+  -- Mark it first: the write would otherwise start a test (`test_on_save`), and the tab's
+  -- WinClosed handler would save, and so recreate the file.
+  s.closing = true
   -- A failed write leaves everything open: the unsaved changes must not be lost.
   if not M.write_answer(s) then
+    s.closing = nil
     return
   end
-  -- Mark it first: the tab's WinClosed handler would otherwise save, and so recreate the file.
-  s.closing = true
   local path = find_answer(s.dir, s.id, s.slug, s.lang)
   local buf = path and vim.fn.bufnr(path) or -1
   local args = { "close", tostring(s.id) }
