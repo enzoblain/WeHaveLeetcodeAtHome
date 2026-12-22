@@ -157,12 +157,13 @@ pub fn build_language(build: &Path) -> Result<&'static Language, String> {
         .ok_or_else(|| format!("unknown language `{}` in {}", id.trim(), path.display()))
 }
 
-/// Writes the harness, the tests and a copy of the answer into a fresh `build` folder,
-/// for the language of the answer's extension.
+/// Writes the harness, the tests and `bytes`, the answer as it was read from `answer`, into
+/// a fresh `build` folder, for the language of the answer's extension.
 pub fn assemble(
     build: &Path,
     problem: &Problem,
     answer: &Path,
+    bytes: &[u8],
     tests: &Path,
 ) -> Result<(), String> {
     let src = build.join("src");
@@ -180,7 +181,7 @@ pub fn assemble(
         )
     })?;
     let adapter = language.adapter()?;
-    fs::copy(answer, src.join(name)).map_err(|e| fail("copy the answer", e))?;
+    fs::write(src.join(name), bytes).map_err(|e| fail("copy the answer", e))?;
     for (file, text) in
         (adapter.harness)(problem).map_err(|e| format!("problem {}: {e}", problem.id))?
     {
@@ -722,6 +723,8 @@ pub struct Tested {
     pub language: &'static Language,
     /// Name of the answer file, in the folder tested.
     pub file: String,
+    /// Why the run could not be recorded; the verdict still stands.
+    pub warning: Option<String>,
 }
 
 /// [`test_with`], also telling the language and the answer file.
@@ -756,6 +759,9 @@ pub fn test_answer(
         ));
     }
     saves::refuse_saved_file(home, language, &file, &answer)?;
+    // Read once: these bytes are judged and are what the saves keep, whatever happens to
+    // the file during the run.
+    let bytes = fs::read(&answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
     let tests = load_tests(&folder, examples)?;
     if examples && tests["tests"].as_array().is_none_or(Vec::is_empty) {
         return Err(format!("problem {n} has no official example"));
@@ -774,19 +780,31 @@ pub fn test_answer(
         backend.prepare_for(language)?;
         let folder_guard = BuildFolder::new(home, n);
         let build = &folder_guard.0;
-        assemble(build, &problem, &answer, &folder.join("tests.json"))?;
+        assemble(build, &problem, &answer, &bytes, &folder.join("tests.json"))?;
         // The harness reads the tests in the order they are judged, large ones included.
         fs::write(build.join("tests.json"), tests.to_string())
             .map_err(|e| format!("cannot write the tests: {e}"))?;
         execute(backend, build, &problem, &tests, limits)?
     };
-    if !examples {
-        saves::record(home, n, language, &file, &answer, &verdict, limits)?;
-    }
+    let warning = if examples {
+        None
+    } else {
+        saves::record(
+            home,
+            n,
+            language,
+            &file,
+            (&answer, &bytes),
+            &verdict,
+            limits,
+        )
+        .err()
+    };
     Ok(Tested {
         verdict,
         language,
         file,
+        warning,
     })
 }
 
@@ -1011,20 +1029,36 @@ pub fn verdict_json(
 ///
 /// Uses the local toolchain of the language instead of Docker when `local` is set. With
 /// `examples`, only the official examples run and nothing is recorded; with `json`, the
-/// verdict is printed as one JSON object (see [`verdict_json`]). Returns whether the answer
-/// was accepted.
+/// verdict is printed as one JSON object (see [`verdict_json`]). Returns the exit status:
+/// 0 when accepted, 1 for another verdict, 3 when the verdict could not be recorded (a
+/// warning goes to stderr after the verdict).
 pub fn run(
     n: u32,
     local: bool,
     chosen: Option<&'static Language>,
     examples: bool,
     json: bool,
-) -> Result<bool, String> {
+) -> Result<u8, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
     let tested = test_answer(backend, &home::home()?, &cwd, n, chosen, examples)?;
     report(&mut std::io::stdout().lock(), n, &tested, examples, json)?;
-    Ok(matches!(tested.verdict, Verdict::Accepted { .. }))
+    Ok(exit_status(&tested))
+}
+
+/// Exit status of a finished test; prints the warning of a failed recording.
+fn exit_status(tested: &Tested) -> u8 {
+    if let Some(warning) = &tested.warning {
+        eprintln!(
+            "{}",
+            crate::style::error_line(&format!("the verdict was not recorded: {warning}"))
+        );
+        3
+    } else if matches!(tested.verdict, Verdict::Accepted { .. }) {
+        0
+    } else {
+        1
+    }
 }
 
 /// Writes the verdict, as text or as JSON.
@@ -1060,6 +1094,7 @@ mod tests {
             },
             language: &language::LANGUAGES[0],
             file: "0001-two-sum.odin".into(),
+            warning: None,
         };
         for json in [false, true] {
             assert!(report(&mut ClosedPipe, 1, &tested, false, json).is_ok());
@@ -1409,7 +1444,14 @@ mod tests {
         let build = root.join("build/1");
         fs::create_dir_all(&build).unwrap();
         fs::write(build.join("stale"), "x").unwrap();
-        assemble(&build, &two_sum(), &answer, &examples.join("tests.json")).unwrap();
+        assemble(
+            &build,
+            &two_sum(),
+            &answer,
+            b"package solution\n",
+            &examples.join("tests.json"),
+        )
+        .unwrap();
         assert!(!build.join("stale").exists());
         for f in ["runtime.odin", "main.odin", "0001-two-sum.odin"] {
             assert!(build.join("src").join(f).is_file(), "{f}");
@@ -1828,7 +1870,14 @@ mod variants {
         let answer = user.join("0001-two-sum.odin");
         let tests = home.join("data/problems/0001-two-sum/tests.json");
         let problem = problem::load(&home.join("data/problems/0001-two-sum")).unwrap();
-        assemble(&build, &problem, &answer, &tests).unwrap();
+        assemble(
+            &build,
+            &problem,
+            &answer,
+            &fs::read(&answer).unwrap(),
+            &tests,
+        )
+        .unwrap();
         let started = Instant::now();
         let compiled = backend.compile(&build, Duration::from_secs(5)).unwrap();
         let Compiled::Failed(message) = compiled else {
@@ -2697,6 +2746,82 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         let all = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
         assert!(matches!(all.verdict, Verdict::Accepted { tests: 4, .. }));
         assert!(home.join("history/1/runs.jsonl").is_file());
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// A backend that runs `during` once the answer is built, to touch the user's file.
+    struct Meanwhile<F: Fn()>(F);
+    impl<F: Fn()> Backend for Meanwhile<F> {
+        fn prepare(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
+            (self.0)();
+            Ok(Compiled::Ok)
+        }
+        fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
+            Echo.run(build, limits)
+        }
+    }
+
+    #[test]
+    fn the_judged_bytes_are_kept_when_the_file_is_edited_then_deleted_during_the_run() {
+        let (home, user) = setup("edited", &adapter_variant("python", "py", "accepted"));
+        let path = user.join("0001-two-sum.py");
+        let judged = fs::read(&path).unwrap();
+        let backend = Meanwhile(|| {
+            fs::write(&path, "edited\n").unwrap();
+            fs::remove_file(&path).unwrap();
+        });
+        let tested = test_answer(&backend, &home, &user, 1, None, false).unwrap();
+        assert_eq!(tested.warning, None);
+        assert_eq!(
+            fs::read(home.join("solutions/python/0001-two-sum.py")).unwrap(),
+            judged
+        );
+        let copies: Vec<_> = fs::read_dir(home.join("history/1"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "py"))
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(fs::read(copies[0].path()).unwrap(), judged);
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_written_still_gives_the_verdict_and_a_warning() {
+        let (home, user) = setup(
+            "history-blocked",
+            &adapter_variant("python", "py", "accepted"),
+        );
+        // A file where the history folder should be.
+        fs::write(home.join("history"), "in the way").unwrap();
+        let tested = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
+        assert!(matches!(tested.verdict, Verdict::Accepted { .. }));
+        assert!(tested.warning.is_some_and(|w| w.contains("history")));
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_answer_is_saved_twice_without_copying_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, user) = setup("mode-444", &adapter_variant("python", "py", "accepted"));
+        let path = user.join("0001-two-sum.py");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let saved = home.join("solutions/python/0001-two-sum.py");
+        for _ in 0..2 {
+            let tested = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
+            assert_eq!(tested.warning, None);
+        }
+        let mode = fs::metadata(&saved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o200, 0o200, "the save is read-only: {mode:o}");
+        assert_eq!(fs::read(&saved).unwrap(), fs::read(&path).unwrap());
+        // An old read-only save is replaced too.
+        fs::set_permissions(&saved, fs::Permissions::from_mode(0o444)).unwrap();
+        let tested = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
+        assert_eq!(tested.warning, None);
         let _ = fs::remove_dir_all(home.parent().unwrap());
     }
 
