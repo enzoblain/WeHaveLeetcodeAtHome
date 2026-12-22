@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import sandbox
 from .categories import categorize
-from .comparison import FLOAT_TOLERANCE
+from .comparison import FLOAT_TOLERANCE, REVIEWED
 from .limits import calibrate
 from .signature import Unconvertible, _convert, _identifier
 
@@ -489,6 +489,14 @@ def convert(readme: str, solutions: list[str], format_version: int) -> Outcome:
     ]
     tests = official + generated
     size = len(json.dumps(tests))
+    # A reviewed design problem (379: get() hands out any free number) keeps its decided mode.
+    comparison = (
+        REVIEWED[design.slug][0]
+        if design.slug in REVIEWED
+        else {"mode": "float", "tolerance": FLOAT_TOLERANCE}
+        if floats
+        else {"mode": "exact"}
+    )
     problem = {
         "formatVersion": format_version,
         "id": design.id,
@@ -498,9 +506,7 @@ def convert(readme: str, solutions: list[str], format_version: int) -> Outcome:
         "tags": design.tags,
         "categories": categorize(design.tags),
         "signature": sig,
-        "comparison": (
-            {"mode": "float", "tolerance": FLOAT_TOLERANCE} if floats else {"mode": "exact"}
-        ),
+        "comparison": comparison,
         "limits": calibrate(result["runs"], list(range(len(tests))), size).to_json(),
     }
     return Outcome(

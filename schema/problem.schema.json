@@ -149,13 +149,14 @@
           "properties": { "mode": { "const": "exact" } }
         },
         {
-          "description": "The outermost `levels` list levels may come in any order (2 for a list of groups whose members are also unordered).",
+          "description": "`levels` list levels may come in any order (2 for a list of groups whose members are also unordered), below `ordered` outer levels that keep their order (1 for a pair of lists whose members are unordered).",
           "type": "object",
           "additionalProperties": false,
           "required": ["mode", "levels"],
           "properties": {
             "mode": { "const": "unordered" },
-            "levels": { "type": "integer", "minimum": 1, "maximum": 3 }
+            "levels": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "ordered": { "type": "integer", "minimum": 0, "maximum": 1, "default": 0 }
           }
         },
         {

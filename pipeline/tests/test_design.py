@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from whlah_pipeline.build import build
+from whlah_pipeline.comparison import REVIEWED
 from whlah_pipeline.design import (
     candidates,
     convert,
@@ -184,3 +185,12 @@ def test_build_adds_the_design_problems_the_dataset_lacks(tmp_path: Path):
     assert [(p["id"], p["reason"][:30]) for p in written["unconvertible"]] == [
         (9002, "design problem: no doocs solut")
     ]
+
+
+def test_a_reviewed_design_problem_keeps_its_decided_mode(monkeypatch):
+    # 379's get() hands out any free number, so its decision lives in REVIEWED, not in design.py.
+    checker = {"mode": "checker", "checker": "bounded-stack"}
+    monkeypatch.setitem(REVIEWED, "bounded-stack", (checker, "any answer"))
+    assert convert(readme(STACK), [STACK], 1).problem["comparison"] == checker
+    monkeypatch.delitem(REVIEWED, "bounded-stack")
+    assert convert(readme(STACK), [STACK], 1).problem["comparison"] == {"mode": "exact"}
