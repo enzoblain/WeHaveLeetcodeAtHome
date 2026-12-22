@@ -34,7 +34,7 @@ from .signature import Unconvertible, parse_signature
 from .unencodable import constant_output
 from .unencodable import reason as unencodable_reason
 from .uniqueness import check as check_uniqueness
-from .values import parse_tests
+from .values import parse_io_tests, parse_tests
 
 FORMAT_VERSION = 1
 SCHEMA_DIR = Path(__file__).resolve().parents[3] / "schema"
@@ -87,6 +87,8 @@ class Report:
     exponents_powers: int = 0
     exponents_confirmed: int = 0
     exponents_doubtful: list[dict] = field(default_factory=list)
+    few_tests: list[dict] = field(default_factory=list)
+    extra_tests: dict[str, int] = field(default_factory=dict)
 
     def to_json(self) -> dict:
         """The report as written to report.json."""
@@ -96,6 +98,8 @@ class Report:
             "withOfficialExamples": self.with_examples,
             "unconvertible": self.unconvertible,
             "droppedTests": self.dropped_tests,
+            "extraTests": self.extra_tests,
+            "fewTests": self.few_tests,
             "differentialRemoved": self.differential_removed,
             "fewSolutions": self.few_solutions,
             "comparisonModes": self.modes,
@@ -415,6 +419,52 @@ def _fill_in_place(
     return None
 
 
+# A problem with fewer tests than this is listed in `fewTests` with the reason.
+FEW_TESTS = 10
+
+
+def _add_extra_tests(record: dict, problem: dict, tests: dict) -> tuple[set[str], int]:
+    """Append the tests of the record's `input_output` that the `test` field lacks.
+
+    Returns the inputs (as JSON) of the appended tests and how many entries the record has.
+    They are untrusted until trusted solutions agree with them: the build removes them when no
+    solution can say (see `_drop_unverified`).
+    """
+    entries = record.get("input_output") or []
+    signature = parse_signature(record["starter_code"], record["entry_point"])
+    parsed, _ = parse_io_tests(entries, signature)
+    seen = {json.dumps(t["input"]) for t in tests["tests"]}
+    added = []
+    for test in parsed:
+        key = json.dumps(test["input"])
+        if key not in seen:
+            seen.add(key)
+            added.append(test)
+    tests["tests"] = tests["tests"] + added
+    return {json.dumps(t["input"]) for t in added}, len(entries)
+
+
+def _drop_unverified(tests: dict, extra: set[str]) -> None:
+    """Remove the extra tests no trusted solution checked."""
+    tests["tests"] = [
+        t for t in tests["tests"] if t.get("official") or json.dumps(t["input"]) not in extra
+    ]
+
+
+def _few_tests_reason(entries: int, extra: int, trusted: bool, solutions: bool) -> str:
+    """Why a problem has few tests, from what the `input_output` field gave."""
+    if not solutions:
+        return "built without solutions: the extra tests of input_output are unverified"
+    if not entries:
+        return "the dataset gives no input_output entry"
+    if not trusted:
+        return f"no trusted solution to check the {entries} input_output entries"
+    return (
+        f"{extra} of the {entries} input_output entries pass the checks "
+        "(parsing, constraints, uniqueness, trusted solutions)"
+    )
+
+
 def _checker_reason(cleaning: Cleaning | None) -> str:
     if cleaning is None or cleaning.reason is None:
         return "the statement accepts any answer"
@@ -470,6 +520,15 @@ def _add_designs(
                 entry | {"solutions": outcome.found, "usable": outcome.trusted}
             )
         report.design.append(entry | {"generated": outcome.generated, "tests": len(tests["tests"])})
+        if len(tests["tests"]) < FEW_TESTS:
+            report.few_tests.append(
+                {
+                    "id": problem["id"],
+                    "slug": problem["slug"],
+                    "tests": len(tests["tests"]),
+                    "reason": "design problem: its tests are generated from the statement",
+                }
+            )
         folder = _write(out, problem, tests, outcome.statement)
         index.append(
             {k: problem[k] for k in ("id", "slug", "title", "difficulty", "tags", "categories")}
@@ -570,6 +629,7 @@ def build(
                 {"id": record["question_id"], "slug": record["task_id"], "reason": str(error)}
             )
             continue
+        extra, entries = _add_extra_tests(record, problem, tests)
         if problem["signature"].get("mutates"):
             reason = _fill_in_place(record, problem, tests, dropped, solutions)
             if reason:
@@ -613,6 +673,8 @@ def build(
             problem["comparison"] = cleaning.comparison
             problem["limits"] = cleaning.limits.to_json()
             _record_cleaning(report, problem, cleaning)
+        if cleaning is None or not cleaning.trusted:
+            _drop_unverified(tests, extra)
         problem.setdefault("limits", DEFAULT.to_json())
         problem["comparison"] = with_tolerance_kind(
             problem["comparison"], record.get("problem_description", "")
@@ -635,6 +697,22 @@ def build(
             | {"folder": folder}
         )
         report.converted += 1
+        kept_extra = sum(json.dumps(t["input"]) in extra for t in tests["tests"])
+        report.extra_tests[str(problem["id"])] = kept_extra
+        if len(tests["tests"]) < FEW_TESTS:
+            report.few_tests.append(
+                {
+                    "id": problem["id"],
+                    "slug": problem["slug"],
+                    "tests": len(tests["tests"]),
+                    "reason": _few_tests_reason(
+                        entries,
+                        kept_extra,
+                        bool(cleaning and cleaning.trusted),
+                        solutions is not None,
+                    ),
+                }
+            )
         if validator is not None and (cleaning is None or not cleaning.trusted):
             report.large_outcomes.append(
                 large.untrusted(problem, validator, record["starter_code"], record["entry_point"])

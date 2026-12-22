@@ -17,7 +17,7 @@ from whlah_pipeline.inplace import fill_outputs
 from whlah_pipeline.limits import DEFAULT, Limits, calibrate
 from whlah_pipeline.signature import Signature, Unconvertible, parse_signature
 from whlah_pipeline.unencodable import constant_output
-from whlah_pipeline.values import normalize, parse_tests
+from whlah_pipeline.values import normalize, parse_io_tests, parse_tests
 
 INPLACE_UNTRUSTED = "in-place problem: no trusted solution gives the mutated parameter"
 
@@ -810,3 +810,63 @@ def test_running_product_since_the_last_zero_must_fit():
         "tolerance": 1e-5,
         "relative": True,
     }
+
+
+STRING_SIGNATURE = parse_signature(
+    "class Solution:\n    def f(self, s: str) -> str:\n        ", "Solution().f"
+)
+BOOL_SIGNATURE = parse_signature(
+    "class Solution:\n    def f(self, s: str) -> bool:\n        ", "Solution().f"
+)
+
+
+def test_input_output_reads_quoted_and_unquoted_strings():
+    entries = [
+        {"input": 's = "hello"', "output": '"holle"'},
+        {"input": 's = "HELLO world"', "output": "HoLLO wErld"},
+    ]
+    tests, dropped = parse_io_tests(entries, STRING_SIGNATURE)
+    assert dropped == []
+    assert [t["output"] for t in tests] == ["holle", "HoLLO wErld"]
+
+
+def test_input_output_reads_booleans_and_drops_errors():
+    entries = [
+        {"input": 's = "a"', "output": "true"},
+        {"input": 's = "b"', "output": "True"},
+        {"input": 's = "c"', "output": "Error: bad input"},
+        {"input": "x = 1", "output": "True"},
+    ]
+    tests, dropped = parse_io_tests(entries, BOOL_SIGNATURE)
+    assert [t["output"] for t in tests] == [True, True]
+    assert len(dropped) == 2
+
+
+def test_extra_tests_are_kept_only_when_a_trusted_solution_agrees(tmp_path: Path):
+    solution = "class Solution:\n    def f(self, s):\n        return s[::-1]\n"
+    rec = record(
+        5,
+        "reverse",
+        "class Solution:\n    def f(self, s: str) -> str:\n        ",
+        'def check(candidate):\n    assert candidate(s = "ab") == "ba"\n',
+    )
+    rec["input_output"] = [
+        {"input": 's = "abc"', "output": "cba"},
+        {"input": 's = "xy"', "output": "wrong"},
+    ]
+    folder = tmp_path / "source"
+    folder.mkdir()
+    (folder / "LeetCodeDataset-train.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    (folder / "LeetCodeDataset-test.jsonl").write_text("", encoding="utf-8")
+    (folder / ".revision").write_text(dataset.REVISION + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    report = build(folder, out, solutions=lambda i: [solution])
+    tests = json.loads((out / "problems/0005-reverse/tests.json").read_text())["tests"]
+    assert [t["input"]["s"] for t in tests] == ["ab", "abc"]
+    assert report.extra_tests == {"5": 1}
+    assert report.few_tests[0]["tests"] == 2
+    assert "input_output" in report.few_tests[0]["reason"]
+    unchecked = tmp_path / "unchecked"
+    build(folder, unchecked)
+    tests = json.loads((unchecked / "problems/0005-reverse/tests.json").read_text())["tests"]
+    assert [t["input"]["s"] for t in tests] == ["ab"]
