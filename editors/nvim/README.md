@@ -146,4 +146,4 @@ The exact figures depend on your data; the layout is drawn with highlight groups
 
 ## Tests
 
-From this folder: `nvim --headless -u NONE -l tests/run.lua`.
+From this folder: `nvim --headless -u NONE -l tests/run.lua`. The tests that drive the real `whlah` are skipped, with a `SKIP` line, unless `WHLAH_TEST_BINARY` holds the path of a built binary: run `cargo build` in `cli/`, then add `WHLAH_TEST_BINARY=../../cli/target/debug/whlah` in front of the command (they need `python3`).

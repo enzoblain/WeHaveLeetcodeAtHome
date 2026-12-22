@@ -95,8 +95,10 @@ jobs:
         with:
           # A change to the workflow itself runs every component.
           filters: |
+            # The CLI embeds the files of the adapters.
             cli:
               - 'cli/**'
+              - 'adapters/**'
               - 'schema/**'
               - '.github/workflows/**'
             pipeline:
@@ -136,8 +138,12 @@ jobs:
               - 'cli/**'
               - 'schema/**'
               - '.github/workflows/**'
+            # Its tests drive the real binary on the schema examples.
             nvim:
               - 'editors/nvim/**'
+              - 'cli/**'
+              - 'adapters/**'
+              - 'schema/**'
               - '.github/workflows/**'
       # A component job runs only once its first task has created the
       # component; until then a workflow change must not fail on it.
@@ -175,6 +181,31 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
 
+  # The same tests on macOS, where process limits, signals and temporary
+  # folders (/private/var) differ, plus the runs without a container for the
+  # languages the runner has. Its image has no Docker, Odin, GHC or OCaml.
+  cli-macos:
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 --version && rustc --version && c++ --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - run: cargo test --all-targets
+      - name: Run the Python, Rust and C++ answers without a container
+        run: cargo test --all-targets -- --ignored python rust cpp --skip in_docker --skip docker_memory --skip sampled_catalogue --skip from_the_catalogue
+
   # Python with uv (pyproject.toml and uv.lock in the component folder).
   pipeline:
     needs: changes
@@ -195,6 +226,24 @@ jobs:
       # The build sandbox needs `unshare --net --map-root-user`; Ubuntu 24.04 restricts it by default.
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: uv run pytest
+
+  # The same tests on macOS, the only place where `sandbox-exec` is exercised.
+  pipeline-macos:
+    needs: changes
+    if: needs.changes.outputs.pipeline == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pipeline/uv.lock
+      - run: uv sync --locked --all-extras --dev
       - run: uv run pytest
 
   # The normalized format: schemas checked against the hand-written examples.
@@ -345,7 +394,8 @@ jobs:
         working-directory: cli
         run: cargo test --all-targets haskell -- --ignored --skip sampled_catalogue --skip haskell_references_from_the_catalogue
 
-  # The Neovim plugin: headless tests on the stable release.
+  # The Neovim plugin: headless tests on the stable release, most of them with
+  # a fake binary, and one file with the real one judging in Python.
   nvim:
     needs: changes
     if: needs.changes.outputs.nvim == 'true'
@@ -357,15 +407,25 @@ jobs:
           neovim: true
           version: stable
       - run: nvim --version
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Build the binary the tests drive
+        working-directory: cli
+        run: cargo build
       - name: Run the headless tests
         working-directory: editors/nvim
+        env:
+          WHLAH_TEST_BINARY: ${{ github.workspace }}/cli/target/debug/whlah
         run: nvim --headless -u NONE -l tests/run.lua
 
-  # The only required status check. Fails if any job above failed or was
-  # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
+  # The only required status check. Passes only if every job above succeeded or
+  # was skipped (unchanged components, pr-title on push): a job that never got
+  # a runner is neither failed nor cancelled but `abandoned`.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, pipeline, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
+    needs: [pr-title, secrets, changes, cli, cli-macos, pipeline, pipeline-macos, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped
@@ -373,6 +433,4 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          if printf '%s' "$RESULTS" | grep -qE '"(failure|cancelled)"'; then
-            exit 1
-          fi
+          printf '%s' "$RESULTS" | jq -e 'length > 0 and all(. == "success" or . == "skipped")'
