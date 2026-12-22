@@ -500,6 +500,16 @@ def test_calibrate_gives_headroom_over_the_best_reference_and_ignores_failing_ru
     assert calibrate([run(1, 10_000_000)], [0], 1000).memory_mb == 1024
 
 
+def test_calibrate_takes_the_slowest_solution_of_the_same_idea():
+    def run(ms):
+        return {"results": [{"status": "ok", "ms": ms}], "peakKb": 1000}
+
+    # 700 ms is within twice the fastest: the same idea, less tuned, which must pass.
+    assert calibrate([run(400), run(700), run(500)], [0], 0).time_ms == 2100
+    # 900 ms is more than twice 400 ms: another idea, which sets nothing.
+    assert calibrate([run(400), run(900)], [0], 0).time_ms == 1200
+
+
 def test_the_runner_measures_time_and_memory():
     code = "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]\n"
     result = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])

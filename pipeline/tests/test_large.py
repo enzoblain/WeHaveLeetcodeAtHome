@@ -147,6 +147,20 @@ def test_two_sum_inputs_have_exactly_one_pair_and_it_comes_last():
     assert last["nums"][-2] + last["nums"][-1] == last["target"]
 
 
+def test_sliding_window_inputs_cover_half_of_the_list():
+    starter = "class Solution:\n    def f(self, nums: List[int], k: int) -> List[int]:\n"
+    sig = parse_signature(starter + "        ", "Solution().f")
+    examples = [{"input": {"nums": [1, 3, 2], "k": 2}, "output": [3, 3], "official": True}]
+    text = statement(
+        "1 <= nums.length <= 10^5", "-10^4 <= nums[i] <= 10^4", "1 <= k <= nums.length"
+    )
+    validator = build_validator(text, sig, examples).validator
+    task = large.Job(239, "window", sig, validator, {"mode": "exact"}, [], text, examples)
+    _, inputs = large.candidates(task)
+    assert inputs
+    assert all(len(t["nums"]) > 5000 and t["k"] == len(t["nums"]) // 2 for t in inputs)
+
+
 def test_small_problems_get_no_large_test():
     outcome = large.generate(
         job([FAST], "1 <= nums.length <= 500", "0 <= nums[i] <= 9", "1 <= k <= 5")

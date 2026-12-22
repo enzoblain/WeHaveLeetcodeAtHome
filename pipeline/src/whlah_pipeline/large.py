@@ -421,8 +421,23 @@ def _one_pair(names: tuple[str, str]):
     return shape
 
 
-# Problems whose promise no pattern meets by chance: their generated inputs are reshaped.
-SHAPES = {1: _one_pair(("nums", "target"))}
+def _half_window(names: tuple[str, str]):
+    """A shape for a sliding window: the window covers half of the list.
+
+    That size makes the most work for an answer that scans every window again (about n^2/4
+    steps), where the share of the maximum the patterns give `k` leaves few windows to scan.
+    """
+    items_name, window_name = names
+
+    def shape(rng: random.Random, pattern: str, inputs: dict) -> dict:
+        return inputs | {window_name: max(1, len(inputs[items_name]) // 2)}
+
+    return shape
+
+
+# Problems whose promise no pattern meets by chance, or whose generated inputs would let a
+# slow answer through: their generated inputs are reshaped.
+SHAPES = {1: _one_pair(("nums", "target")), 239: _half_window(("nums", "k"))}
 
 
 def _largest(inputs: dict) -> int:

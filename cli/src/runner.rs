@@ -2434,10 +2434,10 @@ two_sum :: proc(nums: []int, target: int) -> []int {
     }
 
     /// Answers that use what LeetCode gives Python without an import (`SortedList`,
-    /// `deque`, `defaultdict`, `inf`), return a dict view or a generator for a list, or
-    /// define a name LeetCode also imports, are Accepted.
+    /// `deque`, `defaultdict`, `inf`, `gcd`, `TreeNode`), return a dict view or a generator
+    /// for a list, or define a name LeetCode also imports, are Accepted.
     fn python_environment_like_leetcode(backend: &dyn Backend) {
-        for name in ["batteries", "view", "generator", "shadowing"] {
+        for name in ["batteries", "math-names", "view", "generator", "shadowing"] {
             check_file(
                 backend,
                 &format!("py-{name}"),
@@ -2749,8 +2749,8 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
     ];
 
     /// On the large tests, the fast Python answers of `adapters/python/large/` are accepted
-    /// and the slow ones (O(n^3) for 3, 53 and 84, O(n^2) for 128, O(nk) for 239) get Time
-    /// Limit Exceeded within the calibrated limits.
+    /// and the slow ones (O(n^3) for 3, 53 and 84, O(n^2) for 121 and 128, O(nk) for 239) get
+    /// Time Limit Exceeded within the calibrated limits.
     fn python_large_inputs_judged(backend: &dyn Backend, tag: &str) {
         let real = home::home().unwrap().join("data");
         let base = std::env::temp_dir().join(format!("whlah-large-{}-{tag}", std::process::id()));
@@ -2760,7 +2760,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
         let index = index::load(&real).unwrap();
         let python = language::by_id("python").unwrap();
-        for n in [3, 53, 84, 128, 239] {
+        for n in [3, 53, 84, 121, 128, 239] {
             let entry = index.problems.iter().find(|e| e.id == n).unwrap();
             let folder = real.join("problems").join(&entry.folder);
             assert!(folder.join(LARGE_FILE).is_file(), "{n} has no large tests");
@@ -2785,6 +2785,48 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             }
         }
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// On the large tests, the quadratic C++ answers of `adapters/cpp/large/` (O(nk) for 239)
+    /// get Time Limit Exceeded: the limits leave room for a slow language, not for a slow idea.
+    fn cpp_quadratic_large_inputs_judged(backend: &dyn Backend, tag: &str) {
+        let real = home::home().unwrap().join("data");
+        let base =
+            std::env::temp_dir().join(format!("whlah-quadratic-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let index = index::load(&real).unwrap();
+        let cpp = language::by_id("cpp").unwrap();
+        for n in [53, 84, 121, 239] {
+            let entry = index.problems.iter().find(|e| e.id == n).unwrap();
+            let folder = real.join("problems").join(&entry.folder);
+            assert!(folder.join(LARGE_FILE).is_file(), "{n} has no large tests");
+            let _ = fs::remove_dir_all(&user);
+            fs::create_dir_all(&user).unwrap();
+            let answer = root().join(format!("adapters/cpp/large/{n:04}-quadratic.cpp"));
+            fs::copy(&answer, user.join(cpp.file_name(&entry.folder))).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            println!("{n} quadratic: {}", render(&verdict));
+            assert!(
+                matches!(verdict, Verdict::TimeLimit { .. }),
+                "{n}: {verdict:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_in_docker() {
+        cpp_quadratic_large_inputs_judged(&Docker, "docker");
+    }
+
+    #[test]
+    #[ignore = "needs c++ and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_without_a_container() {
+        cpp_quadratic_large_inputs_judged(&Local, "local");
     }
 
     #[test]
@@ -2916,6 +2958,101 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         });
     }
 
+    /// Size of the sample of `doocs_sample_judged` and the most of it that may be refused (1 %).
+    const SAMPLE_SIZE: usize = 400;
+    const SAMPLE_REFUSED_AT_MOST: usize = 4;
+
+    /// The problems of the sample that the judge refuses, with the reason; the test fails when
+    /// another one is refused, so that a new refusal is looked at and written down here.
+    const SAMPLE_REFUSALS: [(u32, &str); 1] = [(
+        432,
+        "several answers are valid: `getMinKey` may return any key of the lowest count, but \
+         design problems are compared exactly and the dataset expects one of them",
+    )];
+
+    /// A fixed random sample of `SAMPLE_SIZE` problems among those `whlah fetch` keeps a doocs
+    /// Python solution for (some pages, of premium or recent problems, have an empty Python
+    /// block): a shuffle seeded with a constant, so every run judges the same ones.
+    fn doocs_sample(ids: &[u32]) -> Vec<u32> {
+        let cache = home::home().unwrap().join("cache/doocs");
+        let mut ids: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|n| {
+                fs::read_to_string(cache.join(format!("{n}.md"))).is_ok_and(|page| {
+                    page.split_once("```python\n")
+                        .and_then(|(_, rest)| rest.split_once("```"))
+                        .is_some_and(|(code, _)| !code.trim().is_empty())
+                })
+            })
+            .collect();
+        ids.sort_unstable();
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        for i in (1..ids.len()).rev() {
+            // xorshift64*: deterministic and the same on every platform.
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let j = (state.wrapping_mul(0x2545_F491_4F6C_DD1D) % (i as u64 + 1)) as usize;
+            ids.swap(i, j);
+        }
+        ids.truncate(SAMPLE_SIZE);
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The first doocs Python solution of each problem of the sample goes through the whole
+    /// judge, large tests and calibrated limits included: a correct answer that is not the
+    /// fastest must be accepted. Problems whose checker is not built in yet are not judged, and
+    /// count as neither accepted nor refused.
+    fn doocs_sample_judged(backend: &dyn Backend, tag: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-sample-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let index = index::load(&real).unwrap();
+        let python = language::by_id("python").unwrap();
+        let ids: Vec<u32> = index.problems.iter().map(|e| e.id).collect();
+        let sample = doocs_sample(&ids);
+        assert_eq!(sample.len(), SAMPLE_SIZE);
+        let mut refused = Vec::new();
+        for &n in &sample {
+            let entry = index.problems.iter().find(|e| e.id == n).unwrap();
+            let _ = fs::remove_dir_all(&user);
+            fs::create_dir_all(&user).unwrap();
+            fs::write(user.join(python.file_name(&entry.folder)), doocs_python(n)).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            println!("{n}: {}", render(&verdict));
+            if !matches!(
+                verdict,
+                Verdict::Accepted { .. } | Verdict::NotJudged { .. }
+            ) {
+                refused.push((n, verdict));
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+        for (n, verdict) in &refused {
+            println!("refused {n}: {verdict:?}");
+        }
+        let unexplained: Vec<u32> = refused
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !SAMPLE_REFUSALS.iter().any(|(known, _)| known == n))
+            .collect();
+        assert!(
+            refused.len() <= SAMPLE_REFUSED_AT_MOST && unexplained.is_empty(),
+            "{} of {SAMPLE_SIZE} refused, not in SAMPLE_REFUSALS: {unexplained:?}",
+            refused.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_doocs_sample_in_docker() {
+        doocs_sample_judged(&Docker, "docker");
+    }
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_in_docker() {
