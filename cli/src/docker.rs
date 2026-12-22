@@ -57,6 +57,59 @@ fn image_tag_of(language: &Language, adapter: &Adapter) -> String {
     format!("whlah-{}:{hash:012x}", language.id)
 }
 
+/// True when `reference` (`repository:tag`) names an image whlah built: a repository
+/// `whlah-<language id>` and a tag of 12 to 16 lowercase hexadecimal digits, the shape of
+/// [`image_tag_of`]. Any other image, whatever its name, is not ours.
+pub fn is_whlah_image(reference: &str) -> bool {
+    let Some((repository, tag)) = reference.split_once(':') else {
+        return false;
+    };
+    let ours = repository
+        .strip_prefix("whlah-")
+        .is_some_and(|id| language::by_id(id).is_some());
+    ours && (12..=16).contains(&tag.len())
+        && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The references of the images whlah built that Docker holds.
+pub fn whlah_images() -> Result<Vec<String>, String> {
+    let out = docker(&["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"])
+        .output()
+        .map_err(|e| format!("cannot run `docker`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot list the Docker images:\n{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut images: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| is_whlah_image(l.trim()))
+        .map(|l| l.trim().to_string())
+        .collect();
+    images.sort();
+    images.dedup();
+    Ok(images)
+}
+
+/// Removes the given images, which must be whlah's own; returns how many went.
+pub fn remove_images(images: &[String]) -> Result<usize, String> {
+    let mut removed = 0;
+    for image in images.iter().filter(|i| is_whlah_image(i)) {
+        let out = docker(&["image", "rm", image])
+            .output()
+            .map_err(|e| format!("cannot run `docker`: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "cannot remove the Docker image {image}:\n{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// The language a build folder was assembled for, its adapter and its image tag.
 fn image_of(build: &Path) -> Result<(&'static Adapter, String), String> {
     let language = build_language(build)?;
@@ -431,6 +484,26 @@ fn container_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_whlah_tags_are_whlah_images() {
+        assert!(is_whlah_image(&image_tag()));
+        assert!(is_whlah_image("whlah-python:0123456789ab"));
+        for other in [
+            "whlah-python:latest",
+            "whlah-python:0123456789AB",
+            "whlah-python:0123456789a",
+            "whlah-python:0123456789abcdef0",
+            "whlah-ruby:0123456789ab",
+            "whlah-:0123456789ab",
+            "python:0123456789ab",
+            "me/whlah-python:0123456789ab",
+            "whlah-python",
+            "<none>:<none>",
+        ] {
+            assert!(!is_whlah_image(other), "{other} taken for ours");
+        }
+    }
 
     #[test]
     fn the_image_tag_follows_the_dockerfile() {
