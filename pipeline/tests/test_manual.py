@@ -186,6 +186,8 @@ def test_stray_escaped_returns_are_removed(tmp_path: Path):
         (1228, {"arr": [15, 13, 12]}, {"arr": [2, 4, 8, 16]}),
         (1228, {"arr": [5, 5, 5]}, {"arr": [1, 2, 3, 4]}),
         (1678, {"command": "G()(al)"}, {"command": "G(a)"}),
+        (50, {"x": 2.0, "n": 10}, {"x": 0.1, "n": -10}),
+        (50, {"x": 0.5, "n": -2}, {"x": 10.0, "n": 100}),
         (1844, {"s": "a1b2c3d4"}, {"s": "z1"}),
         (1844, {"s": "x2"}, {"s": "a1y9"}),
     ],
@@ -200,7 +202,7 @@ def test_promises_reject_inputs_without_a_valid_answer(problem_id, valid, invali
 def test_every_promise_is_tested():
     tested = {324, 888, 922, 969, 984, 1042, 1054, 1282, 1576, 1968}
     tested |= {701, 889, 1382, 1982, 2097, 2122, 3311}
-    tested |= {151, 222, 645, 742, 779, 961, 1190, 1228, 1678, 1844}
+    tested |= {151, 222, 645, 742, 779, 961, 1190, 1228, 1678, 1844, 50}
     assert set(PROMISES) == tested
 
 

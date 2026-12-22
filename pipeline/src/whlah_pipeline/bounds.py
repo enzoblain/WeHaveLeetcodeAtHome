@@ -20,11 +20,32 @@ _SENTENCE = re.compile(
     re.I,
 )
 
+# 1352: "the product of any contiguous sequence of numbers will fit".
+_STREAM = re.compile(r"product of any contiguous sequence", re.I)
+
 
 def answer_bits(statement: str) -> int | None:
     """The integer width (32 or 64) the statement promises its values fit in, or None."""
     widths = {int(found.group(1)) for found in _SENTENCE.finditer(statement)}
     return min(widths) if widths else None
+
+
+def _stream_fits(test: dict, bits: int) -> bool:
+    """A design test whose running product since the last 0 stays inside `bits` bits.
+
+    Meant for 1352, whose promise covers the product of any contiguous run of numbers: the
+    numbers added since the last 0 are what a prefix-product answer multiplies.
+    """
+    ops, args = test["input"].get("operations"), test["input"].get("arguments")
+    if not isinstance(ops, list) or not isinstance(args, list):
+        return True
+    product = 1
+    for op, arg in zip(ops, args, strict=False):
+        if op == "add" and arg:
+            product = 1 if arg[0] == 0 else product * arg[0]
+            if not predicates.fits(product, bits):
+                return False
+    return True
 
 
 def drop_outside(statement: str, tests: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -35,8 +56,12 @@ def drop_outside(statement: str, tests: list[dict]) -> tuple[list[dict], list[di
     bits = answer_bits(statement)
     if bits is None:
         return tests, []
+    product_stream = bool(_STREAM.search(statement))
     kept, dropped = [], []
     for test in tests:
-        fits = test.get("official") or predicates.fits(test["output"], bits)
+        fits = test.get("official") or (
+            predicates.fits(test["output"], bits)
+            and (not product_stream or _stream_fits(test, bits))
+        )
         (kept if fits else dropped).append(test)
     return kept, dropped

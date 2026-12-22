@@ -160,13 +160,14 @@
           }
         },
         {
-          "description": "Every float in the output matches when |actual - expected| <= tolerance (absolute, as the statements give it); everything else is exact.",
+          "description": "Every float in the output matches when |actual - expected| <= tolerance (absolute, as the statements give it) or, with `relative`, <= tolerance * max(1, |expected|) (for a statement that states no tolerance); everything else is exact.",
           "type": "object",
           "additionalProperties": false,
           "required": ["mode", "tolerance"],
           "properties": {
             "mode": { "const": "float" },
-            "tolerance": { "type": "number", "exclusiveMinimum": 0 }
+            "tolerance": { "type": "number", "exclusiveMinimum": 0 },
+            "relative": { "type": "boolean", "default": false }
           }
         },
         {

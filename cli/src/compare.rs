@@ -40,7 +40,10 @@ fn same(mode: &Comparison, expected: &Value, actual: &Value) -> bool {
         Comparison::Unordered { levels, ordered } => {
             canonical(expected, *ordered, *levels) == canonical(actual, *ordered, *levels)
         }
-        Comparison::Float { tolerance } => close(expected, actual, *tolerance),
+        Comparison::Float {
+            tolerance,
+            relative,
+        } => close(expected, actual, *tolerance, *relative),
     }
 }
 
@@ -64,18 +67,23 @@ fn canonical(value: &Value, ordered: u32, levels: u32) -> Value {
     }
 }
 
-/// Floats within `tolerance` of the expected one, absolute as the statements give it; every
-/// other value exact.
-fn close(expected: &Value, actual: &Value, tolerance: f64) -> bool {
+/// Floats within `tolerance` of the expected one, absolute as the statements give it (scaled by
+/// `max(1, |expected|)` when `relative`); every other value exact.
+fn close(expected: &Value, actual: &Value, tolerance: f64, relative: bool) -> bool {
     match (expected, actual) {
         (Value::Number(e), Value::Number(a)) if e.is_f64() || a.is_f64() => {
             match (e.as_f64(), a.as_f64()) {
-                (Some(e), Some(a)) => (a - e).abs() <= tolerance,
+                (Some(e), Some(a)) => {
+                    (a - e).abs() <= tolerance * if relative { e.abs().max(1.0) } else { 1.0 }
+                }
                 _ => false,
             }
         }
         (Value::Array(e), Value::Array(a)) => {
-            e.len() == a.len() && e.iter().zip(a).all(|(e, a)| close(e, a, tolerance))
+            e.len() == a.len()
+                && e.iter()
+                    .zip(a)
+                    .all(|(e, a)| close(e, a, tolerance, relative))
         }
         _ => expected == actual,
     }
@@ -226,7 +234,13 @@ mod tests {
 
     #[test]
     fn float_uses_an_absolute_tolerance() {
-        let p = problem(Comparison::Float { tolerance: 1e-5 }, false);
+        let p = problem(
+            Comparison::Float {
+                tolerance: 1e-5,
+                relative: false,
+            },
+            false,
+        );
         assert!(matches(&p, &Value::Null, &json!(2.5), &json!(2.500001)).unwrap());
         assert!(!matches(&p, &Value::Null, &json!(2.5), &json!(2.51)).unwrap());
         assert!(matches(&p, &Value::Null, &json!([1.0, 2]), &json!([1.0000001, 2])).unwrap());
@@ -234,6 +248,19 @@ mod tests {
         // A rounded average is off by more than 10^-5 whatever the size of the answer.
         assert!(!matches(&p, &Value::Null, &json!(2666.66667), &json!(2666.7)).unwrap());
         assert!(!matches(&p, &Value::Null, &json!(2500.0), &json!(2500.0001)).unwrap());
+    }
+
+    #[test]
+    fn float_without_a_stated_tolerance_is_relative() {
+        let p = problem(
+            Comparison::Float {
+                tolerance: 1e-5,
+                relative: true,
+            },
+            false,
+        );
+        assert!(matches(&p, &Value::Null, &json!(9999999999.999989), &json!(1e10)).unwrap());
+        assert!(!matches(&p, &Value::Null, &json!(2.5), &json!(2.51)).unwrap());
     }
 
     #[test]

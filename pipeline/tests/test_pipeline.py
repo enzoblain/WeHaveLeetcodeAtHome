@@ -793,3 +793,20 @@ def test_answer_bits_reads_the_promised_width_from_the_statement():
     kept, dropped = drop_outside("the answer will fit in a 32-bit integer", tests)
     assert kept == [tests[0], tests[2]] and dropped == [tests[1]]
     assert drop_outside("no promise", tests) == (tests, [])
+
+
+def test_running_product_since_the_last_zero_must_fit():
+    from whlah_pipeline.bounds import drop_outside
+    from whlah_pipeline.comparison import stated_tolerance, with_tolerance_kind
+
+    statement = "the product of any contiguous sequence of numbers will fit into a 32-bit integer"
+    big = {"operations": ["add"] * 4, "arguments": [[65536], [65536], [0], [3]]}
+    ok = {"operations": ["add", "add", "add"], "arguments": [[65536], [0], [65536]]}
+    tests = [{"input": big, "output": [None] * 4}, {"input": ok, "output": [None] * 3}]
+    assert drop_outside(statement, tests)[1] == [tests[0]]
+    assert stated_tolerance("Answers within 10^-5 are accepted")
+    assert with_tolerance_kind({"mode": "float", "tolerance": 1e-5}, "x") == {
+        "mode": "float",
+        "tolerance": 1e-5,
+        "relative": True,
+    }

@@ -390,7 +390,13 @@ mod tests {
 
     #[test]
     fn float_refuses_a_shifted_value() {
-        let p = problem(Comparison::Float { tolerance: 1e-5 }, false);
+        let p = problem(
+            Comparison::Float {
+                tolerance: 1e-5,
+                relative: false,
+            },
+            false,
+        );
         let kinds = refuses_the_wrong(&p, json!({"nums": [1, 2]}), json!(2.5));
         has_all(&kinds, &["element altered"]);
         refuses_the_wrong(&p, json!({"nums": [1, 2]}), json!([1.5, 2.25]));

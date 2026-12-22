@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 
 from .bounds import drop_outside
 from .categories import categorize
-from .comparison import detect
+from .comparison import detect, with_tolerance_kind
 from .constraints import GUARANTEE, Validator, build_validator
 from .constraints import apply as apply_constraints
 from .constraints import kind as constraint_kind
@@ -423,6 +423,7 @@ def _add_designs(
             continue
         problem, tests = outcome.problem, outcome.tests
         _drop_outside_promises(report, problem, tests, outcome.statement)
+        problem["comparison"] = with_tolerance_kind(problem["comparison"], outcome.statement)
         report.titles_from_doocs += 1
         problem_validator.validate(problem)
         tests_validator.validate(tests)
@@ -536,6 +537,9 @@ def build(
             problem["limits"] = cleaning.limits.to_json()
             _record_cleaning(report, problem, cleaning)
         problem.setdefault("limits", DEFAULT.to_json())
+        problem["comparison"] = with_tolerance_kind(
+            problem["comparison"], record.get("problem_description", "")
+        )
         mode = problem["comparison"]["mode"]
         report.modes[mode] = report.modes.get(mode, 0) + 1
         if mode == "checker":

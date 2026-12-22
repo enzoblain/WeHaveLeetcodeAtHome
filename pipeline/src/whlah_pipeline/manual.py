@@ -802,6 +802,12 @@ PROMISES: dict[int, list[Clause]] = {
     888: [
         ("a fair swap exists", lambda i: _fair_swap_exists(i["aliceSizes"], i["bobSizes"])),
     ],
+    50: [
+        (
+            "x^n stays within 10^4",
+            lambda i: i["x"] == 0 or i["n"] * math.log10(abs(i["x"])) <= 4 + 1e-9,
+        ),
+    ],
     1844: [
         (
             "no shift goes past z",
