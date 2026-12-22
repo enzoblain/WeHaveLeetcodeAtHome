@@ -255,7 +255,7 @@ def test_matches_follows_each_mode():
     assert matches([[2, 1], [3]], [[3], [1, 2]], {"mode": "unordered", "levels": 2})
     close = {"mode": "float", "tolerance": 1e-5}
     assert matches(2.000001, 2.0, close)
-    assert matches(1e6 + 5, 1e6, close)
+    assert not matches(1e6 + 5, 1e6, close)
     assert not matches(2.1, 2.0, close)
     assert matches("anything", "other", {"mode": "checker", "checker": "x"})
 
@@ -771,3 +771,42 @@ def test_the_reviewed_modes_are_in_the_review_file():
     for slug, (comparison, _) in REVIEWED.items():
         assert f"`{slug}` | {comparison['mode']}" in review
         assert detect(slug, "list<list<int>>", "", [], []).comparison == comparison
+
+
+def test_answer_bits_reads_the_promised_width_from_the_statement():
+    from whlah_pipeline.bounds import answer_bits, drop_outside
+
+    assert (
+        answer_bits("The test cases are generated so that the answer can fit in a 32-bit integer.")
+        == 32
+    )
+    assert (
+        answer_bits("the product of any contiguous sequence will fit into a single 32-bit integer")
+        == 32
+    )
+    assert answer_bits("Return the answer. It fits in 64-bit.") is None
+    tests = [
+        {"input": {}, "output": 2**31 - 1},
+        {"input": {}, "output": [1, 2**31]},
+        {"input": {}, "output": 2**40, "official": True},
+    ]
+    kept, dropped = drop_outside("the answer will fit in a 32-bit integer", tests)
+    assert kept == [tests[0], tests[2]] and dropped == [tests[1]]
+    assert drop_outside("no promise", tests) == (tests, [])
+
+
+def test_running_product_since_the_last_zero_must_fit():
+    from whlah_pipeline.bounds import drop_outside
+    from whlah_pipeline.comparison import stated_tolerance, with_tolerance_kind
+
+    statement = "the product of any contiguous sequence of numbers will fit into a 32-bit integer"
+    big = {"operations": ["add"] * 4, "arguments": [[65536], [65536], [0], [3]]}
+    ok = {"operations": ["add", "add", "add"], "arguments": [[65536], [0], [65536]]}
+    tests = [{"input": big, "output": [None] * 4}, {"input": ok, "output": [None] * 3}]
+    assert drop_outside(statement, tests)[1] == [tests[0]]
+    assert stated_tolerance("Answers within 10^-5 are accepted")
+    assert with_tolerance_kind({"mode": "float", "tolerance": 1e-5}, "x") == {
+        "mode": "float",
+        "tolerance": 1e-5,
+        "relative": True,
+    }

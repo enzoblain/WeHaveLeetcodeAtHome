@@ -159,17 +159,19 @@ def list_depth(returns: str) -> int:
     return depth
 
 
-def _equal(a: object, b: object, tolerance: float) -> bool:
+def _equal(a: object, b: object, tolerance: float, relative: bool = False) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return type(a) is type(b) and a == b
     if isinstance(a, int | float) and isinstance(b, int | float):
         if tolerance and (isinstance(a, float) or isinstance(b, float)):
             if not (math.isfinite(a) and math.isfinite(b)):
                 return a == b
-            return abs(a - b) <= tolerance * max(1.0, abs(b))
+            return abs(a - b) <= tolerance * (max(1.0, abs(b)) if relative else 1.0)
         return a == b
     if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(_equal(x, y, tolerance) for x, y in zip(a, b, strict=True))
+        return len(a) == len(b) and all(
+            _equal(x, y, tolerance, relative) for x, y in zip(a, b, strict=True)
+        )
     return type(a) is type(b) and a == b
 
 
@@ -195,7 +197,27 @@ def matches(got: object, expected: object, comparison: dict) -> bool:
     if mode == "unordered":
         ordered, levels = comparison.get("ordered", 0), comparison["levels"]
         return _equal(_sorted(got, ordered, levels), _sorted(expected, ordered, levels), 0)
-    return _equal(got, expected, comparison["tolerance"] if mode == "float" else 0)
+    return _equal(
+        got,
+        expected,
+        comparison["tolerance"] if mode == "float" else 0,
+        comparison.get("relative", False),
+    )
+
+
+_STATED_TOLERANCE = re.compile(r"10\s*\^?\s*\{?-\s*\d|\d\s*e-\d|within\s+\d*\.\d+", re.I)
+
+
+def stated_tolerance(statement: str) -> bool:
+    """Whether the statement gives the error its float answers may have (`within 10^-5`)."""
+    return bool(_STATED_TOLERANCE.search(statement))
+
+
+def with_tolerance_kind(comparison: dict, statement: str) -> dict:
+    """A float comparison whose statement states no tolerance is relative; others as they are."""
+    if comparison["mode"] == "float" and not stated_tolerance(statement):
+        return comparison | {"relative": True}
+    return comparison
 
 
 def lenient(returns: str) -> dict:
