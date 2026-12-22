@@ -68,7 +68,9 @@ require("whlah").setup({
 | `:Whlah stats` | Opens the statistics tab |
 | `:Whlah show`, `clean`, `fetch`, `completions` | Passed to the binary; its output is shown as a notification |
 
-Closing the problem tab saves the answer. The plugin writes the answer file before `close`, `save` and `test`; if that write fails it shows an error and stops, and the answer buffer is never deleted while it has unsaved changes. Runs use Docker unless you pass `--local`.
+Closing the problem tab saves the answer. The plugin writes the answer file before `close`, `save`, `test` and `lang`; if that write fails it shows an error and stops, and the answer buffer is never deleted while it has unsaved changes. Runs use Docker unless you pass `--local`.
+
+A verdict opens in the tab of its problem. If another tab is in front when the test ends, you keep the focus: a notification tells the verdict, and its windows open when you go back to the problem. `:Whlah close` is refused while a test runs, and when `whlah close` fails the tab and the answer stay open. In the diff of a Wrong Answer, long values are shortened to the part around the first difference, whose index the verdict gives.
 
 ## Keymaps
 
@@ -144,4 +146,4 @@ The exact figures depend on your data; the layout is drawn with highlight groups
 
 ## Tests
 
-From this folder: `nvim --headless -u NONE -l tests/run.lua`.
+From this folder: `nvim --headless -u NONE -l tests/run.lua`. The tests that drive the real `whlah` are skipped, with a `SKIP` line, unless `WHLAH_TEST_BINARY` holds the path of a built binary: run `cargo build` in `cli/`, then add `WHLAH_TEST_BINARY=../../cli/target/debug/whlah` in front of the command (they need `python3`).

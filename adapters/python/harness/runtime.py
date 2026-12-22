@@ -168,9 +168,13 @@ def whlah_plain_json(value):
     if isinstance(value, int):
         return str(int(value))
     if isinstance(value, float):
-        return repr(value) if math.isfinite(value) else "null"
+        if math.isfinite(value):
+            return repr(value)
+        # Not valid JSON: named in a string, which no float expected output equals.
+        return '"NaN"' if math.isnan(value) else ('"Infinity"' if value > 0 else '"-Infinity"')
     if isinstance(value, str):
-        return json.dumps(value)
+        # A lone surrogate has no UTF-8 form: it becomes U+FFFD, which is never expected.
+        return json.dumps(value.encode("utf-8", "surrogatepass").decode("utf-8", "replace"))
     if isinstance(value, (list, tuple)):
         return "[" + ",".join(whlah_plain_json(v) for v in value) + "]"
     raise ValueError(f"cannot turn a {type(value).__name__} into JSON: {value!r}")
@@ -374,7 +378,7 @@ def whlah_main(spec):
             else:
                 raise WhlahBadTests("usage: whlah_main.py (--compile OUT | TESTS)")
         except WhlahBadTests as e:
-            sys.stderr.write(f"whlah: {e}\n")
+            sys.stderr.write(f"whlah: {e}\nwhlah-harness-failure\n")
             status[0] = 111
 
     # Recursive answers on deep lists and trees need more than the default stack.

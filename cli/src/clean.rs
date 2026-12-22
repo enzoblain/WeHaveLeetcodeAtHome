@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
+use crate::docker;
 use crate::home;
 use crate::output;
 
@@ -111,7 +112,25 @@ fn user_home() -> Option<PathBuf> {
 pub fn clean(data: bool) -> Result<(), String> {
     let home = home::home()?;
     clean_in(&home, user_home().as_deref(), data)?;
-    output::print(&format!("cleaned {}\n", home.display()))
+    output::print(&format!("cleaned {}\n", home.display()))?;
+    clean_images()
+}
+
+/// Lists and removes the Docker images whlah built, old versions included. Without a
+/// reachable Docker there is nothing to remove: that is a note, not a failure.
+fn clean_images() -> Result<(), String> {
+    let images = match docker::whlah_images() {
+        Ok(images) => images,
+        Err(e) => return output::print(&format!("no Docker images removed ({e})\n")),
+    };
+    if images.is_empty() {
+        return output::print("no whlah Docker image to remove\n");
+    }
+    for image in &images {
+        output::print(&format!("removing image {image}\n"))?;
+    }
+    let removed = docker::remove_images(&images)?;
+    output::print(&format!("removed {removed} Docker image(s)\n"))
 }
 
 /// True when the line typed by the user is the confirmation word.

@@ -4,7 +4,7 @@ How a neutral signature becomes Odin. The translation is done by the CLI (`cli/s
 
 ## Files
 
-`whlah open <n>` writes one file in the current folder, named after the problem folder: `0001-two-sum.odin`. It holds no `main` procedure and needs no other file. `whlah test <n>` copies it into a hidden build folder (`~/.whlah/build/<n>/`) next to the generated harness, which provides `main`.
+`whlah open <n>` writes one file in the current folder, named after the problem folder: `0001-two-sum.odin`. It holds no `main` procedure and needs no other file. `whlah test <n>` copies it into a hidden build folder (in `~/.whlah/build/`) next to the generated harness, which provides `main`.
 
 - **Package**: every file is in `package solution`.
 - **Harness names**: everything the harness declares starts with `whlah_` (or is `main`), so it never clashes with the answer.
@@ -89,7 +89,7 @@ The built program takes the path of `tests.json` as its only argument and prints
 {"test":0,"output":[0,1],"ns":1200,"kb":3480}
 ```
 
-`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory of that test alone (`VmHWM`, reset before each test), present only on Linux, so inside the container. Each test runs in its own memory region, a TLSF heap over a mapping unmapped afterwards: memory freed during a test is reused, as with the default heap, and memory a solution leaks in one test does not count in the next. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 111 (reserved: the CLI reads it as a harness failure) and a message on stderr; a crash in the solution kills it, and the lines already printed stay valid.
+`output` is the return value, the modified parameter for in-place problems, or one entry per operation for design problems (`null` for the constructor and `void` methods); `ns` is the time spent in the solution; `kb` is the peak resident memory of that test alone (`VmHWM`, reset before each test), present only on Linux, so inside the container. Each test runs in its own memory region, a TLSF heap over a mapping unmapped afterwards: memory freed during a test is reused, as with the default heap, and memory a solution leaks in one test does not count in the next. Outputs are not compared here: the CLI does it. A malformed tests file or an unknown operation stops the program with status 111 after a message and the line `whlah-harness-failure` on stderr (the CLI reads both as a harness failure; an answer exiting with 111 by itself gets a Runtime Error). A float that is NaN or infinite is written as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, and text that is not valid UTF-8 has U+FFFD in place of its bad bytes: neither can equal an expected output, so both are a Wrong Answer showing what came back; a crash in the solution kills it, and the lines already printed stay valid.
 
 The answer may print for debugging. Before the first test, `whlah_load` keeps a copy of the standard output for the result lines and points file descriptor 1 at stderr, so whatever the answer prints (`fmt.println`, libc `printf`) goes to stderr and never mixes with the results. The CLI keeps the last 64 KB of stderr and shows it only with a Runtime Error, where it comes before the crash message; with any other verdict it is dropped.
 
@@ -97,7 +97,7 @@ The answer may print for debugging. Before the first test, `whlah_load` keeps a 
 
 ## Running in Docker
 
-`whlah test <n>` (`cli/src/runner.rs`, `cli/src/docker.rs`) rebuilds `~/.whlah/build/<n>/` on every run:
+`whlah test <n>` (`cli/src/runner.rs`, `cli/src/docker.rs`) makes a new folder `~/.whlah/build/<n>-<pid>-<count>/` for every run and removes it at the end:
 
 ```
 src/0001-two-sum.odin   copy of the answer     src/runtime.odin, src/main.odin   the harness
@@ -107,7 +107,7 @@ out/harness             compiled program       tests.json                       
 The user's folder is never written to. Two containers are started from the image described by `adapters/odin/Dockerfile` (Debian pinned by digest, clang and the Odin release pinned in CI, checked against its SHA-256; the CLI builds it on first use, tagged with a hash of the Dockerfile):
 
 - **compile**: `src/` mounted read-only, `out/` writable, no network, 2 GB, 2 CPUs; a failure is a *Compile Error* and shows the compiler's messages.
-- **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap (`--memory-swap` equals `--memory`; the compile container sets it too). Host paths are bound with `--mount`, so a folder name with a colon works.
+- **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap (`--memory-swap` equals `--memory`; the compile container sets it too). Host paths are bound with `-v`, or with `--mount` when they hold a colon, which `-v` cannot take.
 
 A test gets the `limits` of `problem.json`, calibrated by the pipeline (a problem without them gets 1000 ms and 256 MB). The first failing test decides the verdict:
 
@@ -115,7 +115,7 @@ A test gets the `limits` of `problem.json`, calibrated by the pipeline (a proble
 |---|---|
 | Wrong Answer | the output differs under the problem's comparison mode; shows input, expected and got |
 | Time Limit Exceeded | the harness reports more than `limits.timeMs` for a test, or no result arrives within the limit plus 1 s (the container is killed) |
-| Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (status 137 and Docker reports it was OOM-killed: any other SIGKILL is a Runtime Error) |
+| Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (the cgroup counted an OOM kill: any other SIGKILL is a Runtime Error) |
 | Runtime Error | the program crashes (failed bounds check, assertion, stack overflow) or stops early; shows its message |
 | Compile Error | the answer does not compile |
 | Not judged | the problem's `checker` comparison mode has no built-in checker; the code is still saved and recorded, and `list` / `random` hide such problems unless `--all` |

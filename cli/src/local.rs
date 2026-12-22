@@ -9,7 +9,6 @@
 //! size the kernel recorded for the program is checked once it exits, so a short burst
 //! the samples missed still gets Memory Limit Exceeded.
 
-use std::io::{BufRead, BufReader};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -17,11 +16,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::interrupt;
 use crate::language::{self, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    build_language, compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend,
-    Compiled, End, Run,
+    build_language, compile_timeout_message, exit_code, forward_lines, read_stderr, spawn_piped,
+    wait_bounded, Backend, Compiled, End, Run,
 };
 
 /// Extra time given to a test beyond its limit, for the scheduler and the harness output.
@@ -184,8 +184,8 @@ impl Backend for Local {
             // Its own process group, so the timeout also stops what the compiler started
             // (the linker, for one).
             .process_group(0);
-        let child =
-            spawn_piped(&mut cmd).map_err(|e| format!("cannot run `{}`: {e}", command[0]))?;
+        let (child, _watch) =
+            spawn_piped(&mut cmd, true).map_err(|e| format!("cannot run `{}`: {e}", command[0]))?;
         let group = child.id() as i32;
         let Some(out) = wait_bounded(child, timeout, |_| {
             // SAFETY: plain system call; a negative pid signals the whole group.
@@ -234,22 +234,15 @@ fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, 
             Ok(())
         });
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot run the program: {e}"))?;
+    let (mut child, _watch) =
+        interrupt::spawn(&mut cmd, true).map_err(|e| format!("cannot run the program: {e}"))?;
     let pid = child.id();
     let group = pid as i32;
     let stderr = child.stderr.take().ok_or("no stderr from the program")?;
     let stderr_reader = thread::spawn(move || read_stderr(stderr));
     let stdout = child.stdout.take().ok_or("no stdout from the program")?;
     let (sender, receiver) = mpsc::channel();
-    let stdout_reader = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    let stdout_reader = thread::spawn(move || forward_lines(stdout, sender));
     // Reaps the program and kills what it left behind, which closes the pipes.
     let waiter = thread::spawn(move || {
         let result = wait_with_peak(pid);
@@ -302,7 +295,7 @@ fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, 
         Some(end) => end,
         None if status.success() => End::Finished,
         None => End::Crashed {
-            code: status.code(),
+            code: exit_code(status),
             stderr,
         },
     };
@@ -400,6 +393,46 @@ mod tests {
             CPU_SLACK_SECONDS
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What `supervise` makes of a shell script that ends in some way.
+    fn supervised(script: &str) -> Run {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        let limits = Limits {
+            time_ms: 2000,
+            memory_mb: 512,
+        };
+        supervise(cmd, limits, 30).unwrap()
+    }
+
+    #[test]
+    fn a_signal_is_named_as_docker_names_it() {
+        // 128 plus the signal, the status a container gives: SIGABRT, SIGSEGV, SIGFPE.
+        for (signal, code) in [("ABRT", 134), ("SEGV", 139), ("FPE", 136)] {
+            let End::Crashed { code: got, .. } = supervised(&format!("kill -{signal} $$")).end
+            else {
+                panic!("{signal} did not crash");
+            };
+            assert_eq!(got, Some(code), "{signal}");
+        }
+    }
+
+    #[test]
+    fn an_answer_choosing_a_reserved_status_is_a_crash_with_that_status() {
+        for code in [111, 125, 126, 127] {
+            let End::Crashed { code: got, .. } = supervised(&format!("exit {code}")).end else {
+                panic!("exit {code} did not crash");
+            };
+            assert_eq!(got, Some(code));
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_does_not_cut_the_results() {
+        let run = supervised(r"printf 'a\377\n{}\n'");
+        assert_eq!(run.lines.len(), 2, "{run:?}");
+        assert!(run.lines[0].contains('\u{FFFD}'));
     }
 
     #[test]

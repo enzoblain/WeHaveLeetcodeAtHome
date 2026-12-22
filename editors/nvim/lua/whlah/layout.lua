@@ -22,7 +22,11 @@ M.extension = extension
 ---@field answer_win integer
 ---@field data table the `show --json` object
 ---@field hints boolean
----@field closed boolean
+---@field closed boolean the layout is gone
+---@field closing boolean|nil `whlah close` is running
+---@field judging boolean|nil a test is running
+---@field verdict string|nil last verdict
+---@field pending table|nil verdict to show when the user returns to the tab
 
 ---@type table<integer, whlah.Session> by tab handle
 local sessions = {}
@@ -133,8 +137,10 @@ local function make_statement(data)
   return buf
 end
 
+--- The session of the current tab; none while it closes, so that no command recreates the file.
 local function current_session()
-  return sessions[vim.api.nvim_get_current_tabpage()]
+  local s = sessions[vim.api.nvim_get_current_tabpage()]
+  return s and not s.closing and s or nil
 end
 
 --- The problem session of the current tab, if the layout is open there.
@@ -157,7 +163,7 @@ end
 ---@return whlah.Session|nil
 function M.session_of_buffer(buf)
   for _, s in pairs(sessions) do
-    if vim.api.nvim_win_is_valid(s.answer_win) and vim.api.nvim_win_get_buf(s.answer_win) == buf then
+    if not s.closing and vim.api.nvim_win_is_valid(s.answer_win) and vim.api.nvim_win_get_buf(s.answer_win) == buf then
       return s
     end
   end
@@ -190,9 +196,10 @@ function M.write_answer(s)
 end
 
 --- Save the answer of a session (writes the buffer first: `whlah save` reads the file).
+---@return boolean started false when the write failed: the caller must stop
 local function save(s, done)
   if not M.write_answer(s) then
-    return
+    return false
   end
   local args = { "save", tostring(s.id) }
   if s.lang then
@@ -206,6 +213,7 @@ local function save(s, done)
       done(res)
     end
   end, s.dir)
+  return true
 end
 
 --- Save the answer of a session on request (`:Whlah save`).
@@ -216,18 +224,23 @@ function M.save(s, done)
 end
 
 --- Close a session: `whlah close` saves the answer and removes its file, then the tab goes.
+--- Refused while a test runs (its verdict would be lost); when `whlah close` fails the tab stays.
 ---@param s whlah.Session
 function M.close(s)
-  if s.closed then
+  if s.closed or s.closing then
     return
   end
+  if s.judging then
+    return warn("a test is running: close the problem after its verdict")
+  end
+  -- Mark it first: the write would otherwise start a test (`test_on_save`), and the tab's
+  -- WinClosed handler would save, and so recreate the file.
+  s.closing = true
   -- A failed write leaves everything open: the unsaved changes must not be lost.
   if not M.write_answer(s) then
+    s.closing = nil
     return
   end
-  -- Mark it first: the tab's WinClosed handler would otherwise save, and so recreate the file.
-  s.closed = true
-  sessions[s.tab] = nil
   local path = find_answer(s.dir, s.id, s.slug, s.lang)
   local buf = path and vim.fn.bufnr(path) or -1
   local args = { "close", tostring(s.id) }
@@ -235,10 +248,20 @@ function M.close(s)
     vim.list_extend(args, { "--lang", s.lang })
   end
   cli.run(args, function(res)
+    s.closing = nil
     if res.code ~= 0 then
       warn("close failed: " .. vim.trim(res.stderr ~= "" and res.stderr or res.stdout))
+      if vim.api.nvim_win_is_valid(s.statement_win) and vim.api.nvim_win_is_valid(s.answer_win) then
+        return
+      end
     end
+    s.closed = true
+    sessions[s.tab] = nil
     pcall(vim.api.nvim_del_augroup_by_name, "whlah_tab_" .. s.tab)
+    if res.code ~= 0 then
+      -- the user closed a window meanwhile: the layout is over, but its buffer and file stay
+      return
+    end
     if vim.api.nvim_tabpage_is_valid(s.tab) then
       if #vim.api.nvim_list_tabpages() > 1 then
         vim.cmd("tabclose! " .. vim.api.nvim_tabpage_get_number(s.tab))
@@ -292,7 +315,7 @@ local function build(data, lang, dir, path)
   local group = vim.api.nvim_create_augroup("whlah_tab_" .. tab, { clear = true })
   local function on_close(ev)
     local w = tonumber(ev.match)
-    if s.closed or (w ~= s.statement_win and w ~= s.answer_win) then
+    if s.closed or s.closing or (w ~= s.statement_win and w ~= s.answer_win) then
       return
     end
     s.closed = true
@@ -387,7 +410,10 @@ function M.switch(lang)
   if lang == s.lang then
     return
   end
-  save(s)
+  -- A failed write is already reported; switching would hide the unsaved answer.
+  if not save(s) then
+    return
+  end
   cli.run({ "open", tostring(s.id), "--lang", lang }, function(res)
     if res.code ~= 0 then
       return warn(vim.trim(res.stderr ~= "" and res.stderr or res.stdout))

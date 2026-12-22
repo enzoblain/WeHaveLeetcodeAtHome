@@ -5,18 +5,18 @@
 //! the tests get the program and `tests.json` read-only, with memory, CPU and process
 //! limits, so a hungry or looping answer only ever harms its own container.
 
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::interrupt;
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    build_language, compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend,
-    Compiled, End, Run,
+    build_language, compile_timeout_message, forward_lines, read_stderr, spawn_piped, wait_bounded,
+    Backend, Compiled, End, Run,
 };
 
 /// The Dockerfile of the default language's image.
@@ -55,6 +55,66 @@ fn image_tag_of(language: &Language, adapter: &Adapter) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("whlah-{}:{hash:012x}", language.id)
+}
+
+/// True when `reference` (`repository:tag`) names an image whlah built: a repository
+/// `whlah-<language id>` and a tag of 12 to 16 lowercase hexadecimal digits, the shape of
+/// [`image_tag_of`]. Any other image, whatever its name, is not ours.
+pub fn is_whlah_image(reference: &str) -> bool {
+    let Some((repository, tag)) = reference.split_once(':') else {
+        return false;
+    };
+    let ours = repository
+        .strip_prefix("whlah-")
+        .is_some_and(|id| language::by_id(id).is_some());
+    ours && (12..=16).contains(&tag.len())
+        && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The references of the images whlah built that Docker holds.
+pub fn whlah_images() -> Result<Vec<String>, String> {
+    let out = docker(&["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"])
+        .output()
+        .map_err(|e| format!("cannot run `docker`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot list the Docker images:\n{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut images: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| is_whlah_image(l.trim()))
+        .map(|l| l.trim().to_string())
+        .collect();
+    images.sort();
+    images.dedup();
+    Ok(images)
+}
+
+/// Removes the given images, which must be whlah's own; returns how many went. One that
+/// cannot go (a container uses it) does not keep the others.
+pub fn remove_images(images: &[String]) -> Result<usize, String> {
+    let mut removed = 0;
+    let mut failures = Vec::new();
+    for image in images.iter().filter(|i| is_whlah_image(i)) {
+        let out = docker(&["image", "rm", image])
+            .output()
+            .map_err(|e| format!("cannot run `docker`: {e}"))?;
+        if out.status.success() {
+            removed += 1;
+        } else {
+            failures.push(format!(
+                "cannot remove the Docker image {image}:\n{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(removed)
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 /// The language a build folder was assembled for, its adapter and its image tag.
@@ -223,7 +283,9 @@ impl Backend for Docker {
         .map(String::from);
         let mut cmd = Command::new("docker");
         cmd.args(with_command(args.to_vec(), command));
-        let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `docker`: {e}"))?;
+        let _watch = interrupt::watch_container(&name);
+        let (child, _client) =
+            spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
         let Some(result) = wait_bounded(child, timeout, |_| {
             // Killing the client alone would leave the container compiling.
             let _ = docker(&["kill", &name])
@@ -247,8 +309,14 @@ impl Backend for Docker {
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
         let (adapter, tag) = image_of(build)?;
-        let command = (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json"));
         let name = container_name();
+        let marker = format!("whlah-oom:{name}");
+        let ran_marker = format!("whlah-ran:{name}");
+        let command = watched(
+            &marker,
+            &ran_marker,
+            (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json")),
+        );
         let memory = format!("{}m", limits.memory_mb);
         let (out_flag, out) = bind(&build.join("out"), "/work/out", true);
         let (tests_flag, tests) = bind(&build.join("tests.json"), "/work/tests.json", true);
@@ -285,25 +353,17 @@ impl Backend for Docker {
             &tag,
         ]
         .map(String::from);
-        let mut child = Command::new("docker")
-            .args(with_command(args.to_vec(), command))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run `docker`: {e}"))?;
+        let _watch = interrupt::watch_container(&name);
+        let mut cmd = Command::new("docker");
+        cmd.args(with_command(args.to_vec(), command));
+        let (mut child, _client) =
+            spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
 
         let stderr = child.stderr.take().ok_or("no stderr from docker")?;
         let stderr_reader = thread::spawn(move || read_stderr(stderr));
         let stdout = child.stdout.take().ok_or("no stdout from docker")?;
         let (sender, receiver) = mpsc::channel();
-        let stdout_reader = thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
+        let stdout_reader = thread::spawn(move || forward_lines(stdout, sender));
 
         let per_test = Duration::from_millis(limits.time_ms) + GRACE;
         let mut lines = Vec::new();
@@ -335,7 +395,9 @@ impl Backend for Docker {
         let stderr = stderr_reader.join().unwrap_or_default();
 
         // The container is kept (no `--rm`) so Docker can say whether it was OOM-killed.
-        let oom_killed = status.code() == Some(137) && was_oom_killed(&name);
+        let (stderr, marked) = take_marker(&stderr, &marker);
+        let (stderr, ran) = take_marker(&stderr, &ran_marker);
+        let oom_killed = marked || (status.code() == Some(137) && was_oom_killed(&name));
         let _ = docker(&["rm", "-f", &name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -346,7 +408,9 @@ impl Backend for Docker {
         } else {
             match status.code() {
                 Some(0) => End::Finished,
-                Some(125..=127) => {
+                // Docker's own failures (no image, no command) never reach the wrapper, which
+                // marks every other end with these statuses: the answer chose them.
+                Some(125..=127) if !ran => {
                     return Err(format!("docker failed to start the tests:\n{stderr}"))
                 }
                 code => killed_end(code, oom_killed, &stderr),
@@ -356,7 +420,66 @@ impl Backend for Docker {
     }
 }
 
-/// Whether Docker recorded that the kernel killed the stopped container for its memory.
+/// Runs `command` under a shell that reports an OOM kill itself. Docker's `State.OOMKilled`
+/// is set when the daemon handles the OOM event, which can come after the exit (cgroup v2) or
+/// never, so it is no reliable signal. The cgroup's own `oom_kill` counter, read from inside
+/// the container right after the program died of SIGKILL, is: a kill from outside leaves it
+/// at zero. The wrapper keeps the program's exit status and, on an OOM kill, writes `marker`
+/// (a per-run token, so no exit status or output of the answer can imitate it) on its own
+/// line at the very end of stderr, where the cap on what is kept cannot cut it.
+///
+/// Exit statuses 125 to 127 are also Docker's for a container it could not start, so the
+/// wrapper writes `ran_marker` the same way when the program itself ended with one of them,
+/// and stops with 127 and no marker when the program is not there to run (a broken image).
+fn watched(marker: &str, ran_marker: &str, command: Vec<String>) -> Vec<String> {
+    const SCRIPT: &str = r#"m=$1; r=$2; shift 2
+command -v "$1" >/dev/null 2>&1 || { echo "cannot find $1" >&2; exit 127; }
+"$@"; c=$?
+if [ "$c" -eq 137 ] && cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | grep -Eq '^oom_kill [1-9]'; then printf '\n%s\n' "$m" >&2; fi
+if [ "$c" -ge 125 ] && [ "$c" -le 127 ]; then printf '\n%s\n' "$r" >&2; fi
+exit "$c""#;
+    let mut wrapped: Vec<String> = ["sh", "-c", SCRIPT, "sh", marker, ran_marker]
+        .map(String::from)
+        .to_vec();
+    wrapped.extend(command);
+    wrapped
+}
+
+/// Takes the OOM `marker` line of [`watched`] out of `stderr`; says whether it was there.
+fn take_marker(stderr: &str, marker: &str) -> (String, bool) {
+    let Some(at) = stderr.rfind(marker) else {
+        return (stderr.to_string(), false);
+    };
+    let start = stderr[..at]
+        .strip_suffix('\n')
+        .map_or(at, |head| head.len());
+    let end = (at + marker.len() + 1).min(stderr.len());
+    (format!("{}{}", &stderr[..start], &stderr[end..]), true)
+}
+
+/// Takes the last line out of `stderr` when it is only what the shell of [`watched`] says of a
+/// program killed by the signal of `code`: the runner names that signal better, and in the
+/// same words as with `--local`.
+fn without_shell_words(code: Option<i32>, stderr: &str) -> String {
+    let words = match code {
+        Some(132) => "Illegal instruction",
+        Some(133) => "Trace/breakpoint trap",
+        Some(134) => "Aborted",
+        Some(135) => "Bus error",
+        Some(136) => "Floating point exception",
+        Some(139) => "Segmentation fault",
+        _ => return stderr.to_string(),
+    };
+    let text = stderr.trim_end();
+    let text = text.strip_suffix(" (core dumped)").unwrap_or(text);
+    match text.strip_suffix(words) {
+        Some(head) if head.is_empty() || head.ends_with('\n') => head.to_string(),
+        _ => stderr.to_string(),
+    }
+}
+
+/// Whether Docker recorded that the kernel killed the stopped container for its memory: a
+/// second opinion for when the wrapper itself was the process killed.
 fn was_oom_killed(name: &str) -> bool {
     docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
         .stderr(Stdio::null())
@@ -372,7 +495,7 @@ fn killed_end(code: Option<i32>, oom_killed: bool, stderr: &str) -> End {
     } else {
         End::Crashed {
             code,
-            stderr: stderr.to_string(),
+            stderr: without_shell_words(code, stderr),
         }
     }
 }
@@ -389,6 +512,26 @@ fn container_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_whlah_tags_are_whlah_images() {
+        assert!(is_whlah_image(&image_tag()));
+        assert!(is_whlah_image("whlah-python:0123456789ab"));
+        for other in [
+            "whlah-python:latest",
+            "whlah-python:0123456789AB",
+            "whlah-python:0123456789a",
+            "whlah-python:0123456789abcdef0",
+            "whlah-ruby:0123456789ab",
+            "whlah-:0123456789ab",
+            "python:0123456789ab",
+            "me/whlah-python:0123456789ab",
+            "whlah-python",
+            "<none>:<none>",
+        ] {
+            assert!(!is_whlah_image(other), "{other} taken for ours");
+        }
+    }
 
     #[test]
     fn the_image_tag_follows_the_dockerfile() {
@@ -454,5 +597,73 @@ mod tests {
                 stderr: "x".into()
             }
         );
+    }
+
+    #[test]
+    fn the_oom_marker_is_taken_out_of_stderr() {
+        assert_eq!(take_marker("a\nM\n", "M"), ("a".to_string(), true));
+        assert_eq!(take_marker("M\n", "M"), (String::new(), true));
+        assert_eq!(take_marker("a\nb", "M"), ("a\nb".to_string(), false));
+    }
+
+    /// Runs the wrapper of [`watched`] on this machine: its status and stderr.
+    fn wrapped(command: &[&str]) -> (Option<i32>, String) {
+        let command = command.iter().map(|part| part.to_string()).collect();
+        let args = watched("oom-marker", "ran-marker", command);
+        let out = Command::new(&args[0]).args(&args[1..]).output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn an_answer_choosing_a_status_of_docker_is_told_apart_from_docker() {
+        for code in ["125", "126", "127"] {
+            let (status, stderr) = wrapped(&["sh", "-c", &format!("exit {code}")]);
+            assert_eq!(status, code.parse().ok());
+            assert!(stderr.contains("ran-marker"), "{code}: {stderr}");
+        }
+        let (status, stderr) = wrapped(&["sh", "-c", "exit 3"]);
+        assert_eq!((status, stderr.as_str()), (Some(3), ""));
+    }
+
+    #[test]
+    fn a_killed_program_keeps_its_own_words_but_not_the_shells() {
+        let kept = |code, text| without_shell_words(Some(code), text);
+        assert_eq!(kept(139, "Segmentation fault\n"), "");
+        assert_eq!(
+            kept(139, "mine\nSegmentation fault (core dumped)\n"),
+            "mine\n"
+        );
+        assert_eq!(kept(136, "Floating point exception\n"), "");
+        assert_eq!(kept(1, "Segmentation fault\n"), "Segmentation fault\n");
+        assert_eq!(kept(134, "my Aborted\n"), "my Aborted\n");
+    }
+
+    #[test]
+    fn a_program_missing_from_the_image_is_a_failure_of_ours_not_an_answer() {
+        let (status, stderr) = wrapped(&["whlah-no-such-program"]);
+        assert_eq!(status, Some(127));
+        assert!(
+            stderr.contains("cannot find whlah-no-such-program"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("ran-marker"));
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn a_container_killed_from_outside_is_not_oom_killed() {
+        let name = container_name();
+        let started = docker(&["run", "-d", "--name", &name, "busybox", "sleep", "60"])
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "cannot start the container");
+        let _ = docker(&["kill", &name]).output();
+        let _ = docker(&["wait", &name]).output();
+        let oom = was_oom_killed(&name);
+        let _ = docker(&["rm", "-f", &name]).output();
+        assert!(!oom);
     }
 }
