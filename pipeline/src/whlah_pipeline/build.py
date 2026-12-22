@@ -10,6 +10,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from .bounds import drop_outside
 from .categories import categorize
 from .comparison import detect
 from .constraints import GUARANTEE, Validator, build_validator
@@ -70,6 +71,7 @@ class Report:
         lines = self.constraint_lines - skipped
         return round((self.constraint_lines_unread - skipped) / lines, 4) if lines else 0.0
 
+    outside_promises: list[dict] = field(default_factory=list)
     uniqueness_dropped: list[dict] = field(default_factory=list)
     uniqueness_unchecked: list[dict] = field(default_factory=list)
     constant_output: list[dict] = field(default_factory=list)
@@ -110,6 +112,10 @@ class Report:
                     kind: {"count": len(lines), "lines": lines}
                     for kind, lines in sorted(self.constraint_lines_by_kind.items())
                 },
+            },
+            "outsidePromises": {
+                "dropped": self.outside_promises,
+                "total": sum(p["count"] for p in self.outside_promises),
             },
             "uniqueness": {
                 "dropped": self.uniqueness_dropped,
@@ -302,6 +308,21 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
         )
 
 
+def _drop_outside_promises(report: Report, problem: dict, tests: dict, statement: str) -> None:
+    """Drop the generated tests whose expected output leaves the width the statement promises."""
+    kept, dropped = drop_outside(statement, tests["tests"])
+    if dropped:
+        tests["tests"] = kept
+        report.outside_promises.append(
+            {
+                "id": problem["id"],
+                "slug": problem["slug"],
+                "count": len(dropped),
+                "of": len(kept) + len(dropped),
+            }
+        )
+
+
 def _check_uniqueness(report: Report, record: dict, problem: dict, tests: dict) -> dict | None:
     """Drop the tests that break the statement's uniqueness promise (see uniqueness.py).
 
@@ -401,6 +422,7 @@ def _add_designs(
             )
             continue
         problem, tests = outcome.problem, outcome.tests
+        _drop_outside_promises(report, problem, tests, outcome.statement)
         report.titles_from_doocs += 1
         problem_validator.validate(problem)
         tests_validator.validate(tests)
@@ -478,6 +500,7 @@ def build(
                 )
                 continue
         _check_constraints(report, record, problem, tests)
+        _drop_outside_promises(report, problem, tests, record.get("problem_description", ""))
         forced = _check_uniqueness(report, record, problem, tests)
         if not tests["tests"]:
             report.unconvertible.append(

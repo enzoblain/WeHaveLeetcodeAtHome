@@ -61,7 +61,7 @@ pub enum Comparison {
         #[serde(default)]
         ordered: u32,
     },
-    /// Floats match within `tolerance * max(1, |expected|)`, the rest is exact.
+    /// Floats match within `tolerance` (absolute), the rest is exact.
     Float { tolerance: f64 },
     /// A checker built into the CLI judges the output.
     Checker { checker: String },

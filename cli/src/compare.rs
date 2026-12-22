@@ -64,12 +64,13 @@ fn canonical(value: &Value, ordered: u32, levels: u32) -> Value {
     }
 }
 
-/// Floats within `tolerance * max(1, |expected|)`; every other value exact.
+/// Floats within `tolerance` of the expected one, absolute as the statements give it; every
+/// other value exact.
 fn close(expected: &Value, actual: &Value, tolerance: f64) -> bool {
     match (expected, actual) {
         (Value::Number(e), Value::Number(a)) if e.is_f64() || a.is_f64() => {
             match (e.as_f64(), a.as_f64()) {
-                (Some(e), Some(a)) => (a - e).abs() <= tolerance * e.abs().max(1.0),
+                (Some(e), Some(a)) => (a - e).abs() <= tolerance,
                 _ => false,
             }
         }
@@ -224,12 +225,15 @@ mod tests {
     }
 
     #[test]
-    fn float_uses_a_relative_tolerance() {
+    fn float_uses_an_absolute_tolerance() {
         let p = problem(Comparison::Float { tolerance: 1e-5 }, false);
         assert!(matches(&p, &Value::Null, &json!(2.5), &json!(2.500001)).unwrap());
         assert!(!matches(&p, &Value::Null, &json!(2.5), &json!(2.51)).unwrap());
         assert!(matches(&p, &Value::Null, &json!([1.0, 2]), &json!([1.0000001, 2])).unwrap());
         assert!(!matches(&p, &Value::Null, &json!([1.0, 2]), &json!([1.0, 3])).unwrap());
+        // A rounded average is off by more than 10^-5 whatever the size of the answer.
+        assert!(!matches(&p, &Value::Null, &json!(2666.66667), &json!(2666.7)).unwrap());
+        assert!(!matches(&p, &Value::Null, &json!(2500.0), &json!(2500.0001)).unwrap());
     }
 
     #[test]

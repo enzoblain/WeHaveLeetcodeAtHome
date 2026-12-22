@@ -160,7 +160,7 @@
           }
         },
         {
-          "description": "Every float in the output matches when |actual - expected| <= tolerance * max(1, |expected|); everything else is exact.",
+          "description": "Every float in the output matches when |actual - expected| <= tolerance (absolute, as the statements give it); everything else is exact.",
           "type": "object",
           "additionalProperties": false,
           "required": ["mode", "tolerance"],

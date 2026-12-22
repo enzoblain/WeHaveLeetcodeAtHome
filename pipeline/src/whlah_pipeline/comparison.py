@@ -166,7 +166,7 @@ def _equal(a: object, b: object, tolerance: float) -> bool:
         if tolerance and (isinstance(a, float) or isinstance(b, float)):
             if not (math.isfinite(a) and math.isfinite(b)):
                 return a == b
-            return abs(a - b) <= tolerance * max(1.0, abs(b))
+            return abs(a - b) <= tolerance
         return a == b
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(_equal(x, y, tolerance) for x, y in zip(a, b, strict=True))

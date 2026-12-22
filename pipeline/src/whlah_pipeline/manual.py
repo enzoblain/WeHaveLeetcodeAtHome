@@ -802,6 +802,14 @@ PROMISES: dict[int, list[Clause]] = {
     888: [
         ("a fair swap exists", lambda i: _fair_swap_exists(i["aliceSizes"], i["bobSizes"])),
     ],
+    1844: [
+        (
+            "no shift goes past z",
+            lambda i: all(
+                ord(i["s"][k - 1]) + int(i["s"][k]) <= ord("z") for k in range(1, len(i["s"]), 2)
+            ),
+        ),
+    ],
     922: [
         (
             "half of nums is even",
