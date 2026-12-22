@@ -1564,11 +1564,12 @@ mod variants {
             [answer_name(file).as_str()],
             "{name} left files behind"
         );
-        assert!(fs::read_dir(home.join("build")).unwrap().any(|e| e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("1-")));
+        // Built in the home, and removed with the run.
+        assert_eq!(
+            fs::read_dir(home.join("build")).unwrap().count(),
+            0,
+            "{name} left its build folder"
+        );
         assert!(
             home.join("history/1/runs.jsonl").is_file(),
             "{name} was not recorded"
