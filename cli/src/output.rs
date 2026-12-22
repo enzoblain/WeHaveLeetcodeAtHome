@@ -20,6 +20,16 @@ pub fn print(text: &str) -> Result<(), String> {
     write_text(&mut io::stdout().lock(), text)
 }
 
+/// Writes a line to standard error; a closed or broken standard error is ignored, where
+/// `eprintln!` would panic (`whlah test 1 2>&-`).
+pub fn warn(line: &str) {
+    write_line_ignoring_errors(&mut io::stderr().lock(), line);
+}
+
+fn write_line_ignoring_errors(out: &mut impl Write, line: &str) {
+    let _ = writeln!(out, "{line}");
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -45,6 +55,12 @@ pub mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_failing_standard_error_does_not_panic() {
+        write_line_ignoring_errors(&mut Full, "warning");
+        write_line_ignoring_errors(&mut ClosedPipe, "warning");
     }
 
     #[test]

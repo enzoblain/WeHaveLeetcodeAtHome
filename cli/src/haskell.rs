@@ -617,6 +617,34 @@ mod tests {
         assert!(text.contains("  measure (return (A.twoSum a0 a1))\n"));
     }
 
+    #[test]
+    fn an_answer_without_the_module_header_gets_a_clear_message() {
+        let base =
+            std::env::temp_dir().join(format!("whlah-haskell-header-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        for (name, text) in STATIC_FILES {
+            fs::write(base.join(name), text).unwrap();
+        }
+        fs::write(
+            base.join("0001-two-sum.hs"),
+            "twoSum :: [Int] -> Int -> [Int]\ntwoSum _ _ = []\n",
+        )
+        .unwrap();
+        let command = compile(&base, &base.join("out"), false);
+        let result = Command::new(&command[0])
+            .args(&command[1..])
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&base);
+        assert!(!result.status.success());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("must start with `module Solution where`"),
+            "{stderr}"
+        );
+    }
+
     /// Writes the starter and the harness of a problem in a fresh folder and builds them
     /// with the local compiler.
     pub fn haskell_check(tag: &str, problem: &Problem, file: &str) -> Result<(), String> {

@@ -54,10 +54,13 @@ impl Filters {
                 .as_deref()
                 .is_none_or(|d| normalize(d) == normalize(&entry.difficulty))
             && self.text.as_deref().is_none_or(|t| {
-                let t = t.trim().to_lowercase();
-                entry.title.to_lowercase().contains(&t)
-                    || entry.slug.to_lowercase().contains(&normalize(&t))
-                    || entry.id.to_string() == t
+                // Every word must match, wherever it sits: `sum two` finds Two Sum.
+                t.split_whitespace().all(|word| {
+                    let word = word.to_lowercase();
+                    entry.title.to_lowercase().contains(&word)
+                        || entry.slug.to_lowercase().contains(&normalize(&word))
+                        || entry.id.to_string() == word
+                })
             })
     }
 }
@@ -127,15 +130,17 @@ pub fn closest<'a>(wanted: &str, valid: &[&'a str]) -> Option<&'a str> {
     (cost(best) <= (wanted.chars().count() / 3).max(2)).then_some(*best)
 }
 
-/// Refuses a category the catalogue does not have, suggesting the closest one.
-fn check_category(problems: &[Entry], filters: &Filters) -> Result<(), String> {
-    let Some(wanted) = filters.category.as_deref() else {
+/// Refuses a category or a tag the catalogue does not have, suggesting the closest one.
+fn check_known(
+    kind: &str,
+    wanted: Option<&str>,
+    valid: Vec<&str>,
+    list_all: bool,
+) -> Result<(), String> {
+    let Some(wanted) = wanted else {
         return Ok(());
     };
-    let mut valid: Vec<&str> = problems
-        .iter()
-        .flat_map(|e| e.categories.iter().map(String::as_str))
-        .collect();
+    let mut valid = valid;
     valid.sort_unstable();
     valid.dedup();
     let wanted_name = alias(wanted);
@@ -145,10 +150,34 @@ fn check_category(problems: &[Entry], filters: &Filters) -> Result<(), String> {
     let hint = closest(&wanted_name, &valid)
         .map(|c| format!("; did you mean `{c}`?"))
         .unwrap_or_default();
-    Err(format!(
-        "unknown category `{wanted}`{hint}\nvalid categories: {}",
-        valid.join(", ")
-    ))
+    let all = if list_all {
+        format!("\nvalid categories: {}", valid.join(", "))
+    } else {
+        String::new()
+    };
+    Err(format!("unknown {kind} `{wanted}`{hint}{all}"))
+}
+
+/// Refuses a category or a tag the catalogue does not have.
+fn check_filters(problems: &[Entry], filters: &Filters) -> Result<(), String> {
+    check_known(
+        "category",
+        filters.category.as_deref(),
+        problems
+            .iter()
+            .flat_map(|e| e.categories.iter().map(String::as_str))
+            .collect(),
+        true,
+    )?;
+    check_known(
+        "tag",
+        filters.tag.as_deref(),
+        problems
+            .iter()
+            .flat_map(|e| e.tags.iter().map(String::as_str))
+            .collect(),
+        false,
+    )
 }
 
 /// Writes the lines to stdout; a closed pipe (`whlah list | head`) ends quietly instead of panicking.
@@ -176,7 +205,7 @@ fn write_lines(out: &mut impl Write, lines: impl Iterator<Item = String>) -> Res
 fn matching(filters: &Filters) -> Result<(Vec<Entry>, usize), String> {
     let data = home::data_dir()?;
     let index = index::load(&data)?;
-    check_category(&index.problems, filters)?;
+    check_filters(&index.problems, filters)?;
     let found = visible(&data, &index.problems, filters);
     if found.is_empty() {
         return Err("no problem matches these filters".to_string());
@@ -216,7 +245,7 @@ pub fn list(filters: &Filters, limit: Option<usize>, json: bool) -> Result<(), S
         ));
     }
     print_lines(found.iter().take(shown).map(line))?;
-    eprintln!("{}", count_line(shown, total));
+    crate::output::warn(&count_line(shown, total));
     Ok(())
 }
 
@@ -341,6 +370,28 @@ mod tests {
     }
 
     #[test]
+    fn every_word_of_the_text_matches_in_any_order() {
+        let f = |t: &str| Filters {
+            text: some(t),
+            ..Default::default()
+        };
+        assert_eq!(ids(&f("sum two")), [1]);
+        assert_eq!(ids(&f("rain  trapping")), [42]);
+        assert!(ids(&f("two water")).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_tag_suggests_the_closest() {
+        let f = Filters {
+            tag: some("hash-tabel"),
+            ..Default::default()
+        };
+        let err = check_filters(&sample(), &f).unwrap_err();
+        assert!(err.contains("unknown tag `hash-tabel`"), "{err}");
+        assert!(err.contains("did you mean `hash-table`?"), "{err}");
+    }
+
+    #[test]
     fn filters_by_category() {
         let f = Filters {
             category: some("hashing"),
@@ -424,14 +475,14 @@ mod tests {
             category: some("hashin"),
             ..Default::default()
         };
-        let err = check_category(&problems, &f).unwrap_err();
+        let err = check_filters(&problems, &f).unwrap_err();
         assert!(err.contains("did you mean `hashing`"), "{err}");
         assert!(err.contains("valid categories: arrays, dynamic-programming, hashing"));
         let ok = Filters {
             category: some("Dynamic Programming"),
             ..Default::default()
         };
-        assert!(check_category(&problems, &ok).is_ok());
+        assert!(check_filters(&problems, &ok).is_ok());
     }
 
     #[test]
@@ -440,7 +491,7 @@ mod tests {
             category: some("dp"),
             ..Default::default()
         };
-        assert!(check_category(&sample(), &f).is_ok());
+        assert!(check_filters(&sample(), &f).is_ok());
     }
 
     #[test]

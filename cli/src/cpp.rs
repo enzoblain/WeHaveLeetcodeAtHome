@@ -414,6 +414,11 @@ pub fn harness(problem: &Problem) -> Result<String, String> {
 \n\
 #include \"{answer}\"\n\
 \n\
+// An answer may `#define int long long`; the harness's own `int main` must not follow it.\n\
+#ifdef int\n\
+#undef int\n\
+#endif\n\
+\n\
 static whlah::Outcome whlah_case(const whlah::Json &input) {{\n\
 {body}}}\n\
 \n\
@@ -511,6 +516,15 @@ mod tests {
         assert!(text.contains("return whlah_solution.twoSum(a0, a1);"));
     }
 
+    #[test]
+    fn the_harness_survives_a_macro_that_redefines_int() {
+        let text = harness(&example("0001-two-sum")).unwrap();
+        let answer = text.find("#include \"0001-two-sum.cpp\"").unwrap();
+        let undef = text.find("#undef int").unwrap();
+        let main = text.find("int main(").unwrap();
+        assert!(answer < undef && undef < main);
+    }
+
     /// Writes the starter and the harness of a problem in a fresh folder and checks them
     /// with the local compiler (`-fsyntax-only`: everything but code generation).
     pub fn cpp_check(tag: &str, problem: &Problem, file: &str) -> Result<(), String> {
@@ -536,6 +550,31 @@ mod tests {
                 String::from_utf8_lossy(&result.stderr).trim()
             ))
         }
+    }
+
+    #[test]
+    #[ignore = "needs c++"]
+    fn an_answer_defining_int_as_long_long_compiles() {
+        let problem = example("0001-two-sum");
+        let base = std::env::temp_dir().join(format!("whlah-cpp-define-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let answer = format!("#define int long long\n{}", starter(&problem).unwrap());
+        fs::write(base.join("0001-two-sum.cpp"), answer).unwrap();
+        fs::write(base.join(RUNTIME_FILE), RUNTIME).unwrap();
+        fs::write(base.join(MAIN_FILE), harness(&problem).unwrap()).unwrap();
+        let mut command = compiler(&base, false);
+        command.push("-fsyntax-only".into());
+        let result = Command::new(&command[0])
+            .args(&command[1..])
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&base);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
 
     #[test]

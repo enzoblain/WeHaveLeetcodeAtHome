@@ -343,7 +343,7 @@ fn main() -> ExitCode {
                 // 3: the verdict was printed but could not be recorded.
                 Ok(code) => ExitCode::from(code),
                 Err(message) => {
-                    eprintln!("{}", style::error_line(&message));
+                    output::warn(&style::error_line(&message));
                     ExitCode::from(2)
                 }
             };
@@ -407,7 +407,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("{}", style::error_line(&message));
+            output::warn(&style::error_line(&message));
             ExitCode::from(2)
         }
     }

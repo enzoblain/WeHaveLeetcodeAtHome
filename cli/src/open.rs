@@ -178,17 +178,17 @@ pub fn run(n: u32, chosen: Option<&'static Language>) -> Result<(), String> {
             display_name(&path)
         )),
         Opened::Kept(path) => {
-            eprintln!(
+            crate::output::warn(&format!(
                 "whlah: {} already exists; left unchanged",
                 display_name(&path)
-            );
+            ));
             Ok(())
         }
         Opened::KeptDiffering(path) => {
-            eprintln!(
+            crate::output::warn(&format!(
                 "whlah: {} already exists and differs from your last save; left unchanged (the save is kept)",
                 display_name(&path)
-            );
+            ));
             Ok(())
         }
     }
