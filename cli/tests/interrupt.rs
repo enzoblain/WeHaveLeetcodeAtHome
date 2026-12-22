@@ -96,15 +96,21 @@ fn sigint_stops_a_local_run_and_leaves_no_process() {
     let (home, work) = setup("local-int");
     let mark = home.display().to_string();
     let pgrep = || {
+        output_of("pgrep", &["-f", &format!("{mark}.*tests.json")])
+            .split_whitespace()
+            .count()
+    };
+    // Whatever is left of this test's run, compile included.
+    let leftover = || {
         output_of("pgrep", &["-f", &mark])
             .split_whitespace()
             .count()
     };
     let child = start(&home, &work, true);
-    // The answer's own process runs with the build folder in its arguments.
+    // Only the run command has the tests file as an argument; the compile has `--compile`.
     assert!(wait_for(20, || pgrep() > 0), "the answer never started");
     assert_eq!(interrupt(child, 2), Some(130));
-    assert!(wait_for(5, || pgrep() == 0), "a process was left behind");
+    assert!(wait_for(5, || leftover() == 0), "a process was left behind");
     assert_not_recorded(&home);
     let _ = fs::remove_dir_all(&home);
 }
@@ -113,15 +119,21 @@ fn sigint_stops_a_local_run_and_leaves_no_process() {
 fn sigterm_ends_a_local_run_with_143() {
     let (home, work) = setup("local-term");
     let mark = home.display().to_string();
-    let count = || {
-        output_of("pgrep", &["-f", &mark])
+    let count = |pattern: &str| {
+        output_of("pgrep", &["-f", pattern])
             .split_whitespace()
             .count()
     };
     let child = start(&home, &work, true);
-    assert!(wait_for(20, || count() > 0), "the answer never started");
+    assert!(
+        wait_for(20, || count(&format!("{mark}.*tests.json")) > 0),
+        "the answer never started"
+    );
     assert_eq!(interrupt(child, 15), Some(143));
-    assert!(wait_for(5, || count() == 0), "a process was left behind");
+    assert!(
+        wait_for(5, || count(&mark) == 0),
+        "a process was left behind"
+    );
     assert_not_recorded(&home);
     let _ = fs::remove_dir_all(&home);
 }
@@ -133,10 +145,13 @@ fn sigint_removes_the_container_of_a_docker_run() {
     let child = start(&home, &work, false);
     let filter = format!("name=whlah-{}-", child.id());
     let containers = || output_of("docker", &["ps", "-aq", "--filter", &filter]);
-    assert!(
-        wait_for(180, || !containers().trim().is_empty()),
-        "the container never started"
-    );
+    // The compile container has `--compile` in its command, the run one the tests file.
+    let running = || {
+        containers()
+            .split_whitespace()
+            .any(|id| output_of("docker", &["top", id]).contains("tests.json"))
+    };
+    assert!(wait_for(180, running), "the answer never started");
     assert_eq!(interrupt(child, 2), Some(130));
     assert!(
         wait_for(15, || containers().trim().is_empty()),
@@ -148,7 +163,7 @@ fn sigint_removes_the_container_of_a_docker_run() {
 
 #[test]
 #[ignore = "needs Docker running"]
-fn a_signal_during_the_start_of_a_docker_run_leaves_no_container() {
+fn a_signal_during_the_compile_or_the_start_of_a_docker_run_leaves_no_container() {
     // Different delays land before, during and after the creation of the container.
     for (i, delay) in [30u64, 100, 200, 400].into_iter().enumerate() {
         let (home, work) = setup(&format!("docker-early-{i}"));
