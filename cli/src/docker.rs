@@ -247,8 +247,12 @@ impl Backend for Docker {
 
     fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
         let (adapter, tag) = image_of(build)?;
-        let command = (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json"));
         let name = container_name();
+        let marker = format!("whlah-oom:{name}");
+        let command = watched(
+            &marker,
+            (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json")),
+        );
         let memory = format!("{}m", limits.memory_mb);
         let (out_flag, out) = bind(&build.join("out"), "/work/out", true);
         let (tests_flag, tests) = bind(&build.join("tests.json"), "/work/tests.json", true);
@@ -335,7 +339,8 @@ impl Backend for Docker {
         let stderr = stderr_reader.join().unwrap_or_default();
 
         // The container is kept (no `--rm`) so Docker can say whether it was OOM-killed.
-        let oom_killed = status.code() == Some(137) && was_oom_killed(&name);
+        let (stderr, marked) = take_marker(&stderr, &marker);
+        let oom_killed = marked || (status.code() == Some(137) && was_oom_killed(&name));
         let _ = docker(&["rm", "-f", &name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -356,7 +361,38 @@ impl Backend for Docker {
     }
 }
 
-/// Whether Docker recorded that the kernel killed the stopped container for its memory.
+/// Runs `command` under a shell that reports an OOM kill itself. Docker's `State.OOMKilled`
+/// is set when the daemon handles the OOM event, which can come after the exit (cgroup v2) or
+/// never, so it is no reliable signal. The cgroup's own `oom_kill` counter, read from inside
+/// the container right after the program died of SIGKILL, is: a kill from outside leaves it
+/// at zero. The wrapper keeps the program's exit status and, on an OOM kill, writes `marker`
+/// (a per-run token, so no exit status or output of the answer can imitate it) on its own
+/// line at the very end of stderr, where the cap on what is kept cannot cut it.
+fn watched(marker: &str, command: Vec<String>) -> Vec<String> {
+    const SCRIPT: &str = r#"m=$1; shift; "$@"; c=$?
+if [ "$c" -eq 137 ] && cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | grep -Eq '^oom_kill [1-9]'; then printf '\n%s\n' "$m" >&2; fi
+exit "$c""#;
+    let mut wrapped: Vec<String> = ["sh", "-c", SCRIPT, "sh", marker]
+        .map(String::from)
+        .to_vec();
+    wrapped.extend(command);
+    wrapped
+}
+
+/// Takes the OOM `marker` line of [`watched`] out of `stderr`; says whether it was there.
+fn take_marker(stderr: &str, marker: &str) -> (String, bool) {
+    let Some(at) = stderr.rfind(marker) else {
+        return (stderr.to_string(), false);
+    };
+    let start = stderr[..at]
+        .strip_suffix('\n')
+        .map_or(at, |head| head.len());
+    let end = (at + marker.len() + 1).min(stderr.len());
+    (format!("{}{}", &stderr[..start], &stderr[end..]), true)
+}
+
+/// Whether Docker recorded that the kernel killed the stopped container for its memory: a
+/// second opinion for when the wrapper itself was the process killed.
 fn was_oom_killed(name: &str) -> bool {
     docker(&["inspect", "--format", "{{.State.OOMKilled}}", name])
         .stderr(Stdio::null())
@@ -454,5 +490,27 @@ mod tests {
                 stderr: "x".into()
             }
         );
+    }
+
+    #[test]
+    fn the_oom_marker_is_taken_out_of_stderr() {
+        assert_eq!(take_marker("a\nM\n", "M"), ("a".to_string(), true));
+        assert_eq!(take_marker("M\n", "M"), (String::new(), true));
+        assert_eq!(take_marker("a\nb", "M"), ("a\nb".to_string(), false));
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn a_container_killed_from_outside_is_not_oom_killed() {
+        let name = container_name();
+        let started = docker(&["run", "-d", "--name", &name, "busybox", "sleep", "60"])
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "cannot start the container");
+        let _ = docker(&["kill", &name]).output();
+        let _ = docker(&["wait", &name]).output();
+        let oom = was_oom_killed(&name);
+        let _ = docker(&["rm", "-f", &name]).output();
+        assert!(!oom);
     }
 }

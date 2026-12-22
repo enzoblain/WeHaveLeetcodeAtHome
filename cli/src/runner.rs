@@ -1240,6 +1240,39 @@ mod variants {
         all_variants(&Docker, true);
     }
 
+    /// An answer that exits by itself with 247 (once the wrapper's own code) is a Runtime Error.
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn docker_answer_exiting_with_247_is_a_runtime_error() {
+        let dir = std::env::temp_dir().join(format!("whlah-exit247-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("exit247.py");
+        fs::write(
+            &file,
+            "import os\nfrom typing import List\n\n\nclass Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        os._exit(247)\n",
+        )
+        .unwrap();
+        check_file(&Docker, "py-exit247", &file, |v| {
+            assert!(
+                matches!(&v, Verdict::RuntimeError { test: 1, message, .. }
+                    if message.contains("247")),
+                "{v:?}"
+            )
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The memory limit must not depend on when the daemon records the OOM kill.
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn odin_docker_memory_limit_is_stable() {
+        for _ in 0..20 {
+            check(&Docker, "hungry", |v| {
+                assert!(matches!(v, Verdict::MemoryLimit { test: 1, .. }), "{v:?}")
+            });
+        }
+    }
+
     /// The reference solutions of `adapters/odin/reference/` (21 problems) are accepted within
     /// the calibrated limits of the data built by `whlah fetch`.
     fn references_pass(backend: &dyn Backend) {
@@ -1466,6 +1499,48 @@ mod variants {
             "broken",
             &|v| matches!(v, Verdict::CompileError { message } if message.contains(compile)),
         );
+    }
+
+    /// The hungry variant of an adapter gives Memory Limit 20 times in a row in Docker.
+    fn adapter_memory_limit_is_stable(dir: &str, ext: &str) {
+        for _ in 0..20 {
+            check_file(
+                &Docker,
+                &format!("{ext}-hungry"),
+                &adapter_variant(dir, ext, "hungry"),
+                |v| assert!(matches!(v, Verdict::MemoryLimit { test: 1, .. }), "{v:?}"),
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("python", "py");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn rust_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("rust", "rs");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn cpp_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("cpp", "cpp");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn haskell_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("haskell", "hs");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn ocaml_docker_memory_limit_is_stable() {
+        adapter_memory_limit_is_stable("ocaml", "ml");
     }
 
     #[test]
