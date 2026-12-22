@@ -8,10 +8,14 @@ with `whlah_` or `_whlah` so it never clashes with the answer.
     python3 -I -B whlah_main.py TESTS           runs the answer on the tests file TESTS
 """
 
+import collections.abc
+import importlib
 import importlib.util
+import itertools
 import json
 import math
 import os
+import re
 import resource
 import shutil
 import sys
@@ -24,6 +28,64 @@ _WHLAH_MAXRSS_PER_KB = 1024 if sys.platform == "darwin" else 1
 
 # Longest linked list read back from an answer: a cycle must not hang the harness.
 _WHLAH_MAX_NODES = 10_000_000
+
+
+# Names LeetCode makes usable without an import, as `from <module> import *` does for the
+# first group (`None` as the names) and a few names for the second. Modules are bound under
+# their own name too. Whatever the answer defines or imports itself replaces them, since
+# they are in place before it runs. `typing` comes first so that `collections.Counter`
+# and `collections.deque` win over the `typing` aliases of the same name.
+_WHLAH_STAR_MODULES = (
+    "typing",
+    "collections",
+    "itertools",
+    "functools",
+    "heapq",
+    "bisect",
+    "sortedcontainers",
+)
+_WHLAH_NAMED = (("math", ("inf", "nan")),)
+_WHLAH_PLAIN_MODULES = (
+    "array",
+    "bisect",
+    "collections",
+    "copy",
+    "functools",
+    "heapq",
+    "itertools",
+    "math",
+    "operator",
+    "random",
+    "re",
+    "string",
+)
+
+# Folder next to the harness holding the pinned copy of `sortedcontainers`.
+WHLAH_SITE = "whlah_site"
+
+# What the answer was given before it ran, by name: a name still bound to its object
+# afterwards was not defined by the answer.
+_WHLAH_PRELUDE = {}
+
+# First Python that has each name, for the message when `python3` is older.
+_WHLAH_SINCE = {
+    "pairwise": (3, 10),
+    "aiter": (3, 10),
+    "anext": (3, 10),
+    "ExceptionGroup": (3, 11),
+    "BaseExceptionGroup": (3, 11),
+    "cbrt": (3, 11),
+    "exp2": (3, 11),
+    "batched": (3, 12),
+    "sumprod": (3, 12),
+}
+
+# Syntax first available in a later Python: (version, what it is, pattern in the source).
+_WHLAH_SYNTAX = (
+    ((3, 10), "a `match` statement", re.compile(r"^[ \t]*match[ \t]+[^\n]*:[ \t]*(#[^\n]*)?\n\s*case\b", re.M)),
+    ((3, 11), "`except*`", re.compile(r"^[ \t]*except[ \t]*\*", re.M)),
+    ((3, 12), "a `type` statement", re.compile(r"^[ \t]*type[ \t]+\w+[ \t]*(\[[^\n]*\])?[ \t]*=", re.M)),
+)
 
 
 class WhlahBadTests(Exception):
@@ -53,13 +115,85 @@ def whlah_answer_path():
     return os.path.join(here, found[0])
 
 
+def whlah_prepare_module(module):
+    """Binds in `module` the names LeetCode imports for every answer, and `sortedcontainers`.
+
+    A module this Python does not have (an old `python3`) is skipped, so the name is
+    simply missing and `whlah_version_hint` explains it.
+    """
+    site = os.path.join(os.path.dirname(os.path.abspath(__file__)), WHLAH_SITE)
+    if os.path.isdir(site) and site not in sys.path:
+        # Last, so that nothing in it can hide a standard module.
+        sys.path.append(site)
+    names = {}
+
+    def load(name):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            return None
+
+    for name in _WHLAH_STAR_MODULES:
+        found = load(name)
+        if found is not None:
+            exported = getattr(found, "__all__", None) or [n for n in vars(found) if not n.startswith("_")]
+            names.update((n, getattr(found, n)) for n in exported if hasattr(found, n))
+    for name, wanted in _WHLAH_NAMED:
+        found = load(name)
+        if found is not None:
+            names.update((n, getattr(found, n)) for n in wanted if hasattr(found, n))
+    for name in _WHLAH_PLAIN_MODULES:
+        found = load(name)
+        if found is not None:
+            names[name] = found
+    _WHLAH_PRELUDE.update(names)
+    vars(module).update(names)
+
+
+def whlah_defined(module, name):
+    """What the answer defines under `name`, or `None` when it is only the prelude's."""
+    found = getattr(module, name, None)
+    return None if found is not None and _WHLAH_PRELUDE.get(name) is found else found
+
+
 def whlah_load_answer(path):
     """Imports the answer file as the module `solution`."""
     spec = importlib.util.spec_from_file_location("solution", path)
     module = importlib.util.module_from_spec(spec)
+    whlah_prepare_module(module)
     sys.modules["solution"] = module
     spec.loader.exec_module(module)
     return module
+
+
+def whlah_version_hint(error, path):
+    """A line saying the answer needs a newer Python than this one, or an empty string.
+
+    Told apart from a mistake of the answer by what only a later Python has: a syntax
+    (`match`...) when the error is a syntax error, a name (`pairwise`...) when it is a
+    missing name or attribute.
+    """
+    here = sys.version_info[:2]
+    needs = []
+    if isinstance(error, SyntaxError):
+        try:
+            with open(path, encoding="utf-8") as f:
+                source = f.read()
+        except (OSError, ValueError):
+            source = ""
+        needs = [(v, what) for v, what, pattern in _WHLAH_SYNTAX if v > here and pattern.search(source)]
+    elif isinstance(error, (NameError, AttributeError)):
+        found = re.search(r"(?:name|attribute) '(\w+)'", str(error))
+        since = _WHLAH_SINCE.get(found.group(1)) if found else None
+        if since and since > here:
+            needs = [(since, f"`{found.group(1)}`")]
+    if not needs:
+        return ""
+    version, what = max(needs)
+    return (
+        f"whlah: this answer needs Python {version[0]}.{version[1]} or newer ({what}), "
+        f"but python3 here is {'.'.join(map(str, sys.version_info[:3]))}: use Docker or a newer python3\n"
+    )
 
 
 def whlah_error_text(error, path):
@@ -74,7 +208,7 @@ def whlah_error_text(error, path):
             if frame.line:
                 lines.append(f"    {frame.line}\n")
     lines.extend(traceback.format_exception_only(type(error), error))
-    return "".join(lines).replace(path, name)
+    return "".join(lines).replace(path, name) + whlah_version_hint(error, path)
 
 
 # JSON to Python, following the neutral type.
@@ -126,13 +260,33 @@ def whlah_tree(values, node_type):
 # Python to JSON text: a small writer, exact for integers of any size.
 
 
+def whlah_items(value):
+    """The items of a list result as a list, or `None` when it is not an ordered iterable.
+
+    Lists and tuples, but also what the pipeline reads as lists: dict views, generators,
+    `range`, `deque`, `SortedList`... Not text, mappings or sets, which have no order.
+    """
+    if isinstance(value, (list, tuple)):
+        return value
+    if isinstance(value, (str, bytes, bytearray, set, frozenset, collections.abc.Mapping)):
+        return None
+    if not isinstance(value, collections.abc.Iterable):
+        return None
+    items = list(itertools.islice(value, _WHLAH_MAX_NODES + 1))
+    if len(items) > _WHLAH_MAX_NODES:
+        raise ValueError("the returned iterable does not end")
+    return items
+
+
 def whlah_to_json(value, ty):
     if value is None:
         # An empty linked list or tree is an empty array, as in the tests.
         return "[]" if ty in ("ListNode", "TreeNode") else "null"
-    if ty.startswith("list<") and ty.endswith(">") and isinstance(value, (list, tuple)):
-        inner = ty[5:-1]
-        return "[" + ",".join(whlah_to_json(v, inner) for v in value) + "]"
+    if ty.startswith("list<") and ty.endswith(">"):
+        items = whlah_items(value)
+        if items is not None:
+            inner = ty[5:-1]
+            return "[" + ",".join(whlah_to_json(v, inner) for v in items) + "]"
     if ty == "ListNode" and hasattr(value, "next"):
         out = []
         node = value
@@ -178,8 +332,9 @@ def whlah_plain_json(value):
     if isinstance(value, str):
         # A lone surrogate has no UTF-8 form: it becomes U+FFFD, which is never expected.
         return json.dumps(value.encode("utf-8", "surrogatepass").decode("utf-8", "replace"))
-    if isinstance(value, (list, tuple)):
-        return "[" + ",".join(whlah_plain_json(v) for v in value) + "]"
+    items = whlah_items(value)
+    if items is not None:
+        return "[" + ",".join(whlah_plain_json(v) for v in items) + "]"
     raise ValueError(f"cannot turn a {type(value).__name__} into JSON: {value!r}")
 
 
@@ -279,11 +434,11 @@ def whlah_check(spec, module):
         return None
 
     if spec["kind"] == "function":
-        owner = getattr(module, "Solution", None)
+        owner = whlah_defined(module, "Solution")
         if not isinstance(owner, type):
             return "the answer has no class Solution"
         return arity(owner, spec["method"], len(spec["params"]), f"Solution.{spec['method']}")
-    owner = getattr(module, spec["class"], None)
+    owner = whlah_defined(module, spec["class"])
     if not isinstance(owner, type):
         return f"the answer has no class {spec['class']}"
     problem = arity(owner, "__init__", len(spec["constructor"]), f"{spec['class']}.__init__")
@@ -311,6 +466,9 @@ def whlah_compile(spec, out):
         return 1
     for f in (path, os.path.abspath(__file__)):
         shutil.copy(f, os.path.join(out, os.path.basename(f)))
+    site = os.path.join(os.path.dirname(os.path.abspath(__file__)), WHLAH_SITE)
+    if os.path.isdir(site):
+        shutil.copytree(site, os.path.join(out, WHLAH_SITE), dirs_exist_ok=True)
     return 0
 
 

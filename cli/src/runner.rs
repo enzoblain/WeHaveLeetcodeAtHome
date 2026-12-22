@@ -184,7 +184,11 @@ pub fn assemble(
     for (file, text) in
         (adapter.harness)(problem).map_err(|e| format!("problem {}: {e}", problem.id))?
     {
-        fs::write(src.join(file), text).map_err(|e| fail("write the harness", e))?;
+        let target = src.join(file);
+        if let Some(folder) = target.parent() {
+            fs::create_dir_all(folder).map_err(|e| fail("write the harness", e))?;
+        }
+        fs::write(target, text).map_err(|e| fail("write the harness", e))?;
     }
     fs::write(build.join(LANGUAGE_FILE), language.id)
         .map_err(|e| fail("write the build folder", e))?;
@@ -1971,6 +1975,142 @@ mod variants {
     #[ignore = "needs python3"]
     fn python_gives_the_six_verdicts_without_a_container() {
         adapter_variants(&Local, "python", "py", "IndexError", "SyntaxError");
+    }
+
+    /// Answers that use what LeetCode gives Python without an import (`SortedList`,
+    /// `deque`, `defaultdict`, `inf`), return a dict view or a generator for a list, or
+    /// define a name LeetCode also imports, are Accepted.
+    fn python_environment_like_leetcode(backend: &dyn Backend) {
+        for name in ["batteries", "view", "generator", "shadowing"] {
+            check_file(
+                backend,
+                &format!("py-{name}"),
+                &adapter_variant("python", "py", name),
+                |v| {
+                    assert!(
+                        matches!(v, Verdict::Accepted { tests: 4, .. }),
+                        "{name}: {v:?}"
+                    )
+                },
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_environment_like_leetcode_in_docker() {
+        python_environment_like_leetcode(&Docker);
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_environment_like_leetcode_without_a_container() {
+        python_environment_like_leetcode(&Local);
+    }
+
+    /// Whether `python3` is older than 3.10, which `match` and `pairwise` need.
+    fn python3_is_old() -> bool {
+        let out = Command::new("python3")
+            .args(["-c", "import sys; print(sys.version_info < (3, 10))"])
+            .output()
+            .expect("cannot run python3");
+        String::from_utf8_lossy(&out.stdout).trim() == "True"
+    }
+
+    /// With a `python3` older than 3.10, an answer that needs `match` or `pairwise` is told
+    /// why, with the version found. Nothing to check with a newer one: the checks of
+    /// `python_old_version_is_named` stand in for it.
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_old_interpreter_is_named_without_a_container() {
+        if !python3_is_old() {
+            println!("python3 is 3.10 or newer: nothing to report");
+            return;
+        }
+        let found = Command::new("python3")
+            .args([
+                "-c",
+                "import sys; print('.'.join(map(str, sys.version_info[:3])))",
+            ])
+            .output()
+            .unwrap();
+        let found = String::from_utf8_lossy(&found.stdout).trim().to_string();
+        check_file(
+            &Local,
+            "py-match",
+            &adapter_variant("python", "py", "match"),
+            |v| {
+                assert!(
+                    matches!(&v, Verdict::CompileError { message }
+                    if message.contains("needs Python 3.10") && message.contains(&found)),
+                    "{v:?}"
+                );
+            },
+        );
+        check_file(
+            &Local,
+            "py-pairwise",
+            &adapter_variant("python", "py", "pairwise"),
+            |v| {
+                assert!(
+                    matches!(&v, Verdict::RuntimeError { message, .. }
+                    if message.contains("needs Python 3.10") && message.contains(&found)),
+                    "{v:?}"
+                );
+            },
+        );
+    }
+
+    /// The message of an old interpreter, whatever `python3` is here: the harness is run
+    /// with `sys.version_info` set to 3.9.6 on the errors a 3.9 gives for those answers.
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_old_version_is_named() {
+        let base = std::env::temp_dir().join(format!("whlah-py-old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("runtime.py"), crate::python::RUNTIME).unwrap();
+        let script = r#"
+import sys
+sys.version_info = (3, 9, 6, "final", 0)
+namespace = {"__file__": sys.argv[1] + "/runtime.py", "__name__": "runtime"}
+exec(compile(open(sys.argv[1] + "/runtime.py").read(), "runtime.py", "exec"), namespace)
+hint = namespace["whlah_version_hint"]
+match_file = sys.argv[2]
+print(hint(SyntaxError("invalid syntax"), match_file), end="")
+print(hint(NameError("name 'pairwise' is not defined"), match_file), end="")
+print(hint(AttributeError("module 'itertools' has no attribute 'batched'"), match_file), end="")
+print("--")
+print(hint(NameError("name 'nothing' is not defined"), match_file), end="")
+print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
+"#;
+        let out = Command::new("python3")
+            .args(["-I", "-c", script])
+            .arg(&base)
+            .arg(adapter_variant("python", "py", "match"))
+            .arg(adapter_variant("python", "py", "wrong"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let _ = fs::remove_dir_all(&base);
+        let (said, silent) = text.split_once("--\n").unwrap_or_else(|| {
+            panic!("{text}{}", String::from_utf8_lossy(&out.stderr));
+        });
+        assert!(
+            said.contains(
+                "needs Python 3.10 or newer (a `match` statement), but python3 here is 3.9.6"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("needs Python 3.10 or newer (`pairwise`)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("needs Python 3.12 or newer (`batched`)"),
+            "{said}"
+        );
+        assert_eq!(silent, "", "a plain mistake gets no version hint");
     }
 
     #[test]
