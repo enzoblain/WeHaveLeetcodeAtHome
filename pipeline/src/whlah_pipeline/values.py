@@ -139,6 +139,8 @@ def _io_output(text: str, type_: str) -> object:
     Strings are sometimes quoted and sometimes not; a text that is no literal is taken as the
     string itself when the type is a string. Anything else is an error of the dataset.
     """
+    if not isinstance(text, str):
+        raise ValueError("output is not a string")
     text = text.strip()
     try:
         return _literal(ast.parse(text, mode="eval").body)
@@ -161,6 +163,8 @@ def parse_io_tests(entries: list[dict], signature: Signature) -> tuple[list[dict
     tests, dropped = [], []
     for entry in entries:
         try:
+            if not isinstance(entry.get("input"), str):
+                raise ValueError("input is not a string")
             call = ast.parse(f"f({entry['input']})", mode="eval").body
             if not isinstance(call, ast.Call) or call.args:
                 raise ValueError("input is not a list of named arguments")
@@ -173,6 +177,14 @@ def parse_io_tests(entries: list[dict], signature: Signature) -> tuple[list[dict
             else:
                 output = _io_output(entry["output"], signature.returns)
                 tests.append({"input": inputs, "output": normalize(output, signature.returns)})
-        except (ValueError, SyntaxError, MemoryError, RecursionError, TypeError, KeyError) as e:
+        except (
+            ValueError,
+            SyntaxError,
+            MemoryError,
+            RecursionError,
+            TypeError,
+            KeyError,
+            AttributeError,
+        ) as e:
             dropped.append(str(e))
     return tests, dropped
