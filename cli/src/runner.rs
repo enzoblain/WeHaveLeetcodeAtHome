@@ -376,12 +376,16 @@ pub fn wait_bounded(
     Ok(status.map(|status| Output { status, text }))
 }
 
-/// Starts a command with its output piped, for [`wait_bounded`].
-pub fn spawn_piped(cmd: &mut Command) -> Result<Child, std::io::Error> {
+/// Starts a command with its output piped, for [`wait_bounded`], and has it stopped if the
+/// CLI is interrupted while the guard lives (see [`interrupt::spawn`] for `own_group`).
+pub fn spawn_piped(
+    cmd: &mut Command,
+    own_group: bool,
+) -> Result<(Child, interrupt::Guard), std::io::Error> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    interrupt::spawn(cmd, own_group)
 }
 
 /// Compiles and runs an assembled build folder and returns the verdict.

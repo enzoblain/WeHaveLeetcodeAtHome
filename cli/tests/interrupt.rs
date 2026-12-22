@@ -145,3 +145,22 @@ fn sigint_removes_the_container_of_a_docker_run() {
     assert_not_recorded(&home);
     let _ = fs::remove_dir_all(&home);
 }
+
+#[test]
+#[ignore = "needs Docker running"]
+fn a_signal_during_the_start_of_a_docker_run_leaves_no_container() {
+    // Different delays land before, during and after the creation of the container.
+    for (i, delay) in [30u64, 100, 200, 400].into_iter().enumerate() {
+        let (home, work) = setup(&format!("docker-early-{i}"));
+        let child = start(&home, &work, false);
+        let filter = format!("name=whlah-{}-", child.id());
+        thread::sleep(Duration::from_millis(delay));
+        let code = interrupt(child, 15);
+        assert!(matches!(code, Some(143) | Some(2)), "{code:?}");
+        thread::sleep(Duration::from_secs(3));
+        let left = output_of("docker", &["ps", "-aq", "--filter", &filter]);
+        assert!(left.trim().is_empty(), "delay {delay} ms left {left}");
+        assert_not_recorded(&home);
+        let _ = fs::remove_dir_all(&home);
+    }
+}

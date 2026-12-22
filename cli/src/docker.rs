@@ -225,7 +225,8 @@ impl Backend for Docker {
         let mut cmd = Command::new("docker");
         cmd.args(with_command(args.to_vec(), command));
         let _watch = interrupt::watch_container(&name);
-        let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `docker`: {e}"))?;
+        let (child, _client) =
+            spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
         let Some(result) = wait_bounded(child, timeout, |_| {
             // Killing the client alone would leave the container compiling.
             let _ = docker(&["kill", &name])
@@ -292,13 +293,10 @@ impl Backend for Docker {
         ]
         .map(String::from);
         let _watch = interrupt::watch_container(&name);
-        let mut child = Command::new("docker")
-            .args(with_command(args.to_vec(), command))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run `docker`: {e}"))?;
+        let mut cmd = Command::new("docker");
+        cmd.args(with_command(args.to_vec(), command));
+        let (mut child, _client) =
+            spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
 
         let stderr = child.stderr.take().ok_or("no stderr from docker")?;
         let stderr_reader = thread::spawn(move || read_stderr(stderr));
