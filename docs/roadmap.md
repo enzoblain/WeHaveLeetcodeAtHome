@@ -182,7 +182,7 @@ Feature branch: `feature/robust-runs`. From the audit of 2026-12-22. Tasks run o
 ## M13 — A fair verdict
 Feature branch: `feature/fair-verdict`. From the audit of 2026-12-22 made after M12. Tasks run one after the other. New behaviour comes with new tests; when an existing test asserts a defect listed here, stop and say which one instead of editing it.
 
-Every trial uses a throwaway `WHLAH_HOME`: never write in the real `~/.whlah` (reading its `data/` and `cache/` is fine, through a copy or a link), never run `clean` or `reset` with a reachable Docker, and never remove a Docker image. A full build of the catalogue takes about 50 minutes: use `--limit` or chosen problems while working, and one full build at the end when the task asks for it.
+Every trial uses a throwaway `WHLAH_HOME`: never write in the real `~/.whlah` (reading its `data/` and `cache/` is fine, through a copy or a link), never run `clean` or `reset` with a reachable Docker, and never remove a Docker image. A full build of the catalogue takes about 25 minutes and writes about 600 MB of data: use `--limit` or chosen problems while working, and one full build at the end when the task asks for it.
 
 | # | Task | Component | Depends on | Branch | Files | Done when | Status |
 |---|------|-----------|------------|--------|-------|-----------|--------|
