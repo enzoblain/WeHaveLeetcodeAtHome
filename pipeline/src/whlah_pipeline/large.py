@@ -1,0 +1,433 @@
+"""Large tests near the stated maximum size, generated from the constraints of the statement.
+
+The dataset's tests are small, so a solution far too slow for the stated sizes is still
+accepted. For each function problem whose constraint validator gives a size and a range to every
+parameter, a few inputs are generated near the maximum (a random one and adversarial ones:
+sorted, all equal, alternating), each from a seed derived from the problem id and the pattern so
+a build is reproducible. An input is kept only when the validator accepts it, every trusted
+solution returns on it in the sandbox and they all agree; their common output is the expected
+one. The tests are written gzip-compressed to `large.json.gz`, apart from `tests.json`, in the
+same format. A problem left without one is reported with the reason.
+"""
+
+import ast
+import gzip
+import json
+import random
+from dataclasses import dataclass, field
+
+from . import bounds, uniqueness
+from .comparison import matches
+from .constraints import _INDEX_PREFIX, _VALUES, Validator, _eval
+from .signature import Signature
+
+FILE = "large.json.gz"
+# A problem is eligible when one of its stated lengths reaches this size.
+MIN_SIZE = 10**4
+PATTERNS = ("random", "sorted", "equal", "alternating")
+# Each pattern tries these shares of the maximum, the next one when the validator rejects.
+FRACTIONS = (0.9, 0.7, 0.55)
+# Elements of one input past this count are not generated: the catalogue must stay small.
+MAX_CELLS = 120_000
+# Wall time a trusted solution may take on one large test before the test is given up.
+LIMIT_SECONDS = 10.0
+RUN_LIMIT_SECONDS = 180.0
+_LENGTH_TYPES = ("list<", "string", "ListNode", "TreeNode")
+
+
+class Unfit(Exception):
+    """Raised when no generator fits a problem; carries the reason reported."""
+
+
+@dataclass
+class _Bounds:
+    """What the clauses say about one parameter at each depth: ranges and alphabets."""
+
+    length: dict[int, list[tuple[str, ast.expr]]] = field(default_factory=dict)
+    value: dict[int, list[tuple[str, ast.expr]]] = field(default_factory=dict)
+    alphabet: dict[int, str] = field(default_factory=dict)
+
+
+@dataclass
+class Job:
+    """Everything a worker needs to generate the large tests of one problem."""
+
+    problem_id: int
+    slug: str
+    signature: Signature
+    validator: Validator
+    comparison: dict
+    solutions: list[str]
+    statement: str = ""
+
+
+@dataclass
+class Outcome:
+    """The large tests of one problem, or why it has none; `size` is its stated maximum."""
+
+    problem_id: int
+    slug: str
+    size: int | None
+    tests: list[dict] = field(default_factory=list)
+    reason: str | None = None
+    largest: int = 0
+
+
+def _subject(node: ast.expr, params: set[str]) -> tuple[str, str, int] | None:
+    """(parameter, "length" or "value", depth) of an expression a clause bounds, or None."""
+    if _function(node) == "count":
+        inner = node.args[0] if node.args else None
+        if isinstance(inner, ast.Name) and inner.id in params:
+            return inner.id, "length", 0
+        return None
+    kind = "value"
+    if isinstance(node, ast.Attribute) and node.attr == "length":
+        kind, node = "length", node.value
+    depth = 0
+    while isinstance(node, ast.Subscript):
+        depth, node = depth + 1, node.value
+    if isinstance(node, ast.Name):
+        if node.id == _VALUES and kind == "value":
+            return _VALUES, "value", 0
+        if node.id in params:
+            return node.id, kind, depth
+    return None
+
+
+def _function(node: ast.expr) -> str | None:
+    """The name of the predicate a clause calls (`__within` reads `within`), or None."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return node.func.id.removeprefix("__")
+    return None
+
+
+def _free_of_index(node: ast.expr) -> bool:
+    return not any(
+        isinstance(n, ast.Name) and n.id.startswith(_INDEX_PREFIX) for n in ast.walk(node)
+    )
+
+
+_FLIP = {ast.Lt: ast.Gt, ast.LtE: ast.GtE, ast.Gt: ast.Lt, ast.GtE: ast.LtE, ast.Eq: ast.Eq}
+_OPS = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=", ast.Eq: "=="}
+
+
+def read_bounds(validator: Validator, params: list[str]) -> dict[str, _Bounds]:
+    """The ranges, lengths and alphabets the clauses give each parameter (`__vals` for nodes)."""
+    names = set(params)
+    found: dict[str, _Bounds] = {}
+
+    def add(subject: tuple[str, str, int], op: type, other: ast.expr) -> None:
+        if op not in _OPS or not _free_of_index(other):
+            return
+        bucket = found.setdefault(subject[0], _Bounds())
+        table = bucket.length if subject[1] == "length" else bucket.value
+        table.setdefault(subject[2], []).append((_OPS[op], other))
+
+    for clause in validator.clauses:
+        # Hand-written clauses (manual.py) are functions with no tree to read bounds from.
+        tree = getattr(clause, "tree", None)
+        if isinstance(tree, ast.Compare):
+            operands = [tree.left, *tree.comparators]
+            for left, op, right in zip(operands, tree.ops, operands[1:], strict=False):
+                if subject := _subject(left, names):
+                    add(subject, type(op), right)
+                if subject := _subject(right, names):
+                    add(subject, _FLIP.get(type(op), type(op)), left)
+        elif _function(tree) in ("within", "among") and len(tree.args) == 2:
+            subject = _subject(tree.args[0], names)
+            try:
+                allowed = ast.literal_eval(tree.args[1])
+            except ValueError:
+                continue
+            if subject and subject[1] == "value":
+                letters = list(allowed)
+                if letters and all(isinstance(c, str) and len(c) == 1 for c in letters):
+                    bucket = found.setdefault(subject[0], _Bounds())
+                    bucket.alphabet[subject[2]] = "".join(sorted(set(letters)))
+    return found
+
+
+def _range(rules: list[tuple[str, ast.expr]], values: dict) -> tuple[int, int] | None:
+    """The tightest integer range the rules allow, or None when a side is missing.
+
+    Raises:
+        KeyError: when a side is missing and a rule refers to a parameter not generated yet.
+    """
+    low = high = None
+    missing = None
+    for op, node in rules:
+        try:
+            bound = _eval(node, values, {})
+        except KeyError as error:
+            # `k <= nums.length` bounds nums by k too: a side another rule gives needs no k.
+            missing = error
+            continue
+        if isinstance(bound, bool) or not isinstance(bound, int):
+            continue
+        if op in ("<", "<="):
+            bound -= op == "<"
+            high = bound if high is None else min(high, bound)
+        if op in (">", ">="):
+            bound += op == ">"
+            low = bound if low is None else max(low, bound)
+        if op == "==":
+            low = bound if low is None else max(low, bound)
+            high = bound if high is None else min(high, bound)
+    if missing is not None and (low is None or high is None):
+        raise missing
+    if low is None or high is None or low > high:
+        return None
+    return low, high
+
+
+def stated_size(found: dict[str, _Bounds]) -> int | None:
+    """The largest constant length upper bound of any parameter at depth 0, or None."""
+    sizes = []
+    for bucket in found.values():
+        for op, node in bucket.length.get(0, []):
+            if op in ("<", "<=", "==") and not any(isinstance(n, ast.Name) for n in ast.walk(node)):
+                try:
+                    sizes.append(_eval(node, {}, {}) - (op == "<"))
+                except Exception:  # noqa: BLE001 - an odd bound gives no size
+                    continue
+    sizes = [s for s in sizes if isinstance(s, int)]
+    return max(sizes) if sizes else None
+
+
+def _length(found: _Bounds, depth: int, values: dict, fraction: float, cap: int) -> int:
+    span = _range(found.length.get(depth, []), values)
+    if span is None:
+        raise Unfit("no stated length")
+    low, high = span
+    return max(low, min(high, cap, int(high * fraction)))
+
+
+def _items(rng: random.Random, pattern: str, count: int, low: int, high: int) -> list[int]:
+    if pattern == "equal":
+        return [rng.randint(low, high)] * count
+    if pattern == "alternating":
+        return [low if k % 2 == 0 else high for k in range(count)]
+    items = [rng.randint(low, high) for _ in range(count)]
+    return sorted(items) if pattern == "sorted" else items
+
+
+def _text(rng: random.Random, pattern: str, count: int, alphabet: str) -> str:
+    codes = _items(rng, pattern, count, 0, len(alphabet) - 1)
+    return "".join(alphabet[c] for c in codes)
+
+
+class _Maker:
+    """Generates one input for a pattern and a share of the maximum sizes."""
+
+    def __init__(self, signature: Signature, found: dict[str, _Bounds], seed: str):
+        self.signature, self.found, self.rng = signature, found, random.Random(seed)
+        self.sized = {
+            name
+            for bucket in found.values()
+            for table in (bucket.length, bucket.value)
+            for rules in table.values()
+            for _, node in rules
+            for name in (n.id for n in ast.walk(node) if isinstance(n, ast.Name))
+        }
+
+    def make(self, pattern: str, fraction: float) -> dict:
+        """One input, every parameter generated once the ones its bounds name exist."""
+        values: dict = {}
+        pending = list(self.signature.params)
+        while pending:
+            progress = False
+            for name, kind in list(pending):
+                try:
+                    values[name] = self.one(name, kind, values, pattern, fraction)
+                except KeyError:
+                    continue
+                pending.remove((name, kind))
+                progress = True
+            if not progress:
+                raise Unfit("the bounds of the parameters refer to each other")
+        return {name: values[name] for name, _ in self.signature.params}
+
+    def value_range(self, name: str, depth: int, values: dict) -> tuple[int, int]:
+        span = _range(self.found.get(name, _Bounds()).value.get(depth, []), values)
+        if span is None:
+            raise Unfit(f"no stated range for the values of {name}")
+        return span
+
+    def one(self, name: str, kind: str, values: dict, pattern: str, fraction: float) -> object:
+        bucket = self.found.get(name, _Bounds())
+        rng = self.rng
+        if kind == "int":
+            low, high = self.value_range(name, 0, values)
+            if name in self.sized:
+                return max(low, min(high, int(high * fraction)))
+            present = [
+                x
+                for v in values.values()
+                if isinstance(v, list)
+                for x in v[:1000]
+                if isinstance(x, int) and low <= x <= high
+            ]
+            # A target taken from the input makes searches find something, not only miss.
+            if present and pattern in ("sorted", "equal"):
+                return rng.choice(present)
+            return rng.randint(low, high)
+        if kind == "bool":
+            return rng.random() < 0.5
+        if kind == "string":
+            count = _length(bucket, 0, values, fraction, MAX_CELLS)
+            return _text(rng, pattern, count, self.alphabet(bucket, 0))
+        if kind in ("list<int>", "ListNode", "TreeNode"):
+            count = _length(bucket, 0, values, fraction, MAX_CELLS)
+            source, depth = (name, 1) if kind == "list<int>" else (_VALUES, 0)
+            low, high = self.value_range(source, depth, values | {name: [0] * count})
+            return _items(rng, pattern, count, low, high)
+        if kind in ("list<string>", "list<list<int>>", "list<list<string>>"):
+            return self.nested(name, kind, bucket, values, pattern, fraction)
+        raise Unfit(f"no generator for the type {kind}")
+
+    def alphabet(self, bucket: _Bounds, depth: int) -> str:
+        # `within(words, ...)` reads the whole list: any depth of the clause names the letters.
+        letters = bucket.alphabet.get(depth) or next(iter(bucket.alphabet.values()), None)
+        if not letters:
+            raise Unfit("no stated alphabet")
+        return letters
+
+    def nested(
+        self, name: str, kind: str, bucket: _Bounds, values: dict, pattern: str, fraction: float
+    ) -> list:
+        rows = _length(bucket, 0, values, fraction, MAX_CELLS)
+        cap = max(1, MAX_CELLS // rows)
+        placeholder = values | {name: [[0]] * rows}
+        width = _length(bucket, 1, placeholder, fraction, cap)
+        rng = self.rng
+        if kind == "list<string>":
+            letters = self.alphabet(bucket, 1)
+            return [_text(rng, pattern, width, letters) for _ in range(rows)]
+        if kind == "list<list<string>>":
+            letters = self.alphabet(bucket, 2)
+            return [list(_text(rng, pattern, width, letters)) for _ in range(rows)]
+        placeholder = values | {name: [[0] * width] * rows}
+        low, high = self.value_range(name, 2, placeholder)
+        flat = _items(rng, pattern, rows * width, low, high)
+        return [flat[r * width : (r + 1) * width] for r in range(rows)]
+
+
+def _largest(inputs: dict) -> int:
+    return max((len(v) for v in inputs.values() if isinstance(v, list | str)), default=0)
+
+
+def candidates(job: Job) -> tuple[int | None, list[dict]]:
+    """The stated size and the generated inputs the validator accepts, one per pattern at most.
+
+    Raises:
+        Unfit: when a parameter has no generator, size, range or alphabet.
+    """
+    found = read_bounds(job.validator, [n for n, _ in job.signature.params])
+    size = stated_size(found)
+    if size is None or size < MIN_SIZE:
+        return size, []
+    inputs, seen = [], set()
+    rejected = None
+    for pattern in PATTERNS:
+        maker = _Maker(job.signature, found, f"{job.problem_id}-{pattern}")
+        for fraction in FRACTIONS:
+            candidate = maker.make(pattern, fraction)
+            rejected = job.validator.rejection(candidate)
+            if rejected is None:
+                key = json.dumps(candidate, sort_keys=True)
+                if key not in seen:
+                    seen.add(key)
+                    inputs.append(candidate)
+                break
+    if not inputs:
+        raise Unfit(f"every generated input breaks `{rejected}`")
+    return size, inputs
+
+
+def _agreed(job: Job, inputs: list[dict]) -> tuple[list[dict], str | None]:
+    """The tests every trusted solution answers alike, and why the others were left out."""
+    from .differential import run_solution
+
+    if not job.solutions:
+        return [], "no trusted solution"
+    tests = [{"input": i, "output": None} for i in inputs]
+    runs = [
+        run_solution(code, job.signature, tests, LIMIT_SECONDS, RUN_LIMIT_SECONDS)
+        for code in job.solutions
+    ]
+    exact = {"mode": "exact"}
+    # A checker accepts several answers: only identical ones show the solutions agree.
+    comparison = exact if job.comparison.get("mode") == "checker" else job.comparison
+    kept, reason = [], None
+    for k, test in enumerate(tests):
+        results = [run["results"][k] if "results" in run else None for run in runs]
+        if any(r is None or r["status"] != "ok" for r in results):
+            failed = next((r for r in results if r is None or r["status"] != "ok"), None)
+            reason = (
+                "a trusted solution is too slow"
+                if failed and failed["status"] == "timeout"
+                else "a trusted solution fails on the generated input"
+            )
+            continue
+        first = results[0]["output"]
+        if not all(matches(r["output"], first, comparison) for r in results[1:]):
+            reason = "the trusted solutions disagree"
+            continue
+        if job.validator.rejection(test["input"], first) is not None:
+            reason = "the expected output breaks the constraints"
+            continue
+        kept.append({"input": test["input"], "output": first})
+    kept, dropped = bounds.drop_outside(job.statement, kept)
+    if dropped:
+        reason = "the expected output leaves the promised integer width"
+    if kept and uniqueness.promises_unique(job.statement):
+        outcome = uniqueness.check(job.problem_id, job.slug, job.statement, kept)
+        if len(outcome.tests) < len(kept):
+            reason = "the generated input breaks the uniqueness promise"
+        kept = outcome.tests
+    return kept, reason
+
+
+# The jobs of a build, set before its workers are forked (see build._add_large).
+PENDING: list[Job] = []
+
+
+def generate_pending(index: int) -> Outcome:
+    """`generate` on the job at `index` of PENDING, for a forked worker."""
+    return generate(PENDING[index])
+
+
+def generate(job: Job) -> Outcome:
+    """The large tests of one problem (see the module docstring)."""
+    try:
+        size, inputs = candidates(job)
+    except Unfit as error:
+        found = read_bounds(job.validator, [n for n, _ in job.signature.params])
+        return Outcome(job.problem_id, job.slug, stated_size(found), reason=str(error))
+    if not inputs:
+        return Outcome(job.problem_id, job.slug, size, reason="stated size below 10^4")
+    tests, reason = _agreed(job, inputs)
+    outcome = Outcome(job.problem_id, job.slug, size, tests, None if tests else reason)
+    outcome.largest = max((_largest(t["input"]) for t in tests), default=0)
+    return outcome
+
+
+def encode(problem_id: int, tests: list[dict]) -> bytes:
+    """The gzip-compressed `large.json.gz` content: a tests.json document of the large tests."""
+    document = {"formatVersion": 1, "problemId": problem_id, "kind": "function", "tests": tests}
+    text = json.dumps(document, separators=(",", ":")) + "\n"
+    return gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0)
+
+
+def decode(data: bytes) -> str:
+    """The JSON text of a `large.json.gz` content."""
+    return gzip.decompress(data).decode("utf-8")
+
+
+def untrusted(problem: dict, validator: Validator, starter: str, entry: str) -> Outcome:
+    """The outcome of a problem no trusted solution can give expected outputs for."""
+    from .signature import parse_signature
+
+    params = [name for name, _ in parse_signature(starter, entry).params]
+    size = stated_size(read_bounds(validator, params))
+    return Outcome(problem["id"], problem["slug"], size, reason="no trusted solution")

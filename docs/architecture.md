@@ -58,6 +58,7 @@ Everything is built locally into `~/.whlah` (`WHLAH_HOME` moves it); problem sta
   problems/0001-two-sum/
     problem.json   metadata, signature, comparison mode, limits
     tests.json     inputs and expected outputs
+    large.json.gz  generated tests near the stated maximum size (when any)
     README.md      the problem sheet
 ```
 
@@ -141,6 +142,15 @@ LeetCodeDataset holds no design problem: the pipeline builds them from doocs alo
 - `official` (default `false`): `true` for the examples of the statement, the only tests known to come from LeetCode.
 
 JSON Schema checks each file alone. That every value matches its declared type, every parameter is present and design operations line up with their arguments spans both files; `schema/tests` checks it for the examples, and the pipeline must check it for every problem it writes.
+
+
+### large.json.gz
+
+The dataset's tests are small, so a solution far too slow for the stated sizes would pass them. For each function problem with a constraint validator, `pipeline/.../large.py` reads from the validator's clauses the length, value range and alphabet of every parameter and generates up to four inputs near the maximum: `random`, `sorted`, `equal` (one repeated value) and `alternating` (the smallest and largest values in turn). Each starts at 90% of every stated length and shrinks to 70% then 55% when the validator rejects it; a pattern the validator never accepts (all equal when the values must be distinct) is skipped. An input holds at most 120,000 generated values, so the catalogue stays small. The random generator is seeded with the problem id and the pattern, so two builds write the same file. A scalar that bounds another parameter (`n` in `edges.length == n - 1`) is set near its maximum too; others are drawn in their range, or taken from the input for the `sorted` and `equal` patterns so a search finds something.
+
+The trusted solutions of the differential cleaning (the doocs ones that pass the examples and the walkccc ones used) run on each input in the sandbox, 10 s per test. An input is kept only when every one returns and their outputs match under the problem's comparison (exactly, for a checker problem), the common output passes the validator's output clauses, fits the integer width the statement promises and keeps its uniqueness promise. The kept tests are written gzip-compressed, in the `tests.json` format with the same schema, to `large.json.gz`; a problem without one has no file. Problems are generated in parallel after the main loop, one forked worker per core.
+
+`report.json` sums it up in `largeTests`: `eligible` problems (a constant length bound of 10^4 or more), `covered` ones (a large test longer than half that bound), `share`, `problems` and `tests` written, `compressedBytes`, and `uncovered` with each other eligible problem's id, slug, size and reason (`no trusted solution`, `no stated range for the values of nums`, `no stated alphabet`, `no generator for the type list<ListNode>`, `a trusted solution is too slow`, `the trusted solutions disagree`...).
 
 ### Comparison modes
 

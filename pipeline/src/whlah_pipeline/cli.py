@@ -123,6 +123,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     excluded = sum(p["count"] for p in report.walkccc_excluded)
     print(f"{excluded} walkccc solutions excluded in {len(report.walkccc_excluded)} problems")
+    big = report.large_json()
+    print(
+        f"{big['tests']} large tests in {big['problems']} problems "
+        f"({big['compressedBytes'] / 1e6:.1f} MB compressed); {big['covered']} of the "
+        f"{big['eligible']} problems of stated size 10^4 or more have one above half that size"
+    )
     print(f"details in {out / 'report.json'}")
     return 0
 
