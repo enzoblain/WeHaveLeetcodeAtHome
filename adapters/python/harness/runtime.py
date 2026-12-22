@@ -42,6 +42,8 @@ _WHLAH_STAR_MODULES = (
     "typing",
     "math",
     "random",
+    "operator",
+    "string",
     "collections",
     "itertools",
     "functools",
@@ -386,6 +388,10 @@ def whlah_case_function(spec, module, case):
     return call
 
 
+# Type of a design result already written as JSON when its operation returned.
+_WHLAH_READ = "_whlah_read"
+
+
 def whlah_case_design(spec, module, case):
     raw = case.get("input")
     if not isinstance(raw, dict):
@@ -421,7 +427,13 @@ def whlah_case_design(spec, module, case):
                 results.append((None, "void"))
             else:
                 result = getattr(obj, name)(*args)
-                results.append((None if returns == "void" else whlah_materialize(result, returns), returns))
+                if returns == "void":
+                    results.append((None, returns))
+                elif "ListNode" in returns or "TreeNode" in returns:
+                    # Later operations may change the nodes: they are read as they are now.
+                    results.append((whlah_to_json(whlah_materialize(result, returns), returns), _WHLAH_READ))
+                else:
+                    results.append((whlah_materialize(result, returns), returns))
         return results, None
 
     return call
@@ -429,7 +441,7 @@ def whlah_case_design(spec, module, case):
 
 def whlah_output_text(output, ty):
     if ty is None:
-        return "[" + ",".join(whlah_to_json(v, t) for v, t in output) + "]"
+        return "[" + ",".join(v if t == _WHLAH_READ else whlah_to_json(v, t) for v, t in output) + "]"
     if ty == "void":
         return "null"
     return whlah_to_json(output, ty)
