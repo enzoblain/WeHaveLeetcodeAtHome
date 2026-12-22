@@ -210,7 +210,7 @@ fn display_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::{self, Backend, Compiled, Run, Verdict};
+    use crate::runner::{self, Backend, Compiled, Decided, Run, Verdict};
     use std::process::Command;
 
     /// A fresh empty folder under the system temp folder.
@@ -269,7 +269,7 @@ mod tests {
         fn compile(&self, _: &Path, _: std::time::Duration) -> Result<Compiled, String> {
             Ok(Compiled::Failed("nope".into()))
         }
-        fn run(&self, _: &Path, _: problem::Limits) -> Result<Run, String> {
+        fn run(&self, _: &Path, _: problem::Limits, _: Decided) -> Result<Run, String> {
             Err("not reached".into())
         }
     }

@@ -14,21 +14,18 @@ use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::interrupt;
 use crate::language::{self, Language};
 use crate::problem::Limits;
 use crate::runner::{
     build_language, compile_timeout_message, exit_code, forward_lines, read_stderr, spawn_piped,
-    wait_bounded, Backend, Compiled, End, Run,
+    wait_bounded, Backend, Clock, Compiled, Decided, End, Run,
 };
 
 /// Extra time given to a test beyond its limit, for the scheduler and the harness output.
 const GRACE: Duration = Duration::from_millis(500);
-
-/// Extra time for the first line only: the program has to start and load the tests.
-const START_GRACE: Duration = Duration::from_secs(2);
 
 /// How often the resident memory of the program is sampled.
 const SAMPLE: Duration = Duration::from_millis(5);
@@ -208,20 +205,26 @@ impl Backend for Local {
         Ok(Compiled::Failed(text))
     }
 
-    fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
+    fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String> {
         let adapter = build_language(build)?.adapter()?;
         let tests = build.join("tests.json");
         let command = (adapter.run)(&build.join("out"), &tests);
         let mut cmd = Command::new(&command[0]);
         cmd.args(&command[1..]);
-        supervise(cmd, limits, cpu_budget(&tests, limits.time_ms))
+        supervise(cmd, limits, cpu_budget(&tests, limits.time_ms), decided)
     }
 }
 
 /// Runs `cmd` in its own process group under resource limits and judges its output.
 /// The whole group is killed as soon as the program exits or is stopped, so a child it
-/// left holding the output pipe can neither delay the verdict nor outlive it.
-fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, String> {
+/// left holding the output pipe can neither delay the verdict nor outlive it. It is also
+/// killed as soon as `decided` says a result settles the verdict.
+fn supervise(
+    mut cmd: Command,
+    limits: Limits,
+    cpu_seconds: u64,
+    decided: Decided,
+) -> Result<Run, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -251,24 +254,26 @@ fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, 
         result
     });
 
-    let per_test = Duration::from_millis(limits.time_ms) + GRACE;
+    // Spawning is immediate here: the clock counts from the start of the program.
+    let mut clock = Clock::new(limits, GRACE);
     let mut lines = Vec::new();
-    let mut since = Instant::now();
     let mut stopped = None;
     loop {
         match receiver.recv_timeout(SAMPLE) {
             Ok(line) => {
+                let settles = decided(lines.len(), &line);
                 lines.push(line);
-                since = Instant::now();
+                clock.result();
+                if settles {
+                    stopped = Some(End::Stopped);
+                    // SAFETY: plain system call; a negative pid signals the whole group.
+                    unsafe { kill(-group, SIGKILL) };
+                    break;
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let wait = if lines.is_empty() {
-                    per_test + START_GRACE
-                } else {
-                    per_test
-                };
-                if since.elapsed() > wait {
+                if clock.overdue().is_some() {
                     stopped = Some(End::TimedOut);
                 } else if resident_mb(pid).is_some_and(|mb| mb > limits.memory_mb) {
                     stopped = Some(End::OutOfMemory);
@@ -286,7 +291,10 @@ fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, 
         .map_err(|_| "the program supervisor failed".to_string())??;
     // The group is dead, so both pipes are closed and the readers end.
     let _ = stdout_reader.join();
-    lines.extend(receiver.try_iter());
+    // Lines printed after the one that settled the verdict are not judged.
+    if stopped != Some(End::Stopped) {
+        lines.extend(receiver.try_iter());
+    }
     if stopped.is_none() && peak_mb > limits.memory_mb {
         stopped = Some(End::OutOfMemory);
     }
@@ -305,6 +313,7 @@ fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn the_resident_memory_of_this_process_is_readable() {
@@ -342,7 +351,7 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]).env("PIDFILE", &pidfile);
         let start = Instant::now();
-        let run = supervise(cmd, limits(), 120).unwrap();
+        let run = supervise(cmd, limits(), 120, &|i, _| i == 1).unwrap();
         let took = start.elapsed();
         let pid = std::fs::read_to_string(&pidfile)
             .unwrap()
@@ -381,6 +390,18 @@ mod tests {
     }
 
     #[test]
+    fn a_settling_result_stops_the_program_and_what_it_started() {
+        let (run, took, pid) = run_with_leftover(
+            "settled",
+            "sleep 30 & echo $! > \"$PIDFILE\"; echo one; echo two; sleep 30; echo three",
+        );
+        assert_eq!(run.end, End::Stopped);
+        assert_eq!(run.lines, ["one", "two"]);
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert!(settled(pid), "the leftover child is still running");
+    }
+
+    #[test]
     fn the_cpu_budget_grows_with_the_number_of_tests() {
         let dir = std::env::temp_dir().join(format!("whlah-cpu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -403,7 +424,7 @@ mod tests {
             time_ms: 2000,
             memory_mb: 512,
         };
-        supervise(cmd, limits, 30).unwrap()
+        supervise(cmd, limits, 30, &|_, _| false).unwrap()
     }
 
     #[test]

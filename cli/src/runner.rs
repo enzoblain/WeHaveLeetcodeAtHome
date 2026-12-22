@@ -78,6 +78,8 @@ pub enum End {
     OutOfMemory,
     /// Crashed or exited with an error; `code` is `None` when killed by a signal.
     Crashed { code: Option<i32>, stderr: String },
+    /// Killed by us after a result that already decides the verdict (a wrong or slow test).
+    Stopped,
 }
 
 /// What the program printed (one JSON line per finished test) and how it ended.
@@ -100,8 +102,100 @@ pub trait Backend {
     /// `timeout` is killed with everything it started, and that is a [`Compiled::Failed`].
     fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String>;
     /// Runs `<build>/out/harness <build>/tests.json`, stopping it when a test exceeds
-    /// `limits`. Errors only when the backend itself fails.
-    fn run(&self, build: &Path, limits: Limits) -> Result<Run, String>;
+    /// `limits` or as soon as `decided` says a result settles the verdict (it gets the
+    /// index and the text of each result line). Errors only when the backend itself fails.
+    fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String>;
+}
+
+/// Says whether the result line of a test (its index, its text) already decides the verdict,
+/// so the program can be stopped without running the tests after it.
+pub type Decided<'a> = &'a dyn Fn(usize, &str) -> bool;
+
+/// Time given to the program to start (an interpreter, a runtime) before its first test,
+/// on top of that test's own time. A container's start is not part of it: see [`Clock`].
+const START_GRACE: Duration = Duration::from_secs(2);
+
+/// Why a [`Clock`] says the program must be stopped.
+#[derive(Debug, PartialEq)]
+pub enum Overdue {
+    /// The machine did not start the program in time: a failure of ours, never a Time Limit.
+    Launch(Duration),
+    /// A test took longer than its limit and the grace after it.
+    Test,
+}
+
+/// The deadlines of a running program. Each test is counted from the previous result, the
+/// first one from the start of the program plus [`START_GRACE`]. A backend that launches the
+/// program itself (a container) counts that launch apart, so a slow machine is never a Time
+/// Limit and an endless answer is still stopped soon after its limit.
+pub struct Clock {
+    per_test: Duration,
+    /// The allowance for the launch, while the program is not started yet.
+    launch: Option<Duration>,
+    since: Instant,
+    results: usize,
+}
+
+impl Clock {
+    /// A clock for a program already started, giving each test `limits` plus `grace`.
+    pub fn new(limits: Limits, grace: Duration) -> Self {
+        Clock {
+            per_test: Duration::from_millis(limits.time_ms) + grace,
+            launch: None,
+            since: Instant::now(),
+            results: 0,
+        }
+    }
+
+    /// The same clock waiting up to `launch` for the program to start.
+    pub fn launching(mut self, launch: Duration) -> Self {
+        self.launch = Some(launch);
+        self
+    }
+
+    /// The program has started: its first test is counted from now.
+    pub fn launched(&mut self) {
+        self.launch = None;
+        self.since = Instant::now();
+    }
+
+    /// The program printed a result: the next test is counted from now.
+    pub fn result(&mut self) {
+        self.launched();
+        self.results += 1;
+    }
+
+    fn allowed(&self) -> Duration {
+        match self.launch {
+            Some(launch) => launch,
+            None if self.results == 0 => self.per_test + START_GRACE,
+            None => self.per_test,
+        }
+    }
+
+    /// The time left before the current deadline.
+    pub fn left(&self) -> Duration {
+        self.allowed().saturating_sub(self.since.elapsed())
+    }
+
+    /// Whether the current deadline is past, and which one.
+    pub fn overdue(&self) -> Option<Overdue> {
+        if self.since.elapsed() <= self.allowed() {
+            return None;
+        }
+        Some(match self.launch {
+            Some(launch) => Overdue::Launch(launch),
+            None => Overdue::Test,
+        })
+    }
+}
+
+/// The message of a program the machine did not start within `launch`.
+pub fn launch_message(launch: Duration) -> String {
+    format!(
+        "the program did not start within {} s: the machine is too busy, try again",
+        launch.as_secs()
+    )
 }
 
 /// The judgement of one run. Test numbers start at 1.
@@ -213,31 +307,13 @@ pub fn judge(
     let mut max_ns = 0u64;
     let mut max_kb = 0u64;
     for (i, line) in run.lines.iter().enumerate() {
-        let parsed: Value = serde_json::from_str(line)
-            .map_err(|e| format!("unreadable output of the harness ({e}): {line}"))?;
-        let case = cases
-            .get(i)
-            .ok_or("the harness printed more results than there are tests")?;
-        let got = parsed.get("output").cloned().unwrap_or(Value::Null);
-        if !compare::matches(problem, &case["input"], &case["output"], &got)? {
-            return Ok(Verdict::WrongAnswer {
-                test: i + 1,
-                tests: total,
-                input: case["input"].clone(),
-                expected: case["output"].clone(),
-                got,
-            });
+        match judge_line(problem, cases, i, line, limits)? {
+            Err(verdict) => return Ok(verdict),
+            Ok((ns, kb)) => {
+                max_ns = max_ns.max(ns);
+                max_kb = max_kb.max(kb);
+            }
         }
-        let ns = parsed.get("ns").and_then(Value::as_u64).unwrap_or(0);
-        if ns > limits.time_ms.saturating_mul(1_000_000) {
-            return Ok(Verdict::TimeLimit {
-                test: i + 1,
-                tests: total,
-                limit_ms: limits.time_ms,
-            });
-        }
-        max_ns = max_ns.max(ns);
-        max_kb = max_kb.max(parsed.get("kb").and_then(Value::as_u64).unwrap_or(0));
     }
     let done = run.lines.len();
     // A program stopped after its last result (memory peak, silent exit) still fails a test
@@ -277,7 +353,46 @@ pub fn judge(
             return Err(format!("the harness failed: {}", reason.trim()));
         }
         End::Crashed { code, stderr } => stopped(crash_message(*code, stderr)),
+        // Stopping follows a line that failed, which returned above.
+        End::Stopped => return Err("the program was stopped before a failing test".into()),
     })
+}
+
+/// Judges the result `line` of test `i`: its time and peak (ns, kb) when it passes, or the
+/// verdict it decides when it fails.
+fn judge_line(
+    problem: &Problem,
+    cases: &[Value],
+    i: usize,
+    line: &str,
+    limits: Limits,
+) -> Result<Result<(u64, u64), Verdict>, String> {
+    let total = cases.len();
+    let parsed: Value = serde_json::from_str(line)
+        .map_err(|e| format!("unreadable output of the harness ({e}): {line}"))?;
+    let case = cases
+        .get(i)
+        .ok_or("the harness printed more results than there are tests")?;
+    let got = parsed.get("output").cloned().unwrap_or(Value::Null);
+    if !compare::matches(problem, &case["input"], &case["output"], &got)? {
+        return Ok(Err(Verdict::WrongAnswer {
+            test: i + 1,
+            tests: total,
+            input: case["input"].clone(),
+            expected: case["output"].clone(),
+            got,
+        }));
+    }
+    let ns = parsed.get("ns").and_then(Value::as_u64).unwrap_or(0);
+    if ns > limits.time_ms.saturating_mul(1_000_000) {
+        return Ok(Err(Verdict::TimeLimit {
+            test: i + 1,
+            tests: total,
+            limit_ms: limits.time_ms,
+        }));
+    }
+    let kb = parsed.get("kb").and_then(Value::as_u64).unwrap_or(0);
+    Ok(Ok((ns, kb)))
 }
 
 /// Exit status of the harness for what is wrong on our side (a malformed tests file, an
@@ -482,7 +597,14 @@ fn compile_and_run(
         Compiled::Ok => {}
         Compiled::Failed(message) => return Ok(Verdict::CompileError { message }),
     }
-    let run = backend.run(build, limits)?;
+    let cases = tests["tests"]
+        .as_array()
+        .ok_or("tests.json has no `tests`")?;
+    // A line that fails, or that cannot be read, settles the run: the tests after it would
+    // only make the answer wait for a verdict already known.
+    let decided =
+        |i: usize, line: &str| !matches!(judge_line(problem, cases, i, line, limits), Ok(Ok(_)));
+    let run = backend.run(build, limits, &decided)?;
     judge(problem, tests, &run, limits)
 }
 
@@ -1222,6 +1344,14 @@ mod tests {
     }
 
     #[test]
+    fn a_run_stopped_after_a_failing_line_keeps_that_verdict() {
+        let v = verdict(&[r#"{"output":[0,0],"ns":1}"#], End::Stopped);
+        assert!(matches!(v, Verdict::WrongAnswer { test: 1, .. }), "{v:?}");
+        let passing = run_of(&[], End::Stopped);
+        assert!(judge(&two_sum(), &tests(), &passing, DEFAULT_LIMITS).is_err());
+    }
+
+    #[test]
     fn a_killed_program_is_a_memory_limit() {
         assert_eq!(
             verdict(&[], End::OutOfMemory),
@@ -1555,7 +1685,7 @@ mod variants {
         fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
             panic!("compile called")
         }
-        fn run(&self, _: &Path, _: Limits) -> Result<Run, String> {
+        fn run(&self, _: &Path, _: Limits, _: Decided) -> Result<Run, String> {
             panic!("run called")
         }
     }
@@ -1985,6 +2115,147 @@ mod variants {
     #[ignore = "needs the odin compiler"]
     fn the_pipeline_gives_the_verdicts_without_a_container() {
         all_variants(&Local, true);
+    }
+
+    /// A backend that times the runs of another one.
+    struct Timed<'a>(&'a dyn Backend, std::cell::Cell<Duration>);
+    impl Backend for Timed<'_> {
+        fn prepare(&self) -> Result<(), String> {
+            self.0.prepare()
+        }
+        fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
+            self.0.compile(build, timeout)
+        }
+        fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String> {
+            let start = Instant::now();
+            let run = self.0.run(build, limits, decided);
+            self.1.set(start.elapsed());
+            run
+        }
+    }
+
+    /// Right on its first test, wrong on the second, then 1.2 s on each of the others: run
+    /// to the end, the 30 tests would take more than 30 s.
+    const WRONG_THEN_ASLEEP: &str = r#"package solution
+
+import "core:time"
+
+@(private)
+calls := 0
+
+two_sum :: proc(nums: []int, target: int) -> []int {
+	calls += 1
+	if calls > 2 {
+		time.sleep(1200 * time.Millisecond)
+	}
+	answer := make([]int, 2)
+	if calls == 2 {
+		return answer
+	}
+	seen := make(map[int]int)
+	defer delete(seen)
+	for n, i in nums {
+		if j, ok := seen[target - n]; ok {
+			answer[0], answer[1] = j, i
+			return answer
+		}
+		seen[n] = i
+	}
+	return answer
+}
+"#;
+
+    /// A failing test stops the program at once, and an endless one soon after its limit.
+    fn stops_early(backend: &dyn Backend, tag: &str) {
+        let timed = Timed(backend, Default::default());
+        let dir = std::env::temp_dir().join(format!("whlah-early-{}-{tag}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wrong-then-asleep.odin");
+        fs::write(&file, WRONG_THEN_ASLEEP).unwrap();
+        check_changed(
+            &timed,
+            &format!("early-{tag}"),
+            &file,
+            |_, tests| {
+                let first = tests["tests"][0].clone();
+                tests["tests"] = Value::Array(vec![first; 30]);
+            },
+            |v| assert!(matches!(v, Verdict::WrongAnswer { test: 2, .. }), "{v:?}"),
+        );
+        let took = timed.1.get();
+        assert!(
+            took < Duration::from_secs(6),
+            "the wrong answer took {took:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        check(&timed, "slow", |v| {
+            assert!(matches!(v, Verdict::TimeLimit { test: 1, .. }), "{v:?}")
+        });
+        let took = timed.1.get();
+        assert!(
+            took < Duration::from_secs(6),
+            "the endless answer took {took:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler"]
+    fn a_failure_stops_the_program_early_without_a_container() {
+        stops_early(&Local, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn a_failure_stops_the_container_early_and_leaves_none() {
+        // Built once beforehand: the time of a test does not include making the image.
+        Docker.prepare().unwrap();
+        crate::docker::CONTAINERS.with(|names| names.borrow_mut().clear());
+        stops_early(&Docker, "docker");
+        let names = crate::docker::CONTAINERS.with(|names| names.take());
+        assert_eq!(names.len(), 2, "{names:?}");
+        for name in names {
+            let out = Command::new("docker")
+                .args(["ps", "-aq", "--filter", &format!("name=^/{name}$")])
+                .output()
+                .unwrap();
+            assert!(out.stdout.is_empty(), "container {name} is left");
+        }
+    }
+
+    fn limits_of(time_ms: u64) -> Limits {
+        Limits {
+            time_ms,
+            memory_mb: 256,
+        }
+    }
+
+    #[test]
+    fn a_slow_launch_is_never_a_time_limit() {
+        let mut clock =
+            Clock::new(limits_of(10), Duration::ZERO).launching(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(100));
+        // Longer than the test and its start grace would allow, but the launch is not over.
+        assert_eq!(clock.overdue(), None);
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(
+            clock.overdue(),
+            Some(Overdue::Launch(Duration::from_millis(300)))
+        );
+        clock.launched();
+        assert_eq!(clock.overdue(), None);
+        assert!(launch_message(Duration::from_secs(60)).contains("60 s"));
+    }
+
+    #[test]
+    fn the_first_test_counts_from_the_start_and_gets_the_start_grace() {
+        let mut clock = Clock::new(limits_of(10), Duration::ZERO);
+        assert!(clock.left() > START_GRACE);
+        clock.result();
+        assert!(clock.left() <= Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(clock.overdue(), Some(Overdue::Test));
+        assert_eq!(clock.left(), Duration::ZERO);
     }
 
     /// The reference Two Sum and the five wrong variants of an adapter give the six
@@ -2769,7 +3040,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
             Ok(Compiled::Ok)
         }
-        fn run(&self, build: &Path, _: Limits) -> Result<Run, String> {
+        fn run(&self, build: &Path, _: Limits, _: Decided) -> Result<Run, String> {
             let tests: Value =
                 serde_json::from_str(&fs::read_to_string(build.join("tests.json")).unwrap())
                     .unwrap();
@@ -2818,8 +3089,8 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             (self.0)();
             Ok(Compiled::Ok)
         }
-        fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
-            Echo.run(build, limits)
+        fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String> {
+            Echo.run(build, limits, decided)
         }
     }
 
