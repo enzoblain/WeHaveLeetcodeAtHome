@@ -99,7 +99,7 @@ Defaults are shown; every key is optional. >lua
 :Whlah hints
     Show the tags of the problem, hidden until asked.
 :Whlah lang {lang}
-    Switch the answer to another language.
+    Switch the answer to another language. Refused while a test runs.
 :Whlah test [--local]
     Judge the answer. The verdict appears in a floating window; a Wrong Answer
     opens the failing test in a diff, a compile error goes to the quickfix

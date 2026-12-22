@@ -57,7 +57,7 @@ require("whlah").setup({
 | `:Whlah daily` | Opens the daily problem |
 | `:Whlah list [filters]` | Picker over the catalogue, with the statement as preview |
 | `:Whlah hints` | Shows the tags of the current problem, hidden until asked |
-| `:Whlah lang <lang>` | Switches the answer to another language |
+| `:Whlah lang <lang>` | Switches the answer to another language (refused while a test runs) |
 | `:Whlah test [--local]` | Judges the answer and shows the verdict |
 | `:Whlah examples [--local]` | Judges only the official examples |
 | `:Whlah history` | Lists the attempts of the problem; choosing one opens a diff |

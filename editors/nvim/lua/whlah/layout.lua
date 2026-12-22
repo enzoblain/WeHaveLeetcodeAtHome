@@ -171,16 +171,18 @@ end
 
 --- Path of the answer file of a session, if it exists.
 ---@param s whlah.Session
+---@param lang string|nil language of the file; the session's when omitted
 ---@return string|nil
-function M.answer_path(s)
-  return find_answer(s.dir, s.id, s.slug, s.lang)
+function M.answer_path(s, lang)
+  return find_answer(s.dir, s.id, s.slug, lang or s.lang)
 end
 
 --- Write the answer buffer if it has unsaved changes. A failed write is reported as an error.
 ---@param s whlah.Session
+---@param lang string|nil language of the file to write; the session's when omitted
 ---@return boolean ok false when the write failed: the caller must stop
-function M.write_answer(s)
-  local path = find_answer(s.dir, s.id, s.slug, s.lang)
+function M.write_answer(s, lang)
+  local path = find_answer(s.dir, s.id, s.slug, lang or s.lang)
   local buf = path and vim.fn.bufnr(path) or -1
   if buf == -1 or not vim.bo[buf].modified then
     return true
@@ -402,6 +404,9 @@ function M.switch(lang)
   local s = current_session()
   if not s then
     return warn("no problem is open in this tab")
+  end
+  if s.judging then
+    return warn("a test is running: change the language after its verdict")
   end
   lang = canonical[lang or ""]
   if not lang then

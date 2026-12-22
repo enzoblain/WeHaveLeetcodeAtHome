@@ -76,6 +76,40 @@ local function verdict_wait(s)
 end
 
 return {
+  lang_is_refused_while_a_test_runs = function()
+    local dir = fake_binary(1)
+    local s = open_with(dir, "def twoSum(): pass")
+    vim.cmd("Whlah test")
+    eq(s.judging, true)
+    vim.cmd("Whlah lang rust")
+    vim.wait(300)
+    eq(s.lang, "py", "language changed during the run")
+    for _, c in ipairs(calls(dir)) do
+      assert(not c:find("--lang rust", 1, true), "the language was switched: " .. c)
+    end
+    verdict_wait(s)
+    cleanup()
+  end,
+
+  results_go_to_the_file_that_was_judged = function()
+    local dir = fake_binary()
+    local s, py = open_with(dir, "broken")
+    vim.api.nvim_buf_call(py, function()
+      vim.cmd("silent write")
+    end)
+    local rust_path = dir .. "/work/0001-two-sum.rs"
+    vim.fn.mkdir(dir .. "/work", "p")
+    vim.fn.writefile({ "fn main() {", "", "}" }, rust_path)
+    local rust = vim.fn.bufadd(rust_path)
+    vim.fn.bufload(rust)
+    vim.cmd("Whlah test rust")
+    verdict_wait(s)
+    eq(#vim.diagnostic.get(py), 0, "diagnostic on the answer shown")
+    eq(#vim.diagnostic.get(rust), 1, "no diagnostic on the judged file")
+    eq(vim.fn.getqflist()[1].bufnr, rust)
+    cleanup()
+  end,
+
   accepted_shows_a_green_verdict = function()
     local dir = fake_binary()
     local s = open_with(dir, "ok")

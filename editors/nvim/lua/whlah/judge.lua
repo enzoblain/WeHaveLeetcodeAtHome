@@ -212,9 +212,10 @@ end
 
 --- Buffer of the answer of a session, or -1.
 ---@param s whlah.Session
+---@param lang string|nil language that was judged
 ---@return integer
-local function answer_buffer(s)
-  local path = layout.answer_path(s)
+local function answer_buffer(s, lang)
+  local path = layout.answer_path(s, lang)
   local buf = path and vim.fn.bufnr(path) or -1
   if buf == -1 and vim.api.nvim_win_is_valid(s.answer_win) then
     buf = vim.api.nvim_win_get_buf(s.answer_win)
@@ -225,8 +226,9 @@ end
 --- Replace the diagnostics of the answer by the compile error, or clear them.
 ---@param s whlah.Session
 ---@param r table
-local function set_diagnostics(s, r)
-  local buf = answer_buffer(s)
+---@param lang string|nil
+local function set_diagnostics(s, r, lang)
+  local buf = answer_buffer(s, lang)
   if buf == -1 then
     return
   end
@@ -246,8 +248,9 @@ end
 --- Open the compile error in the quickfix list.
 ---@param s whlah.Session
 ---@param r table
-local function open_quickfix(s, r)
-  local buf = answer_buffer(s)
+---@param lang string|nil
+local function open_quickfix(s, r, lang)
+  local buf = answer_buffer(s, lang)
   local loc = r.location
   local message = vim.trim(r.message or "")
   if type(loc) == "table" and loc.line and buf ~= -1 then
@@ -269,7 +272,7 @@ end
 ---@param r table
 local function show(s, r)
   if r.verdict == "compile-error" then
-    open_quickfix(s, r)
+    open_quickfix(s, r, r.lang)
   elseif r.verdict == "wrong-answer" then
     M.diff(r)
   end
@@ -369,7 +372,7 @@ function M.run(args, examples)
   end
   -- set before the write: it fires BufWritePost, which must not start a second run
   s.judging = true
-  if not layout.write_answer(s) then
+  if not layout.write_answer(s, lang) then
     s.judging = false
     return
   end
@@ -394,7 +397,9 @@ function M.run(args, examples)
       return warn(vim.trim(res.stderr ~= "" and res.stderr or res.stdout))
     end
     s.verdict = r.verdict
-    set_diagnostics(s, r)
+    -- the file that was judged, whatever the session shows by now
+    r.lang = lang
+    set_diagnostics(s, r, lang)
     deliver(s, r)
     vim.api.nvim_exec_autocmds("User", { pattern = "WhlahVerdict", data = r })
   end, s.dir)
