@@ -103,16 +103,29 @@ def _sane(results: list[dict], tests: list[dict]) -> bool:
     )
 
 
+UNVERIFIED = "no trusted solution confirms the expected output"
+
+
 def _keep(
-    tests: list[dict], runs: list[list[dict]], disagree: list[str], comparison: dict
+    tests: list[dict],
+    runs: list[list[dict]],
+    disagree: list[str],
+    comparison: dict,
+    strict: tuple[set[int], dict] = (set(), {"mode": "exact"}),
 ) -> tuple[list[int], list[str]]:
     """Indexes of the tests every run passes (or times out on), and why each other test goes.
 
     `disagree[k]` is the reason given when run `k` returns another output than the expected one.
-    Official examples are always kept.
+    Official examples are always kept. A test whose index is in `strict[0]` has an expected
+    output nobody vouches for: every run must return it under the mode `strict[1]` (never
+    `checker`, which accepts anything), so a timeout does not count for it.
     """
     keep, removed = [], []
     for i, test in enumerate(tests):
+        if i in strict[0] and not test.get("official"):
+            if not all(_passes(run[i], test, strict[1]) for run in runs):
+                removed.append(UNVERIFIED)
+                continue
         bad = [
             run[i]["error"] if run[i]["status"] == "crash" else reason
             for run, reason in zip(runs, disagree, strict=True)
@@ -151,6 +164,7 @@ def clean(
     statement: str = "",
     forced: dict | None = None,
     second: list[str] | None = None,
+    unverified: set[str] | None = None,
 ) -> Cleaning:
     """Detect the comparison mode, then drop the tests a trusted solution crashes or fails on.
 
@@ -165,8 +179,13 @@ def clean(
     a checker mode, and when together they keep MIN_SECOND_KEPT of the tests the first source
     keeps; every one left out is in `excluded` with its reason. A test they disagree on is
     dropped.
+
+    `unverified` holds the inputs (as JSON) of tests whose expected output nobody vouches for
+    (the `input_output` ones): each is kept only when every solution used returns that output
+    under the loosest mode of the return type, even with a `checker` mode, and none times out.
     """
     second = second or []
+    unverified = unverified or set()
     with ThreadPoolExecutor() as pool:
         everything = list(
             pool.map(lambda code: run_solution(code, signature, tests), solutions + second)
@@ -203,11 +222,12 @@ def clean(
         else:
             used.append((number, run))
     own = DISAGREES
-    alone, _ = _keep(tests, trusted, [own] * len(trusted), comparison)
+    strict = ({i for i, t in enumerate(tests) if json.dumps(t["input"]) in unverified}, loose)
+    alone, _ = _keep(tests, trusted, [own] * len(trusted), comparison, strict)
     if used:
         runs_used = trusted + [run["results"] for _, run in used]
         reasons = [own] * len(trusted) + [SECOND_DISAGREES] * len(used)
-        keep, removed = _keep(tests, runs_used, reasons, comparison)
+        keep, removed = _keep(tests, runs_used, reasons, comparison, strict)
         if len(keep) < MIN_SECOND_KEPT * len(alone):
             reason = f"would leave {len(keep)} of the {len(alone)} tests kept without it"
             cleaning.excluded += [{"solution": n, "reason": reason} for n, _ in used]
@@ -216,7 +236,7 @@ def clean(
         cleaning.failing = _failing(numbers, loaded, tests, comparison)
         return cleaning
     if not used:
-        keep, removed = _keep(tests, trusted, [own] * len(trusted), comparison)
+        keep, removed = _keep(tests, trusted, [own] * len(trusted), comparison, strict)
     cleaning.usable = len(trusted) + len(used)
     cleaning.trusted = [code for code, _ in trusted_codes] + [second[n - 1] for n, _ in used]
     cleaning.tests, cleaning.removed = [tests[i] for i in keep], removed

@@ -659,6 +659,7 @@ def build(
                 record.get("problem_description", ""),
                 forced,
                 second(problem["id"]) if second else None,
+                extra,
             )
             if not cleaning.tests:
                 report.unconvertible.append(

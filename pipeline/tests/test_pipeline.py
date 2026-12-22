@@ -870,3 +870,27 @@ def test_extra_tests_are_kept_only_when_a_trusted_solution_agrees(tmp_path: Path
     build(folder, unchecked)
     tests = json.loads((unchecked / "problems/0005-reverse/tests.json").read_text())["tests"]
     assert [t["input"]["s"] for t in tests] == ["ab"]
+
+
+def test_unverified_tests_need_every_solution_to_return_their_output_even_in_checker_mode():
+    checker = {"comparison": {"mode": "checker"}, "reason": "any pair"}
+    tests = two_sum_tests()
+    key = json.dumps(tests[2]["input"])
+    free = clean(TWO_SUM_SIGNATURE, tests, [GOOD], forced=checker)
+    assert [t["output"] for t in free.tests] == [[0, 1], [1, 0], [5, 5], [0, 1]]
+    strict = clean(TWO_SUM_SIGNATURE, tests, [GOOD], forced=checker, unverified={key})
+    assert [t["output"] for t in strict.tests] == [[0, 1], [1, 0], [0, 1]]
+    assert strict.removed == ["no trusted solution confirms the expected output"]
+
+
+def test_unverified_test_on_which_every_solution_times_out_is_dropped():
+    endless = (
+        "class Solution:\n    def twoSum(self, nums, target):\n"
+        "        while target == 6:\n            pass\n        return [0, 1]\n"
+    )
+    tests = two_sum_tests()
+    key = json.dumps(tests[1]["input"])
+    kept = clean(TWO_SUM_SIGNATURE, tests, [endless]).tests
+    assert [t["input"]["target"] for t in kept] == [9, 6, 8]
+    result = clean(TWO_SUM_SIGNATURE, tests, [endless], unverified={key})
+    assert [t["input"]["target"] for t in result.tests] == [9, 8]
