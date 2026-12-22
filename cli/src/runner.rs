@@ -2175,6 +2175,123 @@ mod variants {
         python_large_inputs_judged(&Local, "local");
     }
 
+    /// The doocs Python solution of problem `n`, from the doocs pages `whlah fetch` keeps,
+    /// with the imports LeetCode gives it.
+    fn doocs_python(n: u32) -> String {
+        let page = home::home().unwrap().join(format!("cache/doocs/{n}.md"));
+        let page = fs::read_to_string(&page).unwrap_or_else(|e| panic!("{}: {e}", page.display()));
+        let start = page.find("```python\n").expect("no Python solution") + "```python\n".len();
+        let end = start + page[start..].find("```").unwrap();
+        format!(
+            "from collections import Counter\nfrom itertools import accumulate\n\
+             from typing import List\n\n{}",
+            &page[start..end]
+        )
+    }
+
+    /// On 3317, 1655 and 2528, whose doocs solutions allocate a lot, the harness times the
+    /// worst test within 1.5 times of the same calls made by `adapters/python/timing/plain.py`
+    /// in the same place (`plain` runs it with the given arguments and returns its output).
+    fn python_timed_like_a_plain_call(
+        backend: &dyn Backend,
+        tag: &str,
+        plain: &dyn Fn(&Path, &Path, &[&str]) -> String,
+    ) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-timing-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let index = index::load(&real).unwrap();
+        let python = language::by_id("python").unwrap();
+        for (n, method) in [
+            (3317, "numberOfWays"),
+            (1655, "canDistribute"),
+            (2528, "maxPower"),
+        ] {
+            let entry = index.problems.iter().find(|e| e.id == n).unwrap();
+            let folder = real.join("problems").join(&entry.folder);
+            let file = python.file_name(&entry.folder);
+            fs::write(user.join(&file), doocs_python(n)).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            let Verdict::Accepted { max_ms, .. } = verdict else {
+                panic!("{n}: {verdict:?}")
+            };
+            let mut files = vec!["tests.json"];
+            if folder.join(LARGE_FILE).is_file() {
+                files.push(LARGE_FILE);
+            }
+            let mut args = vec![file.as_str(), method];
+            args.extend(files);
+            let ns: u64 = plain(&user.join(&file), &folder, &args)
+                .trim()
+                .parse()
+                .unwrap();
+            let plain_ms = ns as f64 / 1e6;
+            println!("{n}: {max_ms:.1} ms in the harness, {plain_ms:.1} ms without it");
+            assert!(
+                max_ms <= plain_ms * 1.5,
+                "{n}: {max_ms:.1} ms in the harness, {plain_ms:.1} ms without it"
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_timed_like_a_plain_call_in_docker() {
+        let python = language::by_id("python").unwrap();
+        let image = crate::docker::image_tag_of(python, python.adapter().unwrap());
+        python_timed_like_a_plain_call(&Docker, "docker", &|answer, folder, args| {
+            let timing = root().join("adapters/python/timing");
+            let mounts = [
+                (answer.parent().unwrap(), "/work/user"),
+                (folder, "/work/problem"),
+                (timing.as_path(), "/work/timing"),
+            ];
+            let mut cmd = Command::new("docker");
+            // The same CPU share as a judged run.
+            cmd.args(["run", "--rm", "--network", "none", "--cpus", "1"]);
+            for (host, inside) in mounts {
+                cmd.args(["-v", &format!("{}:{inside}:ro", host.display())]);
+            }
+            cmd.args(["-w", "/work/problem", &image, "python3", "-I", "-B"]);
+            cmd.arg("/work/timing/plain.py");
+            cmd.arg(format!("/work/user/{}", args[0]));
+            cmd.args(&args[1..]);
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        });
+    }
+
+    #[test]
+    #[ignore = "needs python3 and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_timed_like_a_plain_call_without_a_container() {
+        python_timed_like_a_plain_call(&Local, "local", &|answer, folder, args| {
+            let out = Command::new("python3")
+                .args(["-I", "-B"])
+                .arg(root().join("adapters/python/timing/plain.py"))
+                .arg(answer)
+                .args(&args[1..])
+                .current_dir(folder)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        });
+    }
+
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_in_docker() {
