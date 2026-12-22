@@ -12,12 +12,15 @@ import importlib.util
 import json
 import math
 import os
+import resource
 import shutil
 import sys
 import threading
 import time
 import traceback
-import tracemalloc
+
+# Unit of `ru_maxrss` in kilobytes: bytes on macOS, kilobytes on Linux.
+_WHLAH_MAXRSS_PER_KB = 1024 if sys.platform == "darwin" else 1
 
 # Longest linked list read back from an answer: a cycle must not hang the harness.
 _WHLAH_MAX_NODES = 10_000_000
@@ -311,6 +314,17 @@ def whlah_compile(spec, out):
     return 0
 
 
+def whlah_resident_kb():
+    """Resident peak of this process so far, in kilobytes.
+
+    Read from the kernel after a call, so measuring costs the answer nothing: tracing its
+    allocations (`tracemalloc`) slowed allocation-heavy answers up to 14 times, while the
+    limits are calibrated on untraced runs.
+    """
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return (peak + _WHLAH_MAXRSS_PER_KB - 1) // _WHLAH_MAXRSS_PER_KB
+
+
 def whlah_run(spec, tests_path, results):
     """Runs every test, printing one result line per test on `results`."""
     try:
@@ -328,19 +342,15 @@ def whlah_run(spec, tests_path, results):
         sys.stderr.write(whlah_error_text(e, path))
         return 1
     prepare = whlah_case_function if spec["kind"] == "function" else whlah_case_design
-    tracemalloc.start()
     for i, case in enumerate(cases):
         if not isinstance(case, dict):
             raise WhlahBadTests(f"test {i} is not an object")
         try:
             call = prepare(spec, module, case)
-            # What is alive before the call (inputs, earlier leaks) is not this test's.
-            tracemalloc.reset_peak()
-            before = tracemalloc.get_traced_memory()[0]
             started = time.perf_counter_ns()
             output, ty = call()
             ns = time.perf_counter_ns() - started
-            peak = tracemalloc.get_traced_memory()[1]
+            kb = whlah_resident_kb()
             text = whlah_output_text(output, ty)
         except WhlahBadTests:
             raise
@@ -351,8 +361,6 @@ def whlah_run(spec, tests_path, results):
         except BaseException as e:  # noqa: BLE001 - a crash of the answer is a Runtime Error
             sys.stderr.write(whlah_error_text(e, path))
             return 1
-        # Rounded up: a test that allocates anything shows at least 1 KB.
-        kb = (max(0, peak - before) + 1023) // 1024
         results.write(f'{{"test":{i},"output":{text},"ns":{ns},"kb":{kb}}}\n')
         results.flush()
     return 0

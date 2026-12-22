@@ -47,7 +47,7 @@ fn image_tag() -> String {
 }
 
 /// Tag of the image of a language: it changes with the Dockerfile, so an edited one is rebuilt.
-fn image_tag_of(language: &Language, adapter: &Adapter) -> String {
+pub(crate) fn image_tag_of(language: &Language, adapter: &Adapter) -> String {
     // FNV-1a: small, stable across runs and platforms, and enough to tell two files apart.
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in adapter.dockerfile.bytes() {

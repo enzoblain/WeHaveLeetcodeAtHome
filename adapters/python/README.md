@@ -37,10 +37,10 @@ When the signature uses them, the starter defines `ListNode(val=0, next=None)` a
 - **Run**: `python3 -I -B whlah_main.py <tests.json>` prints one JSON line per test, as the Odin harness does:
 
 ```json
-{"test":0,"output":[0,1],"ns":1200,"kb":3}
+{"test":0,"output":[0,1],"ns":1200,"kb":9856}
 ```
 
-`ns` is the time of the call alone (`time.perf_counter_ns`), inputs being built before. `kb` is the peak of the memory the answer allocated during that test, from `tracemalloc`: the peak is reset before each test and what was alive before (inputs, leaks of earlier tests) is subtracted, so tests do not add up; it is measured in Docker and with `--local` alike. `tracemalloc` slows allocation-heavy answers a little; the limits still apply to the measured time. The Docker memory limit is still the one that gives Memory Limit Exceeded.
+`ns` is the time of the call alone (`time.perf_counter_ns`), inputs being built before. `kb` is the resident peak of the process so far (`resource.getrusage`, `ru_maxrss`), read after the call, interpreter included as on LeetCode; it is measured in Docker and with `--local` alike, and the history keeps the largest. Nothing traces the answer while it is timed: `tracemalloc`, used before, slowed allocation-heavy answers up to 14 times, while the limits are calibrated on untraced runs. The Docker memory limit (or the sampled resident size with `--local`) is still the one that gives Memory Limit Exceeded.
 
 Whatever the answer prints goes to stderr (file descriptor 1 is pointed there before the answer is imported; the results keep a copy of the real standard output), so it never mixes with the results; the CLI shows it only with a Runtime Error. An exception in the answer stops the program with status 1 and its traceback, cut to the answer's own frames; a malformed tests file or an unknown operation exits with status 111 after a last stderr line `whlah-harness-failure` (the CLI reads both as a harness failure; an answer that exits by itself with 111 or any other status gets a Runtime Error with that status). A float that is NaN or infinite is written as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, and text that is not valid UTF-8 has U+FFFD in place of its bad bytes: neither can equal an expected output, so both are a Wrong Answer showing what came back. The answer runs in a thread with a 512 MB stack and a recursion limit of 1,000,000, so recursive answers on deep lists and trees work.
 
@@ -50,10 +50,10 @@ The image is described by `Dockerfile`: the official `python:3.13-slim-bookworm`
 
 ## Tests
 
-`reference/` holds answers to 1 (Two Sum), 21 (lists), 88 (in place), 104 (trees), 146 (LRU Cache) and 2847 (integers above 2^53). `variants/` holds the wrong Two Sum answers (`wrong`, `slow`, `hungry`, `crashing`, `broken`), `printing.py` (prints, still Accepted) and `lru-fifo.py` (Wrong Answer on 146). They are never shown to users.
+`reference/` holds answers to 1 (Two Sum), 21 (lists), 88 (in place), 104 (trees), 146 (LRU Cache) and 2847 (integers above 2^53). `variants/` holds the wrong Two Sum answers (`wrong`, `slow`, `hungry`, `crashing`, `broken`), `printing.py` (prints, still Accepted) and `lru-fifo.py` (Wrong Answer on 146). They are never shown to users. `timing/plain.py` times an answer's calls without the harness, for the test below.
 
 ```
 cargo test python -- --ignored   # in cli/: needs python3, Docker running and the data built by `whlah fetch`
 ```
 
-`python_gives_the_six_verdicts_in_docker` and `..._without_a_container` judge the variants; `python_references_from_the_catalogue_*` open 1 and 146 with `--py` and judge the references against the calibrated limits; `sampled_catalogue_starters_compile` runs the compile step on the starters of 150+ problems of the catalogue (lists, trees, design and every in-place problem included). The `python` CI job runs them all but the two that need data.
+`python_gives_the_six_verdicts_in_docker` and `..._without_a_container` judge the variants; `python_references_from_the_catalogue_*` open 1 and 146 with `--py` and judge the references against the calibrated limits; `sampled_catalogue_starters_compile` runs the compile step on the starters of 150+ problems of the catalogue (lists, trees, design and every in-place problem included). `python_references_from_the_catalogue_timed_like_a_plain_call_*` judge the doocs solutions of 3317, 1655 and 2528 (from the doocs pages `whlah fetch` keeps) and check the harness times their worst test within 1.5 times of `timing/plain.py` in the same place. The `python` CI job runs them all but the ones that need data.
