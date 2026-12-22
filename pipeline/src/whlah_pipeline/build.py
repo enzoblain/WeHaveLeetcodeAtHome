@@ -730,6 +730,7 @@ def build(
                         problem["comparison"],
                         cleaning.trusted,
                         record.get("problem_description", ""),
+                        [t for t in tests["tests"] if t.get("official")],
                     ),
                 )
             )

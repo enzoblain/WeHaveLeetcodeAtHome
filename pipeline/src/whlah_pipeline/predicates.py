@@ -62,13 +62,19 @@ def parent_tree(parent: list) -> bool:
     """`parent[i]` is the parent of node i and the root, node 0, has parent -1."""
     if not parent or parent[0] != -1:
         return False
+    # Each node is walked once: a chain of 10^5 nodes walked from every node was quadratic.
+    reaches = [False] * len(parent)
+    reaches[0] = True
     for node in range(1, len(parent)):
-        seen, current = set(), node
-        while current != 0:
+        path, seen, current = [], set(), node
+        while not reaches[current]:
             if current in seen or not 0 <= parent[current] < len(parent):
                 return False
             seen.add(current)
+            path.append(current)
             current = parent[current]
+        for walked in path:
+            reaches[walked] = True
     return True
 
 
@@ -197,7 +203,9 @@ def balanced(text: str) -> bool:
 
 def symmetric(adjacency: list) -> bool:
     """`adjacency[a]` contains b exactly when `adjacency[b]` contains a."""
-    return all(a in adjacency[b] for a, row in enumerate(adjacency) for b in row)
+    # Sets: a search through each row was quadratic on a dense graph.
+    rows = [set(row) for row in adjacency]
+    return all(a in rows[b] for a, row in enumerate(adjacency) for b in row)
 
 
 def permutation_range(items: list, low: int, high: int) -> bool:
