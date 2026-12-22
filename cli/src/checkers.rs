@@ -3598,9 +3598,13 @@ mod tests {
         assert!(!ok(name, input, expected, json!([2, 1, 3])));
     }
 
-    /// Premium problems whose doocs page has no Python solution: only their expected outputs
-    /// are checked.
-    const WITHOUT_DOOCS: &[&str] = &["minimum-unique-word-abbreviation", "ip-to-cidr"];
+    /// Problems whose expected outputs only are checked: premium ones whose doocs page has no
+    /// Python solution, and design ones, whose expected outputs come from the doocs solutions.
+    const WITHOUT_DOOCS: &[&str] = &[
+        "minimum-unique-word-abbreviation",
+        "ip-to-cidr",
+        "design-phone-directory",
+    ];
 
     /// Every doocs solution of a problem with a built-in checker passes it on every kept test,
     /// and so does the expected output.

@@ -229,3 +229,19 @@ def test_checker_outputs_run_the_solutions_of_checker_problems(tmp_path):
     [problem] = result["problems"]
     assert problem["folder"] == "0002-b" and problem["checker"] == "b"
     assert problem["solutions"][0]["results"][0]["output"] == 6
+
+
+def test_checker_outputs_list_a_design_problem_without_running_it(tmp_path):
+    folder = tmp_path / "problems" / "0379-design-phone-directory"
+    folder.mkdir(parents=True)
+    problem = {
+        "id": 379,
+        "signature": {"kind": "design"},
+        "comparison": {"mode": "checker", "checker": "design-phone-directory"},
+    }
+    (folder / "problem.json").write_text(json.dumps(problem))
+    (folder / "tests.json").write_text(json.dumps({"tests": []}))
+    result = checker_outputs(tmp_path, lambda problem_id: ["class PhoneDirectory: ..."])
+    assert result["problems"] == [
+        {"folder": folder.name, "checker": "design-phone-directory", "solutions": []}
+    ]

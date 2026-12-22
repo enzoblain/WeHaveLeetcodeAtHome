@@ -233,6 +233,7 @@ pub fn all_wrong(input: &Value, expected: &Value) -> Vec<Wrong> {
     mutations(input, expected)
         .into_iter()
         .map(|(w, _)| w)
+        .filter(|w| w.output != *expected)
         .collect()
 }
 
@@ -461,16 +462,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_mutation_equal_to_the_expected_output_is_not_wrong() {
+        // Two released numbers of a phone directory: swapping or reversing changes nothing.
+        let expected = json!([null, null]);
+        let input = json!({"operations": ["release", "release"], "arguments": [[1], [2]]});
+        let wrong = all_wrong(&input, &expected);
+        assert!(!wrong.is_empty());
+        assert!(wrong.iter().all(|w| w.output != expected));
+    }
+
     /// Checker problems on which a mutation is itself a valid answer, so accepting it is right:
-    /// the statement takes any valid answer, and on a tiny or degenerate test (an empty or
-    /// one-element answer, equal values, a symmetric input, the input already satisfying the
-    /// statement) the mutated output is one of them. Each entry was read against its statement.
+    /// the statement takes any valid answer, and on a tiny or degenerate test (equal values, a
+    /// symmetric input, the input already satisfying the statement) the mutated output is one of
+    /// them. Each entry was read against its statement; for 379, `get` may give any free number,
+    /// and for 3313 any of the nodes marked last.
     const VALID_ANSWERS: &[u32] = &[
-        5, 108, 109, 210, 280, 324, 368, 411, 451, 471, 667, 701, 742, 751, 760, 767, 791, 842,
-        870, 888, 889, 905, 922, 927, 932, 936, 942, 969, 1042, 1054, 1092, 1111, 1125, 1171, 1203,
-        1249, 1253, 1282, 1304, 1317, 1382, 1417, 1441, 1488, 1548, 1605, 1743, 1765, 1968, 1982,
-        2028, 2097, 2099, 2122, 2178, 2212, 2334, 2371, 2392, 2610, 2647, 2699, 2732, 2733, 2900,
-        2901, 2903, 2905, 2966, 3063, 3311,
+        280, 324, 368, 379, 411, 451, 667, 742, 751, 760, 767, 791, 870, 888, 905, 927, 932, 936,
+        942, 969, 1042, 1054, 1111, 1125, 1253, 1282, 1304, 1317, 1382, 1417, 1488, 1548, 1605,
+        1743, 1968, 1982, 2028, 2097, 2099, 2122, 2178, 2212, 2334, 2371, 2610, 2647, 2699, 2732,
+        2733, 2903, 2905, 2966, 3063, 3311, 3313,
     ];
 
     /// Runs every wrong output against every unordered and checker problem of the catalogue, and
