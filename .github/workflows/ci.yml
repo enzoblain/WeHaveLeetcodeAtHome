@@ -420,8 +420,9 @@ jobs:
           WHLAH_TEST_BINARY: ${{ github.workspace }}/cli/target/debug/whlah
         run: nvim --headless -u NONE -l tests/run.lua
 
-  # The only required status check. Fails if any job above failed or was
-  # cancelled; skipped jobs (unchanged components, pr-title on push) pass.
+  # The only required status check. Passes only if every job above succeeded or
+  # was skipped (unchanged components, pr-title on push): a job that never got
+  # a runner is neither failed nor cancelled but `abandoned`.
   ci:
     if: always()
     needs: [pr-title, secrets, changes, cli, cli-macos, pipeline, pipeline-macos, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
@@ -432,6 +433,4 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          if printf '%s' "$RESULTS" | grep -qE '"(failure|cancelled)"'; then
-            exit 1
-          fi
+          printf '%s' "$RESULTS" | jq -e 'length > 0 and all(. == "success" or . == "skipped")'
