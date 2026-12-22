@@ -6,11 +6,14 @@ package solution
 // not the answer file defines them.
 
 import "base:intrinsics"
+import "base:runtime"
+import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:mem/tlsf"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
@@ -71,55 +74,278 @@ whlah_load :: proc() -> json.Array {
 // any memory limit anyway.
 WHLAH_ARENA_BYTES :: 4 << 30
 
-// The memory of one test: a TLSF heap over an anonymous mapping. Memory freed
-// during the test is reused, as with the default heap (a bump arena never
-// reuses it, so an answer that makes and deletes temporary slices in a loop
-// would run out); unmapping the region after the test gives every page back to
-// the system, the solution's leaks included.
+// The memory of one test: a TLSF heap over an anonymous mapping, this header at
+// its start so the allocator a global `[dynamic]` or `map` keeps stays valid as
+// long as the mapping. Memory freed during the test is reused, as with the
+// default heap (a bump arena never reuses it, so an answer that makes and
+// deletes temporary slices in a loop would run out). After the test, the
+// mapping is unmapped, the solution's leaks included, unless a global still
+// reaches into it (see `whlah_end_test`).
 Whlah_Arena :: struct {
 	region: []byte,
 	heap:   tlsf.Allocator,
+	// End of the highest block ever handed out: nothing above it holds a pointer.
+	top:    uintptr,
+	marked: bool,
 }
+
+// The arenas of past tests that globals still reach, in the default heap (never
+// in a global array, which the root scan would read as a reference to them).
+whlah_kept: [dynamic]^Whlah_Arena
 
 // Starts the memory accounting of one test: maps its arena (the caller makes
 // `whlah_arena_allocator` the context allocator and calls `whlah_end_test`
 // after the test) and resets the kernel's peak resident size (`VmHWM`), so
-// `whlah_peak_kb` reports this test alone. Where `/proc` cannot be written the
-// peak stays cumulative.
-whlah_begin_test :: proc(a: ^Whlah_Arena) {
+// `whlah_peak_kb` reports this test alone, plus what the globals kept from the
+// tests before. Where `/proc` cannot be written the peak stays cumulative.
+whlah_begin_test :: proc() -> ^Whlah_Arena {
 	// A crash must stay quick: a core file would include the whole arena mapping.
 	no_core := posix.rlimit{0, 0}
 	posix.setrlimit(.CORE, &no_core)
-	size := WHLAH_ARENA_BYTES
-	for size >= 1 << 20 {
+	header := mem.align_forward_int(size_of(Whlah_Arena), 64)
+	for size := WHLAH_ARENA_BYTES; size >= 1 << 20; size /= 2 {
 		base := posix.mmap(nil, uint(size), {.READ, .WRITE}, {.ANONYMOUS, .PRIVATE})
-		if base != posix.MAP_FAILED {
-			a.region = ([^]byte)(base)[:size]
-			if tlsf.init_from_buffer(&a.heap, a.region) == .None {
-				break
-			}
-			posix.munmap(base, uint(size))
-			a.region = nil
+		if base == posix.MAP_FAILED {
+			continue
 		}
-		size /= 2
+		whlah_small_pages(base, uint(size))
+		region := ([^]byte)(base)[:size]
+		a := (^Whlah_Arena)(base)
+		a.region = region
+		if tlsf.init_from_buffer(&a.heap, region[header:]) == .None {
+			a.top = uintptr(base) + uintptr(header)
+			if fd, err := os.open("/proc/self/clear_refs", {.Write}); err == nil {
+				os.write_string(fd, "5")
+				os.close(fd)
+			}
+			return a
+		}
+		posix.munmap(base, uint(size))
 	}
-	if a.region == nil {
-		fmt.eprintln("cannot allocate the memory of the test")
-		whlah_fail()
-	}
-	if fd, err := os.open("/proc/self/clear_refs", {.Write}); err == nil {
-		os.write_string(fd, "5")
-		os.close(fd)
-	}
+	fmt.eprintln("cannot allocate the memory of the test")
+	whlah_fail()
 }
 
 whlah_arena_allocator :: proc(a: ^Whlah_Arena) -> mem.Allocator {
-	return tlsf.allocator(&a.heap)
+	return {procedure = whlah_arena_proc, data = a}
 }
 
-// Releases the memory of the test.
-whlah_end_test :: proc(a: ^Whlah_Arena) {
-	posix.munmap(raw_data(a.region), uint(len(a.region)))
+// The TLSF allocator of the arena, recording how high its blocks go.
+whlah_arena_proc :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	a := (^Whlah_Arena)(data)
+	bytes, err := tlsf.allocator_proc(&a.heap, mode, size, alignment, old_memory, old_size, loc)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		if err == .None && len(bytes) > 0 {
+			a.top = max(a.top, uintptr(raw_data(bytes)) + uintptr(len(bytes)))
+		}
+	}
+	return bytes, err
+}
+
+// Ends a test: keeps the arenas a global can still reach, directly or through
+// another kept arena, and unmaps the others, so memory leaked in a test does
+// not count in the next while what a global holds (a memo table, a cache)
+// stays valid. The reach is found as a conservative collector would: every
+// aligned word of the program's globals and of the reached arenas that falls
+// inside an arena reaches it. While a thread the answer started is still
+// running, every arena is kept: its stack may point anywhere.
+whlah_end_test :: proc(current: ^Whlah_Arena) {
+	context.allocator = runtime.heap_allocator()
+	if whlah_kept.allocator.procedure == nil {
+		whlah_kept.allocator = context.allocator
+	}
+	arenas := make([dynamic]^Whlah_Arena, 0, len(whlah_kept) + 1)
+	defer delete(arenas)
+	append(&arenas, ..whlah_kept[:])
+	append(&arenas, current)
+	slice.sort_by(arenas[:], proc(x, y: ^Whlah_Arena) -> bool {
+		return uintptr(x) < uintptr(y)
+	})
+	for a in arenas {
+		a.marked = false
+	}
+	if whlah_threads() > 1 {
+		for a in arenas {
+			a.marked = true
+		}
+	} else {
+		start, end := whlah_globals()
+		whlah_mark(start, end, arenas[:])
+		// Each pass scans the arenas reached so far; it stops when one reaches no new arena.
+		scanned := make([]bool, len(arenas))
+		defer delete(scanned)
+		for changed := true; changed; {
+			changed = false
+			for a, i in arenas {
+				if a.marked && !scanned[i] {
+					scanned[i] = true
+					changed = true
+					whlah_mark_resident(a, arenas[:])
+				}
+			}
+		}
+	}
+	clear(&whlah_kept)
+	for a in arenas {
+		if a.marked {
+			append(&whlah_kept, a)
+		} else {
+			posix.munmap(raw_data(a.region), uint(len(a.region)))
+		}
+	}
+}
+
+// Marks the arenas that an aligned word of `[start, end)` points into; `arenas`
+// is sorted by address.
+whlah_mark :: proc(start, end: uintptr, arenas: []^Whlah_Arena) {
+	lo := uintptr(arenas[0])
+	last := arenas[len(arenas) - 1]
+	hi := uintptr(last) + uintptr(len(last.region))
+	for p := mem.align_forward_uintptr(start, size_of(uintptr)); p + size_of(uintptr) <= end; p += size_of(uintptr) {
+		word := (^uintptr)(p)^
+		if word < lo || word >= hi {
+			continue
+		}
+		// The last arena starting at or below `word`.
+		i, j := 0, len(arenas)
+		for j - i > 1 {
+			m := (i + j) / 2
+			if uintptr(arenas[m]) <= word {
+				i = m
+			} else {
+				j = m
+			}
+		}
+		a := arenas[i]
+		if word < uintptr(a) + uintptr(len(a.region)) {
+			a.marked = true
+		}
+	}
+}
+
+// Marks what the resident pages of `a` below its highest block point into: a
+// page never touched holds no pointer, and reading it would make it resident.
+whlah_mark_resident :: proc(a: ^Whlah_Arena, arenas: []^Whlah_Arena) {
+	page := uintptr(posix.sysconf(._PAGESIZE))
+	start := uintptr(raw_data(a.region))
+	pages := int((a.top - start + page - 1) / page)
+	resident := make([]u8, pages)
+	defer delete(resident)
+	if whlah_mincore(rawptr(start), uint(pages) * uint(page), raw_data(resident)) != 0 {
+		// Without the map of resident pages, everything below the top is read.
+		whlah_mark(start, a.top, arenas)
+		return
+	}
+	for r, i in resident {
+		if r & 1 != 0 {
+			first := start + uintptr(i) * page
+			whlah_mark(first, min(first + page, a.top), arenas)
+		}
+	}
+}
+
+when ODIN_OS == .Darwin {
+	foreign import whlah_libc "system:System"
+
+	@(private = "file")
+	Whlah_Task_Info :: struct {
+		sizes:   [6]u64,
+		counts:  [9]i32,
+		threads: i32,
+		rest:    [2]i32,
+	}
+
+	foreign whlah_libc {
+		@(link_name = "_mh_execute_header")
+		whlah_mach_header: u8
+		@(link_name = "getsegmentdata")
+		whlah_segment_data :: proc(header: rawptr, name: cstring, size: ^c.ulong) -> [^]u8 ---
+		@(link_name = "proc_pidinfo")
+		whlah_proc_pidinfo :: proc(pid: posix.pid_t, flavor: c.int, arg: u64, buffer: rawptr, size: c.int) -> c.int ---
+		@(link_name = "mincore")
+		whlah_mincore :: proc(addr: rawptr, length: uint, vec: [^]u8) -> c.int ---
+	}
+
+	whlah_small_pages :: proc(base: rawptr, size: uint) {}
+
+	// Bounds of the program's global variables: its `__DATA` segment.
+	whlah_globals :: proc() -> (uintptr, uintptr) {
+		size: c.ulong
+		start := whlah_segment_data(&whlah_mach_header, "__DATA", &size)
+		return uintptr(start), uintptr(start) + uintptr(size)
+	}
+
+	// Number of threads of the process.
+	whlah_threads :: proc() -> int {
+		info: Whlah_Task_Info
+		// PROC_PIDTASKINFO
+		if whlah_proc_pidinfo(posix.getpid(), 4, 0, &info, size_of(info)) != size_of(info) {
+			return 1
+		}
+		return int(info.threads)
+	}
+} else {
+	foreign import whlah_libc "system:c"
+
+	foreign whlah_libc {
+		// Set by the C start files and the linker around `.data` and `.bss`.
+		@(link_name = "__data_start")
+		whlah_data_start: u8
+		@(link_name = "_end")
+		whlah_data_end: u8
+		@(link_name = "mincore")
+		whlah_mincore :: proc(addr: rawptr, length: uint, vec: [^]u8) -> c.int ---
+		@(link_name = "madvise")
+		whlah_madvise :: proc(addr: rawptr, length: uint, advice: c.int) -> c.int ---
+	}
+
+	// Asks for 4 KB pages at both ends of an arena, where the heap's header,
+	// its end marker and the small blocks of a test lie: with transparent huge
+	// pages, the few bytes a test leaves in a kept arena would hold two 2 MB
+	// pages resident. Large blocks, further in, keep the faster huge pages.
+	whlah_small_pages :: proc(base: rawptr, size: uint) {
+		MADV_NOHUGEPAGE :: 15
+		ends :: 2 << 20
+		if size <= 2 * ends {
+			whlah_madvise(base, size, MADV_NOHUGEPAGE)
+			return
+		}
+		whlah_madvise(base, ends, MADV_NOHUGEPAGE)
+		whlah_madvise(rawptr(uintptr(base) + uintptr(size - ends)), ends, MADV_NOHUGEPAGE)
+	}
+
+	// Bounds of the program's global variables: `.data` and `.bss`.
+	whlah_globals :: proc() -> (uintptr, uintptr) {
+		return uintptr(&whlah_data_start), uintptr(&whlah_data_end)
+	}
+
+	// Number of threads of the process (`Threads:` of `/proc/self/status`).
+	whlah_threads :: proc() -> int {
+		data, err := os.read_entire_file("/proc/self/status", context.allocator)
+		if err != nil {
+			return 1
+		}
+		defer delete(data)
+		text := string(data)
+		for line in strings.split_lines_iterator(&text) {
+			if strings.has_prefix(line, "Threads:") {
+				n, _ := strconv.parse_int(strings.trim_space(line[len("Threads:"):]))
+				return n
+			}
+		}
+		return 1
+	}
 }
 
 // Peak resident memory of this process in kilobytes (`VmHWM`), or 0 where

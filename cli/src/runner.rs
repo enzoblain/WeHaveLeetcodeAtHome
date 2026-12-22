@@ -1634,6 +1634,25 @@ mod variants {
         )
     }
 
+    /// Turns the Two Sum example into 509 Fibonacci Number, with values asked again in
+    /// later tests.
+    fn fibonacci(problem: &mut Value, tests: &mut Value) {
+        problem["signature"] = serde_json::json!({
+            "kind": "function",
+            "name": "fib",
+            "params": [{ "name": "n", "type": "int" }],
+            "returns": "int"
+        });
+        problem["comparison"] = serde_json::json!({ "mode": "exact" });
+        let fib = |n: usize| (0..n).fold((0u64, 1u64), |(a, b), _| (b, a + b)).0;
+        // Every n up to 90 in a scattered order, so 91 tests each keep a box, then ten again.
+        tests["tests"] = (0..91)
+            .map(|i| i * 37 % 91)
+            .chain([2, 10, 5, 30, 10, 0, 1, 20, 90, 25])
+            .map(|n| serde_json::json!({ "input": { "n": n }, "output": fib(n) }))
+            .collect();
+    }
+
     fn all_variants(backend: &dyn Backend, with_memory: bool) {
         check(backend, "accepted", |v| {
             assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
@@ -1666,6 +1685,46 @@ mod variants {
             if let Some(mb) = peak_mb {
                 assert!(mb < 20.0, "peak {mb} MB: freed memory is not reused");
             }
+        });
+        // 64 tests leaking 8 MB each, 512 MB in all, twice the limit: still one test's worth.
+        check_changed(
+            backend,
+            "allocating",
+            &variant("allocating"),
+            |_, tests| {
+                let first = tests["tests"][0].clone();
+                tests["tests"] = Value::Array(vec![first; 64]);
+            },
+            |v| {
+                let Verdict::Accepted {
+                    tests: 64, peak_mb, ..
+                } = v
+                else {
+                    panic!("{v:?}")
+                };
+                if let Some(mb) = peak_mb {
+                    assert!((8.0..20.0).contains(&mb), "peak {mb} MB is not per test");
+                }
+            },
+        );
+        // 509 with a global table and a global map of boxes: what one test leaves in globals
+        // is still there in the next, and the 91 tests that keep memory do not add up.
+        check_changed(backend, "global", &variant("global"), fibonacci, |v| {
+            let Verdict::Accepted {
+                tests: 101,
+                peak_mb,
+                ..
+            } = v
+            else {
+                panic!("{v:?}")
+            };
+            if let Some(mb) = peak_mb {
+                assert!(mb < 20.0, "peak {mb} MB: the kept tests add up");
+            }
+        });
+        // A thread still reading memory of its test after the call does not crash.
+        check(backend, "threaded", |v| {
+            assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
         });
         check(backend, "wrong", |v| {
             let Verdict::WrongAnswer {
