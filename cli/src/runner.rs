@@ -28,6 +28,7 @@ use crate::compare;
 use crate::docker::Docker;
 use crate::home;
 use crate::index;
+use crate::interrupt;
 use crate::language::{self, Language};
 use crate::local::Local;
 use crate::output;
@@ -559,7 +560,11 @@ pub fn test_answer(
             fs::write(build.join("tests.json"), tests.to_string())
                 .map_err(|e| format!("cannot write the examples: {e}"))?;
         }
-        execute(backend, &build, &problem, &tests, limits)?
+        let result = execute(backend, &build, &problem, &tests, limits);
+        // A stop kills the answer, which wakes this thread with a verdict (or an error)
+        // nobody asked for: it must be neither recorded nor printed.
+        interrupt::checkpoint();
+        result?
     };
     if !examples {
         saves::record(home, n, language, &file, &answer, &verdict, limits)?;

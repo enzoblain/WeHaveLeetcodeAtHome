@@ -104,6 +104,15 @@ pub fn watch_container(name: &str) -> Guard {
     register(Target::Container(name.to_string()))
 }
 
+/// Returns while no signal is being handled; otherwise never returns, for the exit is under
+/// way. Called once a run ends, before its verdict is recorded or printed: the signal thread
+/// sets the flag before it kills anything, so an ending its kill caused always lands here.
+pub fn checkpoint() {
+    while state().stopping {
+        thread::park();
+    }
+}
+
 extern "C" fn on_signal(sig: i32) {
     let byte = sig as u8;
     // SAFETY: `write` is async-signal-safe and the byte lives on this stack frame.
