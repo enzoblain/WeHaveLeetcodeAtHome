@@ -104,7 +104,12 @@ fn odin_compile(src: &Path, out: &Path, container: bool) -> Vec<String> {
 }
 
 fn python_harness(problem: &Problem) -> Result<HarnessFiles, String> {
-    Ok(vec![(python::HARNESS_FILE, python::harness(problem)?)])
+    let mut files: HarnessFiles = python::SITE_FILES
+        .iter()
+        .map(|(name, text)| (*name, text.to_string()))
+        .collect();
+    files.push((python::HARNESS_FILE, python::harness(problem)?));
+    Ok(files)
 }
 
 fn rust_harness(problem: &Problem) -> Result<HarnessFiles, String> {

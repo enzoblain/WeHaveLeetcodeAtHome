@@ -71,7 +71,7 @@ Every problem has a language-neutral signature and JSON tests. Outputs are compa
 | Language | Flag | Docker image pins | Toolchain for `--local` |
 |---|---|---|---|
 | Odin | `--odin` | Odin `dev-2026-09` on Debian bookworm | `odin` |
-| Python | `--py` (`--python`) | Python 3.13 | `python3` |
+| Python | `--py` (`--python`) | Python 3.13 | `python3` (3.9 or newer; `sortedcontainers` and LeetCode's ready-made names such as `deque` and `inf` need no install or import) |
 | Rust | `--rust` | Rust 1.92 | `rustc` |
 | C++ | `--cpp` | GCC 14.3.0 (`-std=c++20 -O2`) | a C++20 compiler (`c++`) |
 | Haskell | `--hs` (`--haskell`) | GHC 9.10.3 | GHC 9.4 or later (`ghc`) |
