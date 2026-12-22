@@ -128,3 +128,63 @@ def parse_tests(source: str, signature: Signature) -> tuple[list[dict], list[str
         except ValueError as error:
             dropped.append(str(error))
     return tests, dropped
+
+
+_WORDS = {"true": True, "false": False, "null": None}
+
+
+def _io_output(text: str, type_: str) -> object:
+    """Read the `output` string of an `input_output` entry as a value of `type_`.
+
+    Strings are sometimes quoted and sometimes not; a text that is no literal is taken as the
+    string itself when the type is a string. Anything else is an error of the dataset.
+    """
+    if not isinstance(text, str):
+        raise ValueError("output is not a string")
+    text = text.strip()
+    try:
+        return _literal(ast.parse(text, mode="eval").body)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        pass
+    if text.lower() in _WORDS and type_ != "string":
+        return _WORDS[text.lower()]
+    if type_ == "string":
+        return text
+    raise ValueError(f"output {text[:40]!r} is not a literal")
+
+
+def parse_io_tests(entries: list[dict], signature: Signature) -> tuple[list[dict], list[str]]:
+    """Convert the `input_output` entries of a dataset record; return (tests, dropped reasons).
+
+    An input is written `a = 1, b = [2]`, an output is the text of a value. An output that is
+    an error message or does not fit the return type drops the entry. Entries are untrusted
+    until solutions agree with them (see build.py).
+    """
+    tests, dropped = [], []
+    for entry in entries:
+        try:
+            if not isinstance(entry.get("input"), str):
+                raise ValueError("input is not a string")
+            call = ast.parse(f"f({entry['input']})", mode="eval").body
+            if not isinstance(call, ast.Call) or call.args:
+                raise ValueError("input is not a list of named arguments")
+            given = {k.arg[0].lower() + k.arg[1:]: _literal(k.value) for k in call.keywords}
+            if list(given) != [n for n, _ in signature.params]:
+                raise ValueError("arguments do not match the signature")
+            inputs = {n: normalize(given[n], t) for n, t in signature.params}
+            if signature.mutates:
+                tests.append({"input": inputs})
+            else:
+                output = _io_output(entry["output"], signature.returns)
+                tests.append({"input": inputs, "output": normalize(output, signature.returns)})
+        except (
+            ValueError,
+            SyntaxError,
+            MemoryError,
+            RecursionError,
+            TypeError,
+            KeyError,
+            AttributeError,
+        ) as e:
+            dropped.append(str(e))
+    return tests, dropped
