@@ -75,23 +75,32 @@ whlah_load :: proc() -> json.Array {
 WHLAH_ARENA_BYTES :: 4 << 30
 
 // The memory of one test: a TLSF heap over an anonymous mapping, this header at
-// its start so the allocator a global `[dynamic]` or `map` keeps stays valid as
-// long as the mapping. Memory freed during the test is reused, as with the
-// default heap (a bump arena never reuses it, so an answer that makes and
-// deletes temporary slices in a loop would run out). After the test, the
-// mapping is unmapped, the solution's leaks included, unless a global still
-// reaches into it (see `whlah_end_test`).
+// its start. Memory freed during the test is reused, as with the default heap
+// (a bump arena never reuses it, so an answer that makes and deletes temporary
+// slices in a loop would run out). After the test, the mapping is unmapped, the
+// solution's leaks included, unless a global still reaches into it (see
+// `whlah_end_test`).
 Whlah_Arena :: struct {
 	region: []byte,
 	heap:   tlsf.Allocator,
 	// End of the highest block ever handed out: nothing above it holds a pointer.
 	top:    uintptr,
 	marked: bool,
+	// Kept after its test, its unused address space given back: it no longer allocates.
+	kept:   bool,
 }
 
-// The arenas of past tests that globals still reach, in the default heap (never
-// in a global array, which the root scan would read as a reference to them).
-whlah_kept: [dynamic]^Whlah_Arena
+// Where the harness's allocator finds the arenas. It lives in the default heap,
+// which the root scan never reads: a global pointer to an arena would make the
+// scan keep it.
+Whlah_State :: struct {
+	// The arena of the running test, nil between tests.
+	current: ^Whlah_Arena,
+	// The arenas of past tests that globals still reach, sorted by address.
+	kept:    [dynamic]^Whlah_Arena,
+}
+
+whlah_state: ^Whlah_State
 
 // Starts the memory accounting of one test: maps its arena (the caller makes
 // `whlah_arena_allocator` the context allocator and calls `whlah_end_test`
@@ -99,6 +108,10 @@ whlah_kept: [dynamic]^Whlah_Arena
 // `whlah_peak_kb` reports this test alone, plus what the globals kept from the
 // tests before. Where `/proc` cannot be written the peak stays cumulative.
 whlah_begin_test :: proc() -> ^Whlah_Arena {
+	if whlah_state == nil {
+		whlah_state = new(Whlah_State, runtime.heap_allocator())
+		whlah_state.kept.allocator = runtime.heap_allocator()
+	}
 	// A crash must stay quick: a core file would include the whole arena mapping.
 	no_core := posix.rlimit{0, 0}
 	posix.setrlimit(.CORE, &no_core)
@@ -114,6 +127,7 @@ whlah_begin_test :: proc() -> ^Whlah_Arena {
 		a.region = region
 		if tlsf.init_from_buffer(&a.heap, region[header:]) == .None {
 			a.top = uintptr(base) + uintptr(header)
+			whlah_state.current = a
 			if fd, err := os.open("/proc/self/clear_refs", {.Write}); err == nil {
 				os.write_string(fd, "5")
 				os.close(fd)
@@ -126,11 +140,17 @@ whlah_begin_test :: proc() -> ^Whlah_Arena {
 	whlah_fail()
 }
 
+// The allocator of the tests. Every allocator a test hands out is this one,
+// whatever arena was current then: a global `[dynamic]` or `map` filled in an
+// earlier test keeps it, and its new blocks still go to the running test.
 whlah_arena_allocator :: proc(a: ^Whlah_Arena) -> mem.Allocator {
-	return {procedure = whlah_arena_proc, data = a}
+	return {procedure = whlah_arena_proc, data = nil}
 }
 
-// The TLSF allocator of the arena, recording how high its blocks go.
+// Allocates in the arena of the running test (in the default heap between
+// tests, for a thread the answer left running), and frees or resizes a block in
+// the arena that holds it: a kept arena never grows, so its unused address
+// space can be given back (see `whlah_keep`).
 whlah_arena_proc :: proc(
 	data: rawptr,
 	mode: mem.Allocator_Mode,
@@ -142,15 +162,100 @@ whlah_arena_proc :: proc(
 	[]byte,
 	mem.Allocator_Error,
 ) {
-	a := (^Whlah_Arena)(data)
-	bytes, err := tlsf.allocator_proc(&a.heap, mode, size, alignment, old_memory, old_size, loc)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if err == .None && len(bytes) > 0 {
-			a.top = max(a.top, uintptr(raw_data(bytes)) + uintptr(len(bytes)))
+	current := whlah_state.current
+	switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		return whlah_alloc_in(current, mode, size, alignment, loc)
+	case .Free:
+		if old_memory == nil {
+			return nil, .None
 		}
+		return whlah_proc_in(whlah_owner(old_memory), .Free, 0, 0, old_memory, old_size, loc)
+	case .Resize, .Resize_Non_Zeroed:
+		alloc_mode: mem.Allocator_Mode = .Alloc if mode == .Resize else .Alloc_Non_Zeroed
+		if old_memory == nil {
+			return whlah_alloc_in(current, alloc_mode, size, alignment, loc)
+		}
+		owner := whlah_owner(old_memory)
+		if owner == current {
+			return whlah_alloc_in(current, mode, size, alignment, loc, old_memory, old_size)
+		}
+		// The block is in a kept arena or the default heap: it moves to the running test.
+		moved: []byte
+		if size > 0 {
+			err: mem.Allocator_Error
+			moved, err = whlah_alloc_in(current, alloc_mode, size, alignment, loc)
+			if err != .None {
+				return nil, err
+			}
+			mem.copy(raw_data(moved), old_memory, min(old_size, size))
+		}
+		whlah_proc_in(owner, .Free, 0, 0, old_memory, old_size, loc)
+		return moved, .None
+	case .Free_All, .Query_Features, .Query_Info:
+		return whlah_proc_in(current, mode, size, alignment, old_memory, old_size, loc)
+	}
+	return nil, .Mode_Not_Implemented
+}
+
+// Calls the allocator of arena `a` (the default heap when nil) and records how
+// high its blocks go.
+whlah_alloc_in :: proc(
+	a: ^Whlah_Arena,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	loc: runtime.Source_Code_Location,
+	old_memory: rawptr = nil,
+	old_size := 0,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	bytes, err := whlah_proc_in(a, mode, size, alignment, old_memory, old_size, loc)
+	if a != nil && err == .None && len(bytes) > 0 {
+		a.top = max(a.top, uintptr(raw_data(bytes)) + uintptr(len(bytes)))
 	}
 	return bytes, err
+}
+
+whlah_proc_in :: proc(
+	a: ^Whlah_Arena,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc: runtime.Source_Code_Location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	if a == nil {
+		heap := runtime.heap_allocator()
+		return heap.procedure(heap.data, mode, size, alignment, old_memory, old_size, loc)
+	}
+	return tlsf.allocator_proc(&a.heap, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// The arena holding `p`: the running one, a kept one, or nil for the default heap.
+whlah_owner :: proc(p: rawptr) -> ^Whlah_Arena {
+	address := uintptr(p)
+	if c := whlah_state.current; c != nil && address >= uintptr(c) && address < c.top {
+		return c
+	}
+	kept := whlah_state.kept[:]
+	i, j := 0, len(kept)
+	for i < j {
+		m := (i + j) / 2
+		if uintptr(kept[m]) <= address {
+			i = m + 1
+		} else {
+			j = m
+		}
+	}
+	if i > 0 && address < kept[i - 1].top {
+		return kept[i - 1]
+	}
+	return nil
 }
 
 // Ends a test: keeps the arenas a global can still reach, directly or through
@@ -162,12 +267,11 @@ whlah_arena_proc :: proc(
 // running, every arena is kept: its stack may point anywhere.
 whlah_end_test :: proc(current: ^Whlah_Arena) {
 	context.allocator = runtime.heap_allocator()
-	if whlah_kept.allocator.procedure == nil {
-		whlah_kept.allocator = context.allocator
-	}
-	arenas := make([dynamic]^Whlah_Arena, 0, len(whlah_kept) + 1)
+	state := whlah_state
+	state.current = nil
+	arenas := make([dynamic]^Whlah_Arena, 0, len(state.kept) + 1)
 	defer delete(arenas)
-	append(&arenas, ..whlah_kept[:])
+	append(&arenas, ..state.kept[:])
 	append(&arenas, current)
 	slice.sort_by(arenas[:], proc(x, y: ^Whlah_Arena) -> bool {
 		return uintptr(x) < uintptr(y)
@@ -196,13 +300,35 @@ whlah_end_test :: proc(current: ^Whlah_Arena) {
 			}
 		}
 	}
-	clear(&whlah_kept)
+	clear(&state.kept)
 	for a in arenas {
 		if a.marked {
-			append(&whlah_kept, a)
+			whlah_keep(a)
+			append(&state.kept, a)
 		} else {
 			posix.munmap(raw_data(a.region), uint(len(a.region)))
 		}
+	}
+}
+
+// Gives back the address space of a kept arena between its highest block and
+// the end marker of its heap, in its last pages: each arena reserves 4 GB, and
+// a limit on the address space (`--local` on Linux) would otherwise stop the
+// tests after a few kept ones. A kept arena allocates no more (see
+// `whlah_arena_proc`); freeing one of its blocks only writes next to its blocks
+// and in the end marker, both still mapped.
+whlah_keep :: proc(a: ^Whlah_Arena) {
+	if a.kept {
+		return
+	}
+	a.kept = true
+	page := uintptr(posix.sysconf(._PAGESIZE))
+	start := raw_data(a.region)
+	// The free block after the highest one starts with a header just above it.
+	used := mem.align_forward_uintptr(a.top + 64, page)
+	tail := uintptr(start) + uintptr(len(a.region)) - 2 * page
+	if used < tail {
+		posix.munmap(rawptr(used), uint(tail - used))
 	}
 }
 
