@@ -1,6 +1,6 @@
 //! `whlah test <n>`: assembling the build folder, running the answer and judging it.
 //!
-//! The build folder `<home>/build/<n>/` is rebuilt on every run and never touches the
+//! The build folder `<home>/build/<n>-<pid>-<count>/` is made anew for every run and never touches the
 //! user's folder, which keeps only the answer file:
 //!
 //! ```text
@@ -18,6 +18,7 @@ use std::fs;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -767,7 +768,7 @@ pub fn test_answer(
         }
     } else {
         backend.prepare_for(language)?;
-        let build = home.join("build").join(n.to_string());
+        let build = fresh_build_folder(home, n);
         assemble(&build, &problem, &answer, &folder.join("tests.json"))?;
         // The harness reads the tests in the order they are judged, large ones included.
         fs::write(build.join("tests.json"), tests.to_string())
@@ -782,6 +783,40 @@ pub fn test_answer(
         language,
         file,
     })
+}
+
+/// Age after which a build folder is a leftover of an earlier run: no run lasts that long.
+const STALE_BUILD: Duration = Duration::from_secs(3600);
+
+/// Counts the folders made by this process, so two runs of one process never share one.
+static BUILD_COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// A build folder of its own for one run of problem `n` (`build/<n>-<pid>-<count>`), so
+/// simultaneous runs never write in the same folder; old ones are removed on the way.
+fn fresh_build_folder(home: &Path, n: u32) -> PathBuf {
+    let root = home.join("build");
+    remove_stale_builds(&root);
+    let count = BUILD_COUNTER.fetch_add(1, Ordering::Relaxed);
+    root.join(format!("{n}-{}-{count}", std::process::id()))
+}
+
+/// Removes the build folders under `root` not touched for [`STALE_BUILD`]; errors are
+/// ignored because another run may be removing the same folder.
+fn remove_stale_builds(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STALE_BUILD);
+        if old && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// `render` with the verdict name on the first line in color (when colors are on).
@@ -1516,7 +1551,11 @@ mod variants {
             [answer_name(file).as_str()],
             "{name} left files behind"
         );
-        assert!(home.join("build/1").is_dir());
+        assert!(fs::read_dir(home.join("build")).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("1-")));
         assert!(
             home.join("history/1/runs.jsonl").is_file(),
             "{name} was not recorded"
