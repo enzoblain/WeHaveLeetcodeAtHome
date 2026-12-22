@@ -24,6 +24,8 @@ mod search;
 mod show;
 mod stats;
 mod style;
+#[cfg(test)]
+mod wrong_answers;
 
 use std::process::ExitCode;
 
