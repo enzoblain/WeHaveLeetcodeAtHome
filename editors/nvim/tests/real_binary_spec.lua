@@ -178,6 +178,36 @@ return {
     eq(#vim.fn.glob(env.home .. "/history/1/*-closed.py", false, true), 1, "saved copy")
   end),
 
+  history_twice_and_lang_during_a_test = case(function()
+    local s = open_two_sum()
+    judge(s, "adapters/python/reference/0001-two-sum.py", "Whlah test --local")
+    local original = vim.ui.select, nil
+    vim.ui.select = function(items, _, on_choice)
+      on_choice(items[1], 1)
+    end
+    for _ = 1, 2 do
+      vim.api.nvim_set_current_tabpage(s.tab)
+      vim.cmd("Whlah history")
+    end
+    vim.ui.select = original
+    local named = vim.tbl_filter(function(b)
+      return vim.api.nvim_buf_get_name(b):find("whlah://history", 1, true)
+    end, vim.api.nvim_list_bufs())
+    eq(#named, 1, "history buffers")
+    vim.cmd("Whlah test --local")
+    eq(s.judging, true)
+    vim.cmd("Whlah lang rust")
+    eq(s.lang, "py", "language changed during the run")
+    wait(function()
+      return not s.judging
+    end, "no verdict")
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative ~= "" then
+        vim.api.nvim_win_close(win, true)
+      end
+    end
+  end),
+
   examples_run_only_the_official_tests = case(function()
     local lines = judge(open_two_sum(), "adapters/python/reference/0001-two-sum.py", "Whlah examples --local")
     eq(lines[2], "examples only: nothing is recorded")

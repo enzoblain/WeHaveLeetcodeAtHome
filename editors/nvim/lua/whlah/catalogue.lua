@@ -215,6 +215,16 @@ function M.diff(s, attempt)
   if not vim.api.nvim_win_is_valid(s.answer_win) then
     return warn("the answer window is closed")
   end
+  -- Choosing the same attempt again must not fail with E95 on its buffer name: the old
+  -- window goes first, and a buffer left under the name is wiped.
+  if s.diff_win and vim.api.nvim_win_is_valid(s.diff_win) then
+    vim.api.nvim_win_close(s.diff_win, true)
+  end
+  local name = ("whlah://history/%s %s"):format(attempt.stamp, attempt.tag)
+  local old = vim.fn.bufnr("^" .. vim.fn.escape(name, "\\.*$^~[]") .. "$")
+  if old ~= -1 and vim.api.nvim_buf_is_valid(old) then
+    pcall(vim.api.nvim_buf_delete, old, { force = true })
+  end
   vim.api.nvim_set_current_win(s.answer_win)
   local answer_win = s.answer_win
   vim.cmd("diffthis")
@@ -226,7 +236,7 @@ function M.diff(s, attempt)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].modifiable = false
   vim.bo[buf].filetype = vim.bo[vim.api.nvim_win_get_buf(answer_win)].filetype
-  vim.api.nvim_buf_set_name(buf, ("whlah://history/%s %s"):format(attempt.stamp, attempt.tag))
+  vim.api.nvim_buf_set_name(buf, name)
   vim.api.nvim_win_set_buf(win, buf)
   vim.wo[win].winbar = ("%%#Title# %s %%* %s"):format(attempt.stamp, attempt.tag)
   vim.cmd("diffthis")
