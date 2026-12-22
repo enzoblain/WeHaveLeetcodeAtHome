@@ -183,7 +183,7 @@
       ]
     },
     "limits": {
-      "description": "Resource limits, calibrated by the pipeline from the trusted reference solutions.",
+      "description": "Resource limits, calibrated by the pipeline from the trusted reference solutions, on the small tests and on the problem's large tests when it has some (the higher of the two). The CLI applies a time margin per language on top (language.rs).",
       "type": "object",
       "additionalProperties": false,
       "required": ["timeMs", "memoryMb"],

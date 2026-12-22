@@ -6,7 +6,7 @@
 
 ## Why
 
-LeetCode keeps its test cases hidden. The best public dataset, [LeetCodeDataset](https://huggingface.co/datasets/newfacade/LeetCodeDataset), has about 2,900 Python problems with around 100 tests each, but its tests are generated: some inputs break the problem's constraints, answers that may come in any order are compared exactly, and everything is Python-only. A correct LeetCode solution can fail them.
+LeetCode keeps its test cases hidden. The best public dataset, [LeetCodeDataset](https://huggingface.co/datasets/newfacade/LeetCodeDataset), has about 2,900 Python problems with around 100 tests each, but its tests are generated: some inputs break the problem's constraints, answers that may come in any order are compared exactly, and everything is Python-only. A correct LeetCode solution can fail them, and a far too slow one can pass them, because the tests are small.
 
 This project cleans those tests, stores every problem in one language-neutral format, and adds a CLI to browse problems, start a solution and run it in a sandbox.
 
@@ -41,6 +41,15 @@ This project cleans those tests, stores every problem in one language-neutral fo
 ### Neovim
 
 `editors/nvim/` is a Neovim plugin (0.10 or later) that wraps the binary: `:Whlah open 1 py` opens the statement beside your answer, `:Whlah test` judges it without freezing the editor and shows the verdict, `:Whlah history` diffs your attempts, `:Whlah stats` draws your progress. Add the folder to your runtime path (`vim.opt.runtimepath:append("<checkout>/editors/nvim")`) or point lazy.nvim at it with `dir`. Install, options, commands and keymaps are in [`editors/nvim/README.md`](editors/nvim/README.md) and, once `:helptags` has run, `:help whlah`.
+
+## What a verdict guarantees
+
+- **Wrong answers are caught on cleaned tests.** Tests that break the statement's constraints or promises are dropped, answers that may come in any order are compared without order, answers where order matters are compared exactly, and problems with several valid answers are judged by a checker built into the CLI. A problem whose checker is not built in yet is never judged: `whlah test` says "Not judged".
+- **Too slow is caught on large inputs.** For most function problems whose constraints allow it, the build adds a few generated tests near the stated maximum (random, sorted, all equal, alternating), checked by the constraint validator, with expected outputs that several trusted solutions agree on. They run after the small tests, so a wrong idea still fails on a short, readable test. The time limit of a test is calibrated on the fastest trusted solution (Python) with a margin, times a small factor for Python and Haskell; the memory limit is calibrated the same way. An answer too slow for the stated sizes gets Time Limit Exceeded, in Docker and with `--local`.
+- **Accepted is not LeetCode's Accepted.** The tests are generated, not LeetCode's hidden ones, so a wrong answer can slip through on an input nobody generated, and an answer that is slow only on an adversarial shape the generators do not produce can be accepted. Limits are calibrated against a Python reference on your machine, not against LeetCode's servers, so a time near the limit is a hint, not a proof. A large input starts at 90% of the stated length (smaller when the validator rejects it) and holds at most 120,000 generated values, so for the biggest bounds it stays below the maximum.
+- **Design problems and some function problems have no large input**: design problems (classes driven by a list of calls), and function problems with no constraint validator, no stated bound of 10^4 or more, no trusted solution fast enough, trusted solutions that disagree, or no generator for a parameter type. On those, only the small tests run, so a quadratic answer can be Accepted.
+
+To see whether a problem has a large input, look for `large.json.gz` in its folder: `ls ~/.whlah/data/problems/0053-maximum-subarray/`. After `whlah fetch`, `~/.whlah/data/report.json` lists them under `largeTests`: `eligible`, `covered` and `share` count the problems with a stated size of 10^4 or more, and `uncovered` gives each other one with its reason. Example: `jq '.largeTests.uncovered[] | select(.id == 1)' ~/.whlah/data/report.json`. The format and generation rules are in [`docs/architecture.md`](docs/architecture.md#largejsongz).
 
 ## How it works
 
