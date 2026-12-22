@@ -1959,13 +1959,11 @@ fn phone_directory(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
         return Some(false);
     }
     let mut free: HashSet<i64> = HashSet::new();
-    let mut capacity = 0;
     for ((op, args), out) in operations.iter().zip(arguments).zip(outputs) {
         let arg = args.as_array()?.first().and_then(int);
         let fine = match *op {
             "PhoneDirectory" => {
-                capacity = arg?;
-                free = (0..capacity).collect();
+                free = (0..arg?).collect();
                 out.is_null()
             }
             "get" => match out.as_i64() {
@@ -1974,10 +1972,10 @@ fn phone_directory(input: &Value, _: &Value, actual: &Value) -> Option<bool> {
                 None => false,
             },
             "check" => out.as_bool() == Some(free.contains(&arg?)),
+            // The reference adds any released number to the pool, even one outside the
+            // directory, and the generated tests do release such numbers.
             "release" => {
-                if (0..capacity).contains(&arg?) {
-                    free.insert(arg?);
-                }
+                free.insert(arg?);
                 out.is_null()
             }
             _ => false,
