@@ -37,6 +37,7 @@ This project cleans those tests, stores every problem in one language-neutral fo
 | 0 | Success, or the answer is Accepted |
 | 1 | Any other verdict (`whlah test`) |
 | 2 | Usage or system error |
+| 3 | `whlah test` printed its verdict but could not record it (a warning follows on stderr) |
 | 130, 143 | Interrupted by SIGINT (Ctrl-C) or SIGTERM: the answer's processes and its container are stopped and the attempt is not recorded (SIGHUP gives 129) |
 
 ### Neovim
