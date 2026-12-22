@@ -15,6 +15,12 @@ for f in "$src"/*.hs; do
 done
 [ -n "$answer" ] || { echo "no answer file in $src" >&2; exit 1; }
 cd "$src"
+# Without the header GHC calls the file `Main` and fails on a missing `main`, which says
+# nothing about what to change.
+grep -Eq '^module[[:space:]]+Solution([[:space:]]|\(|$)' "$answer" || {
+    echo "$answer must start with \`module Solution where\`: the harness imports the answer as the module Solution" >&2
+    exit 1
+}
 # Relative paths keep the answer's own file name in the compiler's messages.
 # Warnings are silenced, as LeetCode shows none; -T lets the harness read the
 # RTS statistics it measures memory with.

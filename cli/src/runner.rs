@@ -358,6 +358,13 @@ pub fn judge(
     })
 }
 
+/// Whether a line failed to parse because of its content's size (an integer of more than 308
+/// digits, a list nested too deep) and not because the harness wrote a broken line.
+fn unrepresentable(error: &serde_json::Error) -> bool {
+    let message = error.to_string();
+    message.contains("number out of range") || message.contains("recursion limit exceeded")
+}
+
 /// Judges the result `line` of test `i`: its time and peak (ns, kb) when it passes, or the
 /// verdict it decides when it fails.
 fn judge_line(
@@ -368,11 +375,23 @@ fn judge_line(
     limits: Limits,
 ) -> Result<Result<(u64, u64), Verdict>, String> {
     let total = cases.len();
-    let parsed: Value = serde_json::from_str(line)
-        .map_err(|e| format!("unreadable output of the harness ({e}): {line}"))?;
     let case = cases
         .get(i)
         .ok_or("the harness printed more results than there are tests")?;
+    let parsed: Value = match serde_json::from_str(line) {
+        Ok(parsed) => parsed,
+        // The answer returned what JSON in this reader cannot hold: its fault, not the harness's.
+        Err(e) if unrepresentable(&e) => {
+            return Ok(Err(Verdict::WrongAnswer {
+                test: i + 1,
+                tests: total,
+                input: case["input"].clone(),
+                expected: case["output"].clone(),
+                got: json!(format!("a value too large to read ({e})")),
+            }));
+        }
+        Err(e) => return Err(format!("unreadable output of the harness ({e}): {line}")),
+    };
     let got = parsed.get("output").cloned().unwrap_or(Value::Null);
     if !compare::matches(problem, &case["input"], &case["output"], &got)? {
         return Ok(Err(Verdict::WrongAnswer {
@@ -403,10 +422,34 @@ pub const HARNESS_FAILURE: i32 = 111;
 /// The last stderr line of a harness that stops on its own failure.
 pub const HARNESS_MARKER: &str = "whlah-harness-failure";
 
+/// Drops the folder from the Odin source locations of a message (`/build/run/x.odin(5:3)`
+/// becomes `x.odin(5:3)`): the folder is whlah's, not the user's.
+fn without_build_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let mut rest = line;
+        while let Some(at) = rest.find(".odin(") {
+            let head = &rest[..at];
+            let start = head.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            let name = head[start..].rsplit('/').next().unwrap_or("");
+            out.push_str(&rest[..start]);
+            out.push_str(name);
+            out.push_str(".odin(");
+            rest = &rest[at + ".odin(".len()..];
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// A readable reason for a stop: the program's last words, or the signal, or the status
 /// of an answer that exited by itself.
 fn crash_message(code: Option<i32>, stderr: &str) -> String {
-    let text = stderr.trim();
+    let text = without_build_paths(stderr.trim());
+    let text = text.as_str();
     let signal = match code {
         Some(132) => Some("illegal instruction"),
         Some(133) => Some("trap (a failed assertion or out-of-bounds access)"),
@@ -1171,10 +1214,9 @@ pub fn run(
 /// Exit status of a finished test; prints the warning of a failed recording.
 fn exit_status(tested: &Tested) -> u8 {
     if let Some(warning) = &tested.warning {
-        eprintln!(
-            "{}",
-            crate::style::error_line(&format!("the verdict was not recorded: {warning}"))
-        );
+        crate::output::warn(&crate::style::error_line(&format!(
+            "the verdict was not recorded: {warning}"
+        )));
         3
     } else if matches!(tested.verdict, Verdict::Accepted { .. }) {
         0
@@ -1249,6 +1291,28 @@ mod tests {
 
     fn verdict(lines: &[&str], end: End) -> Verdict {
         judge(&two_sum(), &tests(), &run_of(lines, end), LIMITS).unwrap()
+    }
+
+    #[test]
+    fn an_output_too_big_for_json_is_a_wrong_answer() {
+        let huge = format!(r#"{{"output":{},"ns":1,"kb":1}}"#, "9".repeat(400));
+        let deep = format!(
+            r#"{{"output":{}0{},"ns":1,"kb":1}}"#,
+            "[".repeat(500),
+            "]".repeat(500)
+        );
+        for line in [huge, deep] {
+            let verdict = judge(
+                &two_sum(),
+                &tests(),
+                &run_of(&[&line], End::Finished),
+                LIMITS,
+            );
+            assert!(
+                matches!(verdict, Ok(Verdict::WrongAnswer { test: 1, .. })),
+                "{verdict:?}"
+            );
+        }
     }
 
     #[test]
@@ -1372,6 +1436,19 @@ mod tests {
                 tests: 2,
                 limit_mb: 256
             }
+        );
+    }
+
+    #[test]
+    fn an_odin_run_time_error_does_not_show_the_build_folder() {
+        let stderr = "/Users/me/.whlah/build/20261222-1/0001-two-sum.odin(6:14) Index 7 is out of range 0..<2\n";
+        assert_eq!(
+            crash_message(Some(133), stderr),
+            "0001-two-sum.odin(6:14) Index 7 is out of range 0..<2"
+        );
+        assert_eq!(
+            crash_message(Some(1), "see /tmp/a.txt then main.odin(1:1) x\n"),
+            "see /tmp/a.txt then main.odin(1:1) x"
         );
     }
 

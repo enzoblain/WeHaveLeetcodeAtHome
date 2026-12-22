@@ -26,6 +26,13 @@ const DOCKERFILE: &str = include_str!("../../adapters/odin/Dockerfile");
 /// Memory the compiler may use, in the compile container.
 const COMPILE_MEMORY: &str = "2g";
 
+/// Size of the compile container's `/tmp`, which is memory: without a size it takes half of it.
+const COMPILE_TMPFS: &str = "/tmp:exec,size=512m";
+
+/// Largest file (512 MiB, in bytes) the compiler may write: a runaway output stops there
+/// instead of filling the disk of the machine through the output folder.
+const COMPILE_FILE_LIMIT: &str = "fsize=536870912";
+
 /// Extra time given to a test beyond its limit before the container is killed, for the
 /// scheduler and for the harness to print the line.
 const GRACE: Duration = Duration::from_millis(1000);
@@ -177,7 +184,9 @@ fn ensure_image(tag: &str, dockerfile: &'static str) -> Result<(), String> {
     if present {
         return Ok(());
     }
-    eprintln!("whlah: building the Docker image {tag} (first run only)...");
+    crate::output::warn(&format!(
+        "whlah: building the Docker image {tag} (first run only)..."
+    ));
     let mut child = docker(&["build", "--quiet", "-t", tag, "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -222,6 +231,9 @@ fn mount(host: &Path, container: &str, read_only: bool) -> String {
 /// deleted and created again (the build folder after a `--local` run), and then refuses it;
 /// `-v` does not. `--mount` is kept for a host path with a colon, which `-v` cannot take.
 fn bind(host: &Path, container: &str, read_only: bool) -> (&'static str, String) {
+    // A relative source is a named volume for `-v` and an error for `--mount`: make it a path.
+    let absolute = std::path::absolute(host).unwrap_or_else(|_| host.to_path_buf());
+    let host = absolute.as_path();
     let source = host.display().to_string();
     if source.contains(':') {
         return ("--mount", mount(host, container, read_only));
@@ -234,6 +246,53 @@ fn bind(host: &Path, container: &str, read_only: bool) -> (&'static str, String)
 fn with_command(mut args: Vec<String>, command: Vec<String>) -> Vec<String> {
     args.extend(command);
     args
+}
+
+/// The `docker run` arguments of the compile container, up to the image: no network, memory
+/// and process limits, a read-only root and a bounded scratch disk. `mounts` are the
+/// read-only sources and the writable output.
+fn compile_args(name: &str, user: &str, mounts: [(&str, &str); 2], tag: &str) -> Vec<String> {
+    let [(src_flag, src), (out_flag, out)] = mounts;
+    [
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "--memory",
+        COMPILE_MEMORY,
+        // Same value as --memory: no swap, so the limit is real.
+        "--memory-swap",
+        COMPILE_MEMORY,
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        // No file the compiler writes, in the output folder or elsewhere, outgrows this.
+        "--ulimit",
+        COMPILE_FILE_LIMIT,
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        COMPILE_TMPFS,
+        "--env",
+        "HOME=/tmp",
+        "--user",
+        user,
+        src_flag,
+        src,
+        out_flag,
+        out,
+        "-w",
+        "/work",
+        tag,
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 impl Backend for Docker {
@@ -253,44 +312,14 @@ impl Backend for Docker {
         let (src_flag, src) = bind(&build.join("src"), "/work/src", true);
         let (out_flag, out) = bind(&build.join("out"), "/work/out", false);
         let name = container_name();
-        let args = [
-            "run",
-            "--rm",
-            "--name",
+        let args = compile_args(
             &name,
-            "--network",
-            "none",
-            "--memory",
-            COMPILE_MEMORY,
-            // Same value as --memory: no swap, so the limit is real.
-            "--memory-swap",
-            COMPILE_MEMORY,
-            "--cpus",
-            "2",
-            "--pids-limit",
-            "512",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--read-only",
-            "--tmpfs",
-            "/tmp:exec",
-            "--env",
-            "HOME=/tmp",
-            "--user",
             &user_ids()?,
-            src_flag,
-            &src,
-            out_flag,
-            &out,
-            "-w",
-            "/work",
+            [(src_flag, src.as_str()), (out_flag, out.as_str())],
             &tag,
-        ]
-        .map(String::from);
+        );
         let mut cmd = Command::new("docker");
-        cmd.args(with_command(args.to_vec(), command));
+        cmd.args(with_command(args, command));
         let _watch = interrupt::watch_container(&name);
         let (child, _client) =
             spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
@@ -581,6 +610,28 @@ mod tests {
     fn the_dockerfile_pins_odin_and_checks_it() {
         assert!(DOCKERFILE.contains("ODIN_VERSION"));
         assert!(DOCKERFILE.contains("sha256sum --check"));
+    }
+
+    #[test]
+    fn the_compile_step_has_a_disk_limit() {
+        let args = compile_args(
+            "n",
+            "1:1",
+            [("-v", "/s:/work/src:ro"), ("-v", "/o:/work/out")],
+            "img",
+        );
+        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(args[at("--ulimit") + 1], "fsize=536870912");
+        assert!(args[at("--tmpfs") + 1].contains("size=512m"));
+        assert_eq!(args.last().unwrap(), "img");
+    }
+
+    #[test]
+    fn a_relative_host_path_is_bound_as_an_absolute_one() {
+        let (flag, value) = bind(Path::new("relative/home"), "/x", false);
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(flag, "-v");
+        assert_eq!(value, format!("{}/relative/home:/x", cwd.display()));
     }
 
     #[test]
