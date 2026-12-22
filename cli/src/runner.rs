@@ -15,9 +15,10 @@
 //! How the program is compiled and run is a [`Backend`] (Docker, or the local compiler with `--local`).
 
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -253,19 +254,27 @@ pub fn judge(
             tests: total,
             limit_mb: limits.memory_mb,
         },
-        // The harness exits with its reserved status for a malformed tests file, which is
-        // ours to fix; any other status, 2 included, is the answer exiting by itself.
+        // The harness ends a malformed tests file or an unknown operation with status 111
+        // and a last line of its own, which is ours to fix; the same status without that
+        // line is the answer exiting by itself.
         End::Crashed {
             code: Some(HARNESS_FAILURE),
             stderr,
-        } => return Err(format!("the harness failed: {}", stderr.trim())),
+        } if stderr.trim_end().ends_with(HARNESS_MARKER) => {
+            let reason = stderr.trim_end().trim_end_matches(HARNESS_MARKER);
+            return Err(format!("the harness failed: {}", reason.trim()));
+        }
         End::Crashed { code, stderr } => stopped(crash_message(*code, stderr)),
     })
 }
 
 /// Exit status of the harness for what is wrong on our side (a malformed tests file, an
-/// unknown operation). Reserved so that an answer calling `exit(2)` is not taken for it.
+/// unknown operation), together with [`HARNESS_MARKER`]: the status alone is not enough,
+/// since an answer may call `exit(111)` too.
 pub const HARNESS_FAILURE: i32 = 111;
+
+/// The last stderr line of a harness that stops on its own failure.
+pub const HARNESS_MARKER: &str = "whlah-harness-failure";
 
 /// A readable reason for a stop: the program's last words, or the signal, or the status
 /// of an answer that exited by itself.
@@ -275,6 +284,7 @@ fn crash_message(code: Option<i32>, stderr: &str) -> String {
         Some(132) => Some("illegal instruction"),
         Some(133) => Some("trap (a failed assertion or out-of-bounds access)"),
         Some(134) => Some("abort"),
+        Some(135) => Some("bus error (invalid memory access)"),
         Some(136) => Some("arithmetic error (division by zero)"),
         Some(139) => Some("segmentation fault (invalid memory access or stack overflow)"),
         _ => None,
@@ -313,6 +323,52 @@ pub fn read_stderr(mut stderr: impl Read) -> String {
     }
     let start = kept.len().saturating_sub(STDERR_CAP);
     String::from_utf8_lossy(&kept[start..]).into_owned()
+}
+
+/// Sends each line of `stdout` to `sender`, ending when the stream ends or nobody listens.
+///
+/// Read as bytes: a line that is not valid UTF-8 (an answer's text) keeps its place, with
+/// U+FFFD for the bad bytes, instead of ending the reading and hiding the results after it.
+pub fn forward_lines(stdout: impl Read, sender: mpsc::Sender<String>) {
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                }
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                if sender
+                    .send(String::from_utf8_lossy(&line).into_owned())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The status of an ended program as Docker reports it: its exit code, or 128 plus the
+/// signal that killed it, so `--local` names a crash the same way.
+pub fn exit_code(status: ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().or_else(|| {
+        status.signal().map(|signal| {
+            // SIGBUS is 10 on macOS and 7 on Linux, the number the names below use.
+            let signal = if cfg!(target_os = "macos") && signal == 10 {
+                7
+            } else {
+                signal
+            };
+            128 + signal
+        })
+    })
 }
 
 /// What a command printed, and its status.
@@ -969,10 +1025,24 @@ mod tests {
     fn a_harness_failure_is_an_error_not_a_verdict() {
         let broken = End::Crashed {
             code: Some(HARNESS_FAILURE),
-            stderr: "invalid JSON".into(),
+            stderr: format!("invalid JSON\n{HARNESS_MARKER}\n"),
         };
         let error = judge(&two_sum(), &tests(), &run_of(&[], broken), LIMITS).unwrap_err();
-        assert!(error.contains("the harness failed: invalid JSON"));
+        assert_eq!(error, "the harness failed: invalid JSON");
+    }
+
+    #[test]
+    fn an_answer_exiting_with_the_harness_status_is_a_runtime_error() {
+        for code in [HARNESS_FAILURE, 125, 126, 127] {
+            let end = End::Crashed {
+                code: Some(code),
+                stderr: String::new(),
+            };
+            let Verdict::RuntimeError { message, .. } = verdict(&[OK0], end) else {
+                panic!("not a runtime error for status {code}");
+            };
+            assert!(message.contains(&format!("status {code}")), "{message}");
+        }
     }
 
     #[test]
@@ -1058,6 +1128,15 @@ mod variants {
     /// A home folder holding the Two Sum example as its only problem, and a user folder
     /// holding the given variant as `0001-two-sum.<its extension>`.
     fn setup(tag: &str, variant: &Path) -> (PathBuf, PathBuf) {
+        setup_with(tag, variant, |_, _| ())
+    }
+
+    /// Like [`setup`], with `change` applied to the problem and the tests before they are saved.
+    fn setup_with(
+        tag: &str,
+        variant: &Path,
+        change: impl FnOnce(&mut Value, &mut Value),
+    ) -> (PathBuf, PathBuf) {
         // The two end-to-end tests run in parallel in one process: a counter keeps their
         // folders apart.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1068,12 +1147,25 @@ mod variants {
         ));
         let _ = fs::remove_dir_all(&base);
         let (home, user) = (base.join("home"), base.join("user"));
-        let problem = home.join("data/problems/0001-two-sum");
-        fs::create_dir_all(&problem).unwrap();
+        let problem_dir = home.join("data/problems/0001-two-sum");
+        fs::create_dir_all(&problem_dir).unwrap();
         fs::create_dir_all(&user).unwrap();
         let example = root().join("schema/examples/0001-two-sum");
+        // Copied byte for byte unless `change` edits it: some tests rewrite the text.
         for f in ["problem.json", "tests.json"] {
-            fs::copy(example.join(f), problem.join(f)).unwrap();
+            fs::copy(example.join(f), problem_dir.join(f)).unwrap();
+        }
+        let mut edited = [("problem.json", Value::Null), ("tests.json", Value::Null)];
+        for (f, value) in &mut edited {
+            *value = serde_json::from_str(&fs::read_to_string(example.join(f)).unwrap()).unwrap();
+        }
+        let [(_, problem), (_, tests)] = &mut edited;
+        let before = (problem.clone(), tests.clone());
+        change(problem, tests);
+        if (problem.clone(), tests.clone()) != before {
+            for (f, value) in &edited {
+                fs::write(problem_dir.join(f), serde_json::to_string(value).unwrap()).unwrap();
+            }
         }
         fs::write(
             home.join("data/index.json"),
@@ -1149,7 +1241,17 @@ mod variants {
     }
 
     fn check_file(backend: &dyn Backend, name: &str, file: &Path, expected: impl FnOnce(Verdict)) {
-        let (home, user) = setup(name, file);
+        check_changed(backend, name, file, |_, _| (), expected)
+    }
+
+    fn check_changed(
+        backend: &dyn Backend,
+        name: &str,
+        file: &Path,
+        change: impl FnOnce(&mut Value, &mut Value),
+        expected: impl FnOnce(Verdict),
+    ) {
+        let (home, user) = setup_with(name, file, change);
         let verdict = test_in(backend, &home, &user, 1).unwrap();
         let held: Vec<_> = fs::read_dir(&user)
             .unwrap()
@@ -2072,5 +2174,244 @@ mod variants {
     #[ignore = "needs Docker running"]
     fn odin_compile_error_line_in_docker() {
         broken_points_at(&Docker, "odin", "odin", 5);
+    }
+
+    /// One language of the adapters, with the Two Sum answers the ending tests need written
+    /// in it. `value` is a body returning the expression, for a problem that returns a float
+    /// or a string instead of a list.
+    struct Lang {
+        ext: &'static str,
+        /// Source of an answer that ends the program with status `code`.
+        exits: fn(i32) -> String,
+        /// Source of an answer returning the float `expr` (`nan`, `inf` or `-inf`).
+        float: fn(&str) -> String,
+        /// Source of an answer returning text with a byte or character that is not valid UTF-8.
+        text: fn() -> String,
+    }
+
+    const PYTHON: Lang = Lang {
+        ext: "py",
+        exits: |code| {
+            format!("import os\n\n\nclass Solution:\n    def twoSum(self, nums, target):\n        os._exit({code})\n")
+        },
+        float: |expr| {
+            let value = match expr {
+                "nan" => "float('nan')",
+                "inf" => "float('inf')",
+                _ => "-float('inf')",
+            };
+            format!("class Solution:\n    def twoSum(self, nums, target) -> float:\n        return {value}\n")
+        },
+        text: || {
+            "class Solution:\n    def twoSum(self, nums, target) -> str:\n        return 'a\\ud800'\n".into()
+        },
+    };
+
+    const RUST: Lang = Lang {
+        ext: "rs",
+        exits: |code| {
+            format!("impl Solution {{\n    pub fn two_sum(_nums: Vec<i64>, _target: i64) -> Vec<i64> {{\n        std::process::exit({code})\n    }}\n}}\n")
+        },
+        float: |expr| {
+            let value = match expr {
+                "nan" => "f64::NAN",
+                "inf" => "f64::INFINITY",
+                _ => "f64::NEG_INFINITY",
+            };
+            format!("impl Solution {{\n    pub fn two_sum(_nums: Vec<i64>, _target: i64) -> f64 {{\n        {value}\n    }}\n}}\n")
+        },
+        text: || {
+            "impl Solution {\n    pub fn two_sum(_nums: Vec<i64>, _target: i64) -> String {\n        unsafe { String::from_utf8_unchecked(vec![0x61, 0xff]) }\n    }\n}\n".into()
+        },
+    };
+
+    const CPP: Lang = Lang {
+        ext: "cpp",
+        exits: |code| {
+            format!("#include <cstdlib>\n\nclass Solution {{\npublic:\n    vector<long long> twoSum(vector<long long>& nums, long long target) {{\n        _Exit({code});\n    }}\n}};\n")
+        },
+        float: |expr| {
+            let value = match expr {
+                "nan" => "std::nan(\"\")",
+                "inf" => "std::numeric_limits<double>::infinity()",
+                _ => "-std::numeric_limits<double>::infinity()",
+            };
+            format!("#include <cmath>\n#include <limits>\n\nclass Solution {{\npublic:\n    double twoSum(vector<long long>& nums, long long target) {{\n        return {value};\n    }}\n}};\n")
+        },
+        text: || {
+            "class Solution {\npublic:\n    string twoSum(vector<long long>& nums, long long target) {\n        return std::string(\"a\") + char(0xff);\n    }\n};\n".into()
+        },
+    };
+
+    const HASKELL: Lang = Lang {
+        ext: "hs",
+        exits: |code| {
+            format!("module Solution where\n\nimport System.Exit (ExitCode (ExitFailure), exitWith)\nimport System.IO.Unsafe (unsafePerformIO)\n\ntwoSum :: [Int] -> Int -> [Int]\ntwoSum _ _ = unsafePerformIO (exitWith (ExitFailure {code}))\n")
+        },
+        float: |expr| {
+            let value = match expr {
+                "nan" => "0 / 0",
+                "inf" => "1 / 0",
+                _ => "-1 / 0",
+            };
+            format!(
+                "module Solution where\n\ntwoSum :: [Int] -> Int -> Double\ntwoSum _ _ = {value}\n"
+            )
+        },
+        text: || {
+            "module Solution where\n\ntwoSum :: [Int] -> Int -> String\ntwoSum _ _ = \"a\\55296\"\n"
+                .into()
+        },
+    };
+
+    const OCAML: Lang = Lang {
+        ext: "ml",
+        exits: |code| {
+            format!("let two_sum (_nums : int array) (_target : int) : int array = Stdlib.exit {code}\n")
+        },
+        float: |expr| {
+            let value = match expr {
+                "nan" => "Float.nan",
+                "inf" => "Float.infinity",
+                _ => "Float.neg_infinity",
+            };
+            format!("let two_sum (_nums : int array) (_target : int) : float = {value}\n")
+        },
+        text: || "let two_sum (_nums : int array) (_target : int) : string = \"a\\xff\"\n".into(),
+    };
+
+    const ODIN: Lang = Lang {
+        ext: "odin",
+        exits: |code| {
+            format!("package solution\n\nimport \"core:os\"\n\ntwo_sum :: proc(nums: []int, target: int) -> []int {{\n\tos.exit({code})\n}}\n")
+        },
+        float: |expr| {
+            let value = match expr {
+                "nan" => "math.nan_f64()",
+                "inf" => "math.inf_f64(1)",
+                _ => "math.inf_f64(-1)",
+            };
+            format!("package solution\n\nimport \"core:math\"\n\ntwo_sum :: proc(nums: []int, target: int) -> f64 {{\n\treturn {value}\n}}\n")
+        },
+        text: || {
+            "package solution\n\ntwo_sum :: proc(nums: []int, target: int) -> string {\n\treturn \"a\\xff\"\n}\n".into()
+        },
+    };
+
+    /// Writes `source` as an answer file of `lang` in a folder of its own.
+    fn answer_file(tag: &str, lang: &Lang, source: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("whlah-ending-{}-{tag}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("answer.{}", lang.ext));
+        fs::write(&file, source).unwrap();
+        file
+    }
+
+    /// Makes Two Sum a problem that returns `returns`, with one test expecting `expected`.
+    fn returning(returns: &'static str, expected: Value) -> impl FnOnce(&mut Value, &mut Value) {
+        move |problem, tests| {
+            problem["signature"]["returns"] = json!(returns);
+            problem["comparison"] = json!({"mode": "exact"});
+            tests["tests"] = json!([{"input": {"nums": [2, 7], "target": 9}, "output": expected}]);
+        }
+    }
+
+    /// Every code an answer may choose that Docker, a shell or the harness also uses is the
+    /// answer's own Runtime Error, with the attempt recorded; NaN, infinity and text that is
+    /// not valid UTF-8 are a Wrong Answer showing what was returned.
+    fn endings(backend: &dyn Backend, lang: &Lang) {
+        let ext = lang.ext;
+        for code in [111, 125, 126, 127] {
+            let file = answer_file(&format!("{ext}-{code}"), lang, &(lang.exits)(code));
+            check_file(backend, &format!("{ext}-exit{code}"), &file, |v| {
+                assert!(
+                    matches!(&v, Verdict::RuntimeError { test: 1, message, .. }
+                        if message.contains(&format!("exited by itself with status {code}"))),
+                    "exit {code}: {v:?}"
+                )
+            });
+            let _ = fs::remove_dir_all(file.parent().unwrap());
+        }
+        for (expr, shown) in [("nan", "NaN"), ("inf", "Infinity"), ("-inf", "-Infinity")] {
+            let file = answer_file(&format!("{ext}-{expr}"), lang, &(lang.float)(expr));
+            check_changed(
+                backend,
+                &format!("{ext}-{expr}"),
+                &file,
+                returning("float", json!(0.5)),
+                |v| {
+                    assert!(
+                        matches!(&v, Verdict::WrongAnswer { test: 1, got, .. } if got == &json!(shown)),
+                        "{expr}: {v:?}"
+                    )
+                },
+            );
+            let _ = fs::remove_dir_all(file.parent().unwrap());
+        }
+        let file = answer_file(&format!("{ext}-text"), lang, &(lang.text)());
+        check_changed(
+            backend,
+            &format!("{ext}-text"),
+            &file,
+            returning("string", json!("ab")),
+            |v| {
+                assert!(
+                    matches!(&v, Verdict::WrongAnswer { test: 1, got, .. } if got.is_string()),
+                    "text: {v:?}"
+                )
+            },
+        );
+        let _ = fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// A harness that cannot use the tests still says so, whatever status an answer may choose.
+    fn broken_tests_are_a_harness_failure(backend: &dyn Backend, lang: &Lang) {
+        let file = variant_file(lang);
+        let (home, user) = setup_with("harness", &file, |_, tests| {
+            tests["tests"] = json!(["not a test"]);
+        });
+        let error = test_in(backend, &home, &user, 1).unwrap_err();
+        assert!(error.contains("the harness failed"), "{error}");
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// The accepted reference of the language of `lang`.
+    fn variant_file(lang: &Lang) -> PathBuf {
+        let dir = match lang.ext {
+            "py" => "python",
+            "rs" => "rust",
+            "cpp" => "cpp",
+            "hs" => "haskell",
+            "ml" => "ocaml",
+            _ => "odin",
+        };
+        adapter_variant(dir, lang.ext, "accepted")
+    }
+
+    macro_rules! ending_tests {
+        ($($lang:ident, $docker:ident, $local:ident);* $(;)?) => {$(
+            #[test]
+            #[ignore = "needs Docker running"]
+            fn $docker() {
+                endings(&Docker, &$lang);
+                broken_tests_are_a_harness_failure(&Docker, &$lang);
+            }
+
+            #[test]
+            #[ignore = "needs the toolchain of the language"]
+            fn $local() {
+                endings(&Local, &$lang);
+                broken_tests_are_a_harness_failure(&Local, &$lang);
+            }
+        )*};
+    }
+
+    ending_tests! {
+        ODIN, odin_endings_in_docker, odin_endings_without_a_container;
+        PYTHON, python_endings_in_docker, python_endings_without_a_container;
+        RUST, rust_endings_in_docker, rust_endings_without_a_container;
+        CPP, cpp_endings_in_docker, cpp_endings_without_a_container;
+        HASKELL, haskell_endings_in_docker, haskell_endings_without_a_container;
+        OCAML, ocaml_endings_in_docker, ocaml_endings_without_a_container;
     }
 }

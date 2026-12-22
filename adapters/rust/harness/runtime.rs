@@ -449,8 +449,10 @@ impl WhlahTo for f64 {
     fn whlah_to(&self, out: &mut String) {
         if self.is_finite() {
             let _ = write!(out, "{self:?}");
+        } else if self.is_nan() {
+            out.push_str("\"NaN\"");
         } else {
-            out.push_str("null");
+            out.push_str(if *self > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" });
         }
     }
 }
@@ -464,7 +466,9 @@ impl WhlahTo for bool {
 impl WhlahTo for String {
     fn whlah_to(&self, out: &mut String) {
         out.push('"');
-        for c in self.chars() {
+        // Read as bytes: a `String` made with `from_utf8_unchecked` may hold bytes that are not
+        // UTF-8, which `chars` must not be asked to decode. They become U+FFFD, never expected.
+        for c in String::from_utf8_lossy(self.as_bytes()).chars() {
             match c {
                 '"' => out.push_str("\\\""),
                 '\\' => out.push_str("\\\\"),
@@ -619,7 +623,7 @@ extern "C" {
 
 /// A test the harness cannot read: exit status 111, the CLI's own error.
 fn whlah_bad_tests(message: &str) -> ! {
-    eprintln!("whlah harness: {message}");
+    eprintln!("whlah harness: {message}\nwhlah-harness-failure");
     std::process::exit(111)
 }
 

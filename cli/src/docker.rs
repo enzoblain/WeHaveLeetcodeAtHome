@@ -5,7 +5,6 @@
 //! the tests get the program and `tests.json` read-only, with memory, CPU and process
 //! limits, so a hungry or looping answer only ever harms its own container.
 
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -16,8 +15,8 @@ use crate::interrupt;
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    build_language, compile_timeout_message, read_stderr, spawn_piped, wait_bounded, Backend,
-    Compiled, End, Run,
+    build_language, compile_timeout_message, forward_lines, read_stderr, spawn_piped, wait_bounded,
+    Backend, Compiled, End, Run,
 };
 
 /// The Dockerfile of the default language's image.
@@ -252,8 +251,10 @@ impl Backend for Docker {
         let (adapter, tag) = image_of(build)?;
         let name = container_name();
         let marker = format!("whlah-oom:{name}");
+        let ran_marker = format!("whlah-ran:{name}");
         let command = watched(
             &marker,
+            &ran_marker,
             (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json")),
         );
         let memory = format!("{}m", limits.memory_mb);
@@ -302,13 +303,7 @@ impl Backend for Docker {
         let stderr_reader = thread::spawn(move || read_stderr(stderr));
         let stdout = child.stdout.take().ok_or("no stdout from docker")?;
         let (sender, receiver) = mpsc::channel();
-        let stdout_reader = thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
+        let stdout_reader = thread::spawn(move || forward_lines(stdout, sender));
 
         let per_test = Duration::from_millis(limits.time_ms) + GRACE;
         let mut lines = Vec::new();
@@ -341,6 +336,7 @@ impl Backend for Docker {
 
         // The container is kept (no `--rm`) so Docker can say whether it was OOM-killed.
         let (stderr, marked) = take_marker(&stderr, &marker);
+        let (stderr, ran) = take_marker(&stderr, &ran_marker);
         let oom_killed = marked || (status.code() == Some(137) && was_oom_killed(&name));
         let _ = docker(&["rm", "-f", &name])
             .stdout(Stdio::null())
@@ -352,7 +348,9 @@ impl Backend for Docker {
         } else {
             match status.code() {
                 Some(0) => End::Finished,
-                Some(125..=127) => {
+                // Docker's own failures (no image, no command) never reach the wrapper, which
+                // marks every other end with these statuses: the answer chose them.
+                Some(125..=127) if !ran => {
                     return Err(format!("docker failed to start the tests:\n{stderr}"))
                 }
                 code => killed_end(code, oom_killed, &stderr),
@@ -369,11 +367,18 @@ impl Backend for Docker {
 /// at zero. The wrapper keeps the program's exit status and, on an OOM kill, writes `marker`
 /// (a per-run token, so no exit status or output of the answer can imitate it) on its own
 /// line at the very end of stderr, where the cap on what is kept cannot cut it.
-fn watched(marker: &str, command: Vec<String>) -> Vec<String> {
-    const SCRIPT: &str = r#"m=$1; shift; "$@"; c=$?
+///
+/// Exit statuses 125 to 127 are also Docker's for a container it could not start, so the
+/// wrapper writes `ran_marker` the same way when the program itself ended with one of them,
+/// and stops with 127 and no marker when the program is not there to run (a broken image).
+fn watched(marker: &str, ran_marker: &str, command: Vec<String>) -> Vec<String> {
+    const SCRIPT: &str = r#"m=$1; r=$2; shift 2
+command -v "$1" >/dev/null 2>&1 || { echo "cannot find $1" >&2; exit 127; }
+"$@"; c=$?
 if [ "$c" -eq 137 ] && cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | grep -Eq '^oom_kill [1-9]'; then printf '\n%s\n' "$m" >&2; fi
+if [ "$c" -ge 125 ] && [ "$c" -le 127 ]; then printf '\n%s\n' "$r" >&2; fi
 exit "$c""#;
-    let mut wrapped: Vec<String> = ["sh", "-c", SCRIPT, "sh", marker]
+    let mut wrapped: Vec<String> = ["sh", "-c", SCRIPT, "sh", marker, ran_marker]
         .map(String::from)
         .to_vec();
     wrapped.extend(command);
@@ -498,6 +503,39 @@ mod tests {
         assert_eq!(take_marker("a\nM\n", "M"), ("a".to_string(), true));
         assert_eq!(take_marker("M\n", "M"), (String::new(), true));
         assert_eq!(take_marker("a\nb", "M"), ("a\nb".to_string(), false));
+    }
+
+    /// Runs the wrapper of [`watched`] on this machine: its status and stderr.
+    fn wrapped(command: &[&str]) -> (Option<i32>, String) {
+        let command = command.iter().map(|part| part.to_string()).collect();
+        let args = watched("oom-marker", "ran-marker", command);
+        let out = Command::new(&args[0]).args(&args[1..]).output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn an_answer_choosing_a_status_of_docker_is_told_apart_from_docker() {
+        for code in ["125", "126", "127"] {
+            let (status, stderr) = wrapped(&["sh", "-c", &format!("exit {code}")]);
+            assert_eq!(status, code.parse().ok());
+            assert!(stderr.contains("ran-marker"), "{code}: {stderr}");
+        }
+        let (status, stderr) = wrapped(&["sh", "-c", "exit 3"]);
+        assert_eq!((status, stderr.as_str()), (Some(3), ""));
+    }
+
+    #[test]
+    fn a_program_missing_from_the_image_is_a_failure_of_ours_not_an_answer() {
+        let (status, stderr) = wrapped(&["whlah-no-such-program"]);
+        assert_eq!(status, Some(127));
+        assert!(
+            stderr.contains("cannot find whlah-no-such-program"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("ran-marker"));
     }
 
     #[test]
