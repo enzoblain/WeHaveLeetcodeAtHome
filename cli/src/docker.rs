@@ -12,6 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::interrupt;
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
 use crate::runner::{
@@ -223,7 +224,9 @@ impl Backend for Docker {
         .map(String::from);
         let mut cmd = Command::new("docker");
         cmd.args(with_command(args.to_vec(), command));
-        let child = spawn_piped(&mut cmd).map_err(|e| format!("cannot run `docker`: {e}"))?;
+        let _watch = interrupt::watch_container(&name);
+        let (child, _client) =
+            spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
         let Some(result) = wait_bounded(child, timeout, |_| {
             // Killing the client alone would leave the container compiling.
             let _ = docker(&["kill", &name])
@@ -289,13 +292,11 @@ impl Backend for Docker {
             &tag,
         ]
         .map(String::from);
-        let mut child = Command::new("docker")
-            .args(with_command(args.to_vec(), command))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run `docker`: {e}"))?;
+        let _watch = interrupt::watch_container(&name);
+        let mut cmd = Command::new("docker");
+        cmd.args(with_command(args.to_vec(), command));
+        let (mut child, _client) =
+            spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
 
         let stderr = child.stderr.take().ok_or("no stderr from docker")?;
         let stderr_reader = thread::spawn(move || read_stderr(stderr));

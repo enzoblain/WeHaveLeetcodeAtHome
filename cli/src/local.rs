@@ -17,6 +17,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::interrupt;
 use crate::language::{self, Language};
 use crate::problem::Limits;
 use crate::runner::{
@@ -184,8 +185,8 @@ impl Backend for Local {
             // Its own process group, so the timeout also stops what the compiler started
             // (the linker, for one).
             .process_group(0);
-        let child =
-            spawn_piped(&mut cmd).map_err(|e| format!("cannot run `{}`: {e}", command[0]))?;
+        let (child, _watch) =
+            spawn_piped(&mut cmd, true).map_err(|e| format!("cannot run `{}`: {e}", command[0]))?;
         let group = child.id() as i32;
         let Some(out) = wait_bounded(child, timeout, |_| {
             // SAFETY: plain system call; a negative pid signals the whole group.
@@ -234,9 +235,8 @@ fn supervise(mut cmd: Command, limits: Limits, cpu_seconds: u64) -> Result<Run, 
             Ok(())
         });
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot run the program: {e}"))?;
+    let (mut child, _watch) =
+        interrupt::spawn(&mut cmd, true).map_err(|e| format!("cannot run the program: {e}"))?;
     let pid = child.id();
     let group = pid as i32;
     let stderr = child.stderr.take().ok_or("no stderr from the program")?;
