@@ -1240,6 +1240,28 @@ mod variants {
         all_variants(&Docker, true);
     }
 
+    /// An answer that exits by itself with 247 (once the wrapper's own code) is a Runtime Error.
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn docker_answer_exiting_with_247_is_a_runtime_error() {
+        let dir = std::env::temp_dir().join(format!("whlah-exit247-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("exit247.py");
+        fs::write(
+            &file,
+            "import os\nfrom typing import List\n\n\nclass Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        os._exit(247)\n",
+        )
+        .unwrap();
+        check_file(&Docker, "py-exit247", &file, |v| {
+            assert!(
+                matches!(&v, Verdict::RuntimeError { test: 1, message, .. }
+                    if message.contains("247")),
+                "{v:?}"
+            )
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// The memory limit must not depend on when the daemon records the OOM kill.
     #[test]
     #[ignore = "needs Docker running"]
