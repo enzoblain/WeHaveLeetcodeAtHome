@@ -4,7 +4,7 @@ How a neutral signature becomes Odin. The translation is done by the CLI (`cli/s
 
 ## Files
 
-`whlah open <n>` writes one file in the current folder, named after the problem folder: `0001-two-sum.odin`. It holds no `main` procedure and needs no other file. `whlah test <n>` copies it into a hidden build folder (`~/.whlah/build/<n>/`) next to the generated harness, which provides `main`.
+`whlah open <n>` writes one file in the current folder, named after the problem folder: `0001-two-sum.odin`. It holds no `main` procedure and needs no other file. `whlah test <n>` copies it into a hidden build folder (in `~/.whlah/build/`) next to the generated harness, which provides `main`.
 
 - **Package**: every file is in `package solution`.
 - **Harness names**: everything the harness declares starts with `whlah_` (or is `main`), so it never clashes with the answer.
@@ -97,7 +97,7 @@ The answer may print for debugging. Before the first test, `whlah_load` keeps a 
 
 ## Running in Docker
 
-`whlah test <n>` (`cli/src/runner.rs`, `cli/src/docker.rs`) rebuilds `~/.whlah/build/<n>/` on every run:
+`whlah test <n>` (`cli/src/runner.rs`, `cli/src/docker.rs`) makes a new folder `~/.whlah/build/<n>-<pid>-<count>/` for every run (those older than an hour are removed):
 
 ```
 src/0001-two-sum.odin   copy of the answer     src/runtime.odin, src/main.odin   the harness
@@ -107,7 +107,7 @@ out/harness             compiled program       tests.json                       
 The user's folder is never written to. Two containers are started from the image described by `adapters/odin/Dockerfile` (Debian pinned by digest, clang and the Odin release pinned in CI, checked against its SHA-256; the CLI builds it on first use, tagged with a hash of the Dockerfile):
 
 - **compile**: `src/` mounted read-only, `out/` writable, no network, 2 GB, 2 CPUs; a failure is a *Compile Error* and shows the compiler's messages.
-- **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap (`--memory-swap` equals `--memory`; the compile container sets it too). Host paths are bound with `--mount`, so a folder name with a colon works.
+- **run**: `out/` and `tests.json` mounted read-only, no network, read-only root with an empty `/tmp`, all capabilities dropped, 1 CPU, 64 processes and memory capped at the problem's `limits.memoryMb` with no swap (`--memory-swap` equals `--memory`; the compile container sets it too). Host paths are bound with `-v`, or with `--mount` when they hold a colon, which `-v` cannot take.
 
 A test gets the `limits` of `problem.json`, calibrated by the pipeline (a problem without them gets 1000 ms and 256 MB). The first failing test decides the verdict:
 
@@ -115,7 +115,7 @@ A test gets the `limits` of `problem.json`, calibrated by the pipeline (a proble
 |---|---|
 | Wrong Answer | the output differs under the problem's comparison mode; shows input, expected and got |
 | Time Limit Exceeded | the harness reports more than `limits.timeMs` for a test, or no result arrives within the limit plus 1 s (the container is killed) |
-| Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (status 137 and Docker reports it was OOM-killed: any other SIGKILL is a Runtime Error) |
+| Memory Limit Exceeded | the container is killed by the kernel for going over the memory limit (the cgroup counted an OOM kill: any other SIGKILL is a Runtime Error) |
 | Runtime Error | the program crashes (failed bounds check, assertion, stack overflow) or stops early; shows its message |
 | Compile Error | the answer does not compile |
 | Not judged | the problem's `checker` comparison mode has no built-in checker; the code is still saved and recorded, and `list` / `random` hide such problems unless `--all` |

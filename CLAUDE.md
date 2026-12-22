@@ -42,7 +42,7 @@ Personal project built on a cleaned LeetCodeDataset. Solution languages: Odin, P
 | `schema/` | `problem.json` and `tests.json` schemas, the contract | JSON Schema |
 
 - **Normalized format**: one language-neutral signature and JSON tests per problem; outputs are compared only in the CLI. A new language is an adapter plus a `Language` description in `cli/src/language.rs`, never a data change. A `schema/` change updates pipeline and CLI in the same pull request.
-- **Never commit problem statements** (public repository): data lives in `~/.whlah/data/`, built locally by `whlah fetch`; builds in `~/.whlah/build/<n>/`.
+- **Never commit problem statements** (public repository): data lives in `~/.whlah/data/`, built locally by `whlah fetch`; builds in a folder per run of `~/.whlah/build/`.
 - Commit scope = the folder: `feat(cli): ...`, `fix(pipeline): ...`, `feat(odin): ...` (likewise `python`, `rust`, `cpp`, `haskell`, `ocaml`), `feat(schema): ...`; `docs`, `ci`, `repo` for cross-cutting changes.
 
 ## Stack and commands
