@@ -1,15 +1,18 @@
 """Convert dataset records into problem folders, validate them and write the report."""
 
 import json
+import multiprocessing
+import os
 import re
 import shutil
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from . import large
 from .bounds import drop_outside
 from .categories import categorize
 from .comparison import detect, with_tolerance_kind
@@ -59,6 +62,8 @@ class Report:
     constraint_lines: int = 0
     constraint_lines_unread: int = 0
     constraint_lines_by_kind: dict[str, list[dict]] = field(default_factory=dict)
+    large_outcomes: list[large.Outcome] = field(default_factory=list)
+    large_bytes: int = 0
 
     @property
     def constraint_guarantees(self) -> int:
@@ -140,6 +145,32 @@ class Report:
                 "generatedTests": sum(p["generated"] for p in self.design),
                 "problems": self.design,
             },
+            "largeTests": self.large_json(),
+        }
+
+    def large_json(self) -> dict:
+        """The `largeTests` section: coverage of the problems of stated size 10^4 or more."""
+        eligible = [
+            o for o in self.large_outcomes if o.size is not None and o.size >= large.MIN_SIZE
+        ]
+        covered = [o for o in eligible if 2 * o.largest > o.size]
+        others = [o for o in eligible if 2 * o.largest <= o.size]
+        return {
+            "eligible": len(eligible),
+            "covered": len(covered),
+            "share": round(len(covered) / len(eligible), 4) if eligible else 0,
+            "problems": sum(bool(o.tests) for o in self.large_outcomes),
+            "tests": sum(len(o.tests) for o in self.large_outcomes),
+            "compressedBytes": self.large_bytes,
+            "uncovered": [
+                {
+                    "id": o.problem_id,
+                    "slug": o.slug,
+                    "size": o.size,
+                    "reason": o.reason or f"largest test {o.largest} is not above half the size",
+                }
+                for o in others
+            ],
         }
 
 
@@ -260,8 +291,13 @@ def _restore_exponents(report: Report, record: dict, pages: dict[int, str]) -> d
     return record | {"problem_description": found.statement, "powers_confirmed": found.confirmed}
 
 
-def _check_constraints(report: Report, record: dict, problem: dict, tests: dict) -> None:
-    """Drop the tests that break the statement's constraints and record what happened."""
+def _check_constraints(
+    report: Report, record: dict, problem: dict, tests: dict
+) -> Validator | None:
+    """Drop the tests that break the statement's constraints and record what happened.
+
+    Returns the validator used, None when the statement gave none.
+    """
     entry = {"id": problem["id"], "slug": problem["slug"]}
     examples = [t for t in tests["tests"] if t.get("official")]
     parsed = build_validator(
@@ -298,7 +334,7 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
             else promises
         )
     if validator is None:
-        return
+        return None
     report.with_validator += 1
     kept, rejected = apply_constraints(validator, tests["tests"])
     if rejected:
@@ -306,6 +342,7 @@ def _check_constraints(report: Report, record: dict, problem: dict, tests: dict)
         report.constraints_rejected.append(
             entry | {"count": len(rejected), "of": len(kept) + len(rejected), "first": rejected[0]}
         )
+    return validator
 
 
 def _drop_outside_promises(report: Report, problem: dict, tests: dict, statement: str) -> None:
@@ -444,6 +481,33 @@ def _add_designs(
         report.with_examples += 1
 
 
+def _add_large(report: Report, out: Path, jobs: list[tuple[str, large.Job]]) -> None:
+    """Generate the large tests of every job in parallel and write each `large.json.gz`.
+
+    Workers are processes since generating and validating an input is Python work; each runs
+    its solutions in the sandbox one after the other, so the machine is busy without being
+    oversubscribed.
+    """
+    if not jobs:
+        return
+    _, tests_validator = _validators()
+    folders = dict((job.problem_id, folder) for folder, job in jobs)
+    # Hand-written validators hold lambdas, which cannot be pickled: forked workers inherit
+    # the jobs instead and receive only their index.
+    large.PENDING[:] = [job for _, job in jobs]
+    context = multiprocessing.get_context("fork")
+    with ProcessPoolExecutor(max_workers=os.cpu_count(), mp_context=context) as pool:
+        for outcome in pool.map(large.generate_pending, range(len(jobs))):
+            report.large_outcomes.append(outcome)
+            if not outcome.tests:
+                continue
+            data = large.encode(outcome.problem_id, outcome.tests)
+            tests_validator.validate(json.loads(large.decode(data)))
+            (out / "problems" / folders[outcome.problem_id] / large.FILE).write_bytes(data)
+            report.large_bytes += len(data)
+    large.PENDING.clear()
+
+
 def build(
     source: Path,
     out: Path,
@@ -480,6 +544,7 @@ def build(
     titles = doocs_titles(readmes or [])
     pages = dict(statements if statements is not None else readmes or [])
     index = []
+    jobs: list[tuple[str, large.Job]] = []
     shutil.rmtree(out / "problems", ignore_errors=True)
     (out / "problems").mkdir(parents=True)
     for record in sorted(records(source), key=lambda r: r["question_id"]):
@@ -500,7 +565,7 @@ def build(
                     {"id": problem["id"], "slug": problem["slug"], "reason": reason}
                 )
                 continue
-        _check_constraints(report, record, problem, tests)
+        validator = _check_constraints(report, record, problem, tests)
         _drop_outside_promises(report, problem, tests, record.get("problem_description", ""))
         forced = _check_uniqueness(report, record, problem, tests)
         if not tests["tests"]:
@@ -558,6 +623,25 @@ def build(
             | {"folder": folder}
         )
         report.converted += 1
+        if validator is not None and (cleaning is None or not cleaning.trusted):
+            report.large_outcomes.append(
+                large.untrusted(problem, validator, record["starter_code"], record["entry_point"])
+            )
+        elif validator is not None:
+            jobs.append(
+                (
+                    folder,
+                    large.Job(
+                        problem["id"],
+                        problem["slug"],
+                        parse_signature(record["starter_code"], record["entry_point"]),
+                        validator,
+                        problem["comparison"],
+                        cleaning.trusted,
+                        record.get("problem_description", ""),
+                    ),
+                )
+            )
         if any(t.get("official") for t in tests["tests"]):
             report.with_examples += 1
         if dropped:
@@ -569,6 +653,7 @@ def build(
                     "first": dropped[0],
                 }
             )
+    _add_large(report, out, jobs)
     if readmes is not None:
         _add_designs(report, out, index, readmes, limit)
         index.sort(key=lambda entry: entry["id"])
