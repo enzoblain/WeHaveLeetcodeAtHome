@@ -27,7 +27,7 @@ from .doocs import python_solutions
 from .examples import merge_examples, parse_examples
 from .exponents import restore
 from .inplace import fill_outputs
-from .limits import DEFAULT
+from .limits import DEFAULT, Limits, widest
 from .manual import manual_validator, promise_validator
 from .sheet import render_sheet
 from .signature import Unconvertible, parse_signature
@@ -481,6 +481,15 @@ def _add_designs(
         report.with_examples += 1
 
 
+def _widen_limits(path: Path, found: Limits) -> None:
+    """Raise the limits of a written problem.json to what the large tests need."""
+    problem = json.loads(path.read_text(encoding="utf-8"))
+    current = problem.get("limits", DEFAULT.to_json())
+    wide = widest(Limits(current["timeMs"], current["memoryMb"]), found)
+    problem["limits"] = wide.to_json()
+    path.write_text(json.dumps(problem, indent=2) + "\n", encoding="utf-8")
+
+
 def _add_large(report: Report, out: Path, jobs: list[tuple[str, large.Job]]) -> None:
     """Generate the large tests of every job in parallel and write each `large.json.gz`.
 
@@ -503,8 +512,11 @@ def _add_large(report: Report, out: Path, jobs: list[tuple[str, large.Job]]) -> 
                 continue
             data = large.encode(outcome.problem_id, outcome.tests)
             tests_validator.validate(json.loads(large.decode(data)))
-            (out / "problems" / folders[outcome.problem_id] / large.FILE).write_bytes(data)
+            folder = out / "problems" / folders[outcome.problem_id]
+            (folder / large.FILE).write_bytes(data)
             report.large_bytes += len(data)
+            if outcome.limits is not None:
+                _widen_limits(folder / "problem.json", outcome.limits)
     large.PENDING.clear()
 
 

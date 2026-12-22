@@ -4,6 +4,7 @@ import json
 
 from whlah_pipeline import large
 from whlah_pipeline.constraints import build_validator
+from whlah_pipeline.limits import DEFAULT_TIME_MS, Limits, widest
 from whlah_pipeline.signature import parse_signature
 
 MAX_SUBARRAY = "class Solution:\n    def f(self, nums: List[int], k: int) -> int:\n        "
@@ -110,3 +111,13 @@ def test_the_file_is_a_compressed_tests_document():
         "tests": tests,
     }
     assert large.encode(7, tests) == data
+
+
+def test_the_large_tests_calibrate_the_limits_again():
+    lines = ("1 <= nums.length <= 10^4", "-10^4 <= nums[i] <= 10^4", "1 <= k <= 5")
+    outcome = large.generate(job([FAST, ALSO_FAST], *lines))
+    assert outcome.limits is not None
+    assert outcome.limits.time_ms >= DEFAULT_TIME_MS
+    assert large.generate(job([FAST, NEGATIVE], *lines)).limits is None
+    wide = widest(Limits(1000, 512), Limits(3000, 256))
+    assert (wide.time_ms, wide.memory_mb) == (3000, 512)
