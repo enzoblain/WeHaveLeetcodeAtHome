@@ -161,6 +161,18 @@ jobs:
           echo "haskell=$([ -f adapters/haskell/harness/WhlahRuntime.hs ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "nvim=$([ -f editors/nvim/plugin/whlah.lua ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
+  # Known vulnerabilities in the Rust dependencies (RustSec advisory database).
+  # Runs on every pull request, not only when cli/ changes: a new advisory can
+  # hit an unchanged Cargo.lock. cargo-audit exits non-zero on a vulnerability.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --file cli/Cargo.lock
+
   # Rust with cargo.
   cli:
     needs: changes
@@ -425,7 +437,7 @@ jobs:
   # a runner is neither failed nor cancelled but `abandoned`.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, cli-macos, pipeline, pipeline-macos, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
+    needs: [pr-title, secrets, changes, audit, cli, cli-macos, pipeline, pipeline-macos, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped
