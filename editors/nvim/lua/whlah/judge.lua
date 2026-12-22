@@ -217,6 +217,10 @@ end
 local function answer_buffer(s, lang)
   local path = layout.answer_path(s, lang)
   local buf = path and vim.fn.bufnr(path) or -1
+  -- another language than the one shown: its file gets a buffer of its own, never the shown one
+  if buf == -1 and path and lang and lang ~= s.lang then
+    return vim.fn.bufadd(path)
+  end
   if buf == -1 and vim.api.nvim_win_is_valid(s.answer_win) then
     buf = vim.api.nvim_win_get_buf(s.answer_win)
   end

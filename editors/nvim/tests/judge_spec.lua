@@ -110,6 +110,23 @@ return {
     cleanup()
   end,
 
+  results_reach_a_judged_file_that_is_not_loaded = function()
+    local dir = fake_binary()
+    local s, py = open_with(dir, "broken")
+    vim.api.nvim_buf_call(py, function()
+      vim.cmd("silent write")
+    end)
+    local rust_path = dir .. "/work/0001-two-sum.rs"
+    vim.fn.mkdir(dir .. "/work", "p")
+    vim.fn.writefile({ "fn main() {", "", "}" }, rust_path)
+    vim.cmd("Whlah test rust")
+    verdict_wait(s)
+    eq(#vim.diagnostic.get(py), 0, "diagnostic on the answer shown")
+    eq(vim.fn.getqflist()[1].bufnr, vim.fn.bufnr(rust_path))
+    eq(#vim.diagnostic.get(vim.fn.bufnr(rust_path)), 1, "no diagnostic on the judged file")
+    cleanup()
+  end,
+
   accepted_shows_a_green_verdict = function()
     local dir = fake_binary()
     local s = open_with(dir, "ok")
