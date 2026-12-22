@@ -404,7 +404,7 @@ fn test_body(signature: &Signature) -> Result<String, String> {
             returns,
             mutates,
         } => {
-            out.push_str("\t\twhlah_input := whlah_test.(json.Object)[\"input\"].(json.Object)\n");
+            out.push_str("\t\twhlah_input := whlah_input_of(whlah_test)\n");
             out.push_str(&decode_params(params, true, "\t\t")?);
             let call = format!("{}({})", identifier(name), call_args(None, params.len()));
             out.push_str("\t\twhlah_start := time.now()\n");
@@ -435,7 +435,7 @@ fn test_body(signature: &Signature) -> Result<String, String> {
             constructor,
             methods,
         } => {
-            out.push_str("\t\twhlah_input := whlah_test.(json.Object)[\"input\"].(json.Object)\n");
+            out.push_str("\t\twhlah_input := whlah_input_of(whlah_test)\n");
             out.push_str("\t\twhlah_ops := whlah_input[\"operations\"].(json.Array)\n");
             out.push_str("\t\twhlah_all_args := whlah_input[\"arguments\"].(json.Array)\n");
             out.push_str("\t\twhlah_outputs := make(json.Array, len(whlah_ops))\n");

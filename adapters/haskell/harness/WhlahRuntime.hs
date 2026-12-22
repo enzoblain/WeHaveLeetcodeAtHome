@@ -223,7 +223,9 @@ instance Value Double where
     _ -> expected "a number" j
   fromJson j = expected "a number" j
   toJson v
-    | isNaN v || isInfinite v = showString "null"
+    -- Not valid JSON: named in a string, which no float expected output equals.
+    | isNaN v = showString "\"NaN\""
+    | isInfinite v = showString (if v > 0 then "\"Infinity\"" else "\"-Infinity\"")
     | otherwise = shows v
   force !_ = ()
 
@@ -249,6 +251,8 @@ instance Value Char where
       escape '\t' = showString "\\t"
       escape c
         | ord c < 0x20 = showString "\\u00" . showString (if ord c < 0x10 then "0" else "") . showHex (ord c)
+        -- A lone surrogate has no UTF-8 form: it becomes U+FFFD, which is never expected.
+        | ord c >= 0xD800 && ord c <= 0xDFFF = showChar '\xFFFD'
         | otherwise = showChar c
   listForce = foldr seq ()
 
@@ -382,7 +386,7 @@ measure call = do
 
 badTests :: String -> IO a
 badTests message = do
-  hPutStrLn stderr ("whlah harness: " ++ message)
+  hPutStrLn stderr ("whlah harness: " ++ message ++ "\nwhlah-harness-failure")
   exitWith (ExitFailure 111)
 
 -- | Runs every test of the file named on the command line through runCase,

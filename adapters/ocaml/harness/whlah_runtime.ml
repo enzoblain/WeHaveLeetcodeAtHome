@@ -204,7 +204,10 @@ let write_int (b : Buffer.t) (v : int) = Buffer.add_string b (string_of_int v)
 
 let write_float (b : Buffer.t) (v : float) =
   if Float.is_finite v then Buffer.add_string b (Printf.sprintf "%.17g" v)
-  else Buffer.add_string b "null"
+  else
+    (* Not valid JSON: named in a string, which no float expected output equals. *)
+    Buffer.add_string b
+      (if Float.is_nan v then "\"NaN\"" else if v > 0. then "\"Infinity\"" else "\"-Infinity\"")
 
 let write_bool (b : Buffer.t) (v : bool) = Buffer.add_string b (if v then "true" else "false")
 
@@ -356,7 +359,7 @@ let measure (call : unit -> 'a) (write : Buffer.t -> 'a -> unit) : outcome =
   { text = Buffer.contents b; ns; kb = (bytes + 1023) / 1024 }
 
 let bad_tests message =
-  prerr_string ("whlah harness: " ^ message ^ "\n");
+  prerr_string ("whlah harness: " ^ message ^ "\nwhlah-harness-failure\n");
   exit 111
 
 (** Runs every test of the file named on the command line through [run_case],

@@ -449,7 +449,8 @@ void to_json(T v, std::string &out) {
 
 inline void to_json(double v, std::string &out) {
     if (!std::isfinite(v)) {
-        out += "null";
+        // Not valid JSON: named in a string, which no float expected output equals.
+        out += std::isnan(v) ? "\"NaN\"" : (v > 0 ? "\"Infinity\"" : "\"-Infinity\"");
         return;
     }
     char buffer[32];
@@ -599,7 +600,7 @@ inline std::vector<Operation> operations(const Json &input, const std::string &c
 }
 
 [[noreturn]] inline void bad_tests(const std::string &message) {
-    std::fprintf(stderr, "whlah harness: %s\n", message.c_str());
+    std::fprintf(stderr, "whlah harness: %s\nwhlah-harness-failure\n", message.c_str());
     std::fflush(stderr);
     std::_Exit(111);
 }
