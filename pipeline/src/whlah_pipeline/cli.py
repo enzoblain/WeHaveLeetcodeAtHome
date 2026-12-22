@@ -60,16 +60,26 @@ def main(argv: list[str] | None = None) -> int:
     source = args.source or _home() / "cache"
     out = args.out or _home() / "data"
     download(source)
-    solutions = second = pages = None
+    solutions = second = None
+    doocs_folder = args.doocs or source / "doocs"
+    # The doocs READMEs restore the powers of the statements, so the differential cleaning is not
+    # the only reason to fetch them.
+    doocs.download(doocs_folder)
+    pages = doocs.readmes(doocs_folder)
     if not args.no_differential:
-        doocs_folder = args.doocs or source / "doocs"
         walkccc_folder = args.walkccc or source / "walkccc"
-        doocs.download(doocs_folder)
         walkccc.download(walkccc_folder)
         solutions = partial(doocs.load_solutions, doocs_folder)
         second = partial(walkccc.load_solutions, walkccc_folder)
-        pages = doocs.readmes(doocs_folder)
-    report = build(source, out, args.limit, solutions, pages, second)
+    report = build(
+        source,
+        out,
+        args.limit,
+        solutions,
+        None if args.no_differential else pages,
+        second,
+        statements=pages,
+    )
     print(f"{report.converted} problems written to {out}")
     share = 100 * report.with_examples / report.converted if report.converted else 0
     print(
@@ -113,6 +123,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     excluded = sum(p["count"] for p in report.walkccc_excluded)
     print(f"{excluded} walkccc solutions excluded in {len(report.walkccc_excluded)} problems")
+    big = report.large_json()
+    print(
+        f"{big['tests']} large tests in {big['problems']} problems "
+        f"({big['compressedBytes'] / 1e6:.1f} MB compressed); {big['covered']} of the "
+        f"{big['eligible']} problems of stated size 10^4 or more have one above half that size"
+    )
     print(f"details in {out / 'report.json'}")
     return 0
 

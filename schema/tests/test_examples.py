@@ -150,6 +150,9 @@ BAD_PROBLEMS = {
     "mutates with a return value": lambda doc: doc["signature"].update(mutates="nums"),
     "unknown comparison": lambda doc: doc.update(comparison={"mode": "fuzzy"}),
     "unordered without levels": lambda doc: doc.update(comparison={"mode": "unordered"}),
+    "two ordered levels": lambda doc: doc.update(
+        comparison={"mode": "unordered", "levels": 1, "ordered": 2}
+    ),
     "float without tolerance": lambda doc: doc.update(comparison={"mode": "float"}),
     "zero time limit": lambda doc: doc["limits"].update(timeMs=0),
     "unknown difficulty": lambda doc: doc.update(difficulty="Easy"),

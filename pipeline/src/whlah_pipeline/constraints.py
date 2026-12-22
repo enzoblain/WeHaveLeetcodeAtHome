@@ -15,6 +15,7 @@ discarded: what is left always accepts every official example.
 """
 
 import ast
+import contextvars
 import copy
 import math
 import re
@@ -594,9 +595,16 @@ def _holds(node: ast.expr, values: dict, env: dict) -> bool:
     )
 
 
+# Whether a number that looks like a power which lost its superscript is read as one. Off for a
+# statement whose superscripts were restored from doocs: what is left is a real number.
+_GUESS_POWERS: contextvars.ContextVar[bool] = contextvars.ContextVar("guess_powers", default=True)
+
+
 def _number(match: re.Match) -> str:
     """Restore the exponents that the statement's superscripts lost (`104` is 10^4)."""
     digits = match.group(1)
+    if not _GUESS_POWERS.get():
+        return digits
     if digits == "10100":
         return "10**100"
     if len(digits) == 3 and digits.startswith("10") and digits[2] in "3456789":
@@ -627,7 +635,8 @@ def _normalize(line: str) -> str:
     # `nums1.length = nums2.length` is an equality, as `==`.
     text = re.sub(r"(?<![<>=!])=(?!=)", "==", text)
     # `n2` is n squared once its superscript is lost.
-    text = re.sub(r"\b([mnk])2\b", r"(\1**2)", text)
+    if _GUESS_POWERS.get():
+        text = re.sub(r"\b([mnk])2\b", r"(\1**2)", text)
     return _NUMBER.sub(_number, text)
 
 
@@ -1688,8 +1697,13 @@ def _is_definition(tree: ast.expr) -> bool:
     )
 
 
-def build_validator(statement: str, signature: Signature, examples: list[dict]) -> Parsed:
+def build_validator(
+    statement: str, signature: Signature, examples: list[dict], guess_powers: bool = True
+) -> Parsed:
     """Read the Constraints section of `statement` into a validator checked on `examples`.
+
+    `guess_powers` reads `104` as 10^4 when the superscript is lost; turn it off for a statement
+    whose powers are written with `^` (see exponents.py), where `104` is the number itself.
 
     `examples` are the official tests; a clause that rejects one of them, or cannot be
     evaluated on one, is discarded. Without official examples nothing can be checked, so no
@@ -1698,7 +1712,11 @@ def build_validator(statement: str, signature: Signature, examples: list[dict]) 
     lines = section(statement)
     if lines is None:
         return Parsed(None, "no Constraints section")
-    trees, unread, reader = _read(lines, signature, statement)
+    token = _GUESS_POWERS.set(guess_powers)
+    try:
+        trees, unread, reader = _read(lines, signature, statement)
+    finally:
+        _GUESS_POWERS.reset(token)
     parsed = Parsed(None, lines=len(lines), unread_lines=len(unread), unread=unread)
     if not examples:
         parsed.unreadable = "no official example to check the constraints against"

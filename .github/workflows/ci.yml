@@ -250,7 +250,7 @@ jobs:
       - name: Check generated files and run the reference solutions
         working-directory: cli
         # The Python, Rust, C++, Haskell and OCaml adapters' tests run in their own jobs.
-        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip python --skip rust --skip cpp --skip haskell --skip ocaml
+        run: cargo test --all-targets -- --ignored --skip sampled_catalogue --skip reference_solutions_pass --skip doocs_solutions_pass_the_checkers --skip lru_cache_from_the_catalogue --skip no_wrong_output_is_accepted_in_the_catalogue --skip python --skip rust --skip cpp --skip haskell --skip ocaml
 
   # The Python adapter: its starters, harness and the six Two Sum verdicts,
   # with the runner's python3 and in the adapter's Docker image.

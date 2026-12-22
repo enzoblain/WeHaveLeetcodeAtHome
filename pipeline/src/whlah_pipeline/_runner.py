@@ -183,11 +183,11 @@ class _Invalid(Exception):
 
 
 def _same(a, b, tolerance) -> bool:
-    """Equal outputs, floats within `tolerance` (absolute or relative) when it is set."""
+    """Equal outputs, floats within `tolerance` (absolute) when it is set."""
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(_same(x, y, tolerance) for x, y in zip(a, b, strict=True))
     if tolerance is not None and isinstance(a, float) and isinstance(b, float):
-        return abs(a - b) <= tolerance * max(1.0, abs(b))
+        return abs(a - b) <= tolerance
     return type(a) is type(b) and a == b
 
 
