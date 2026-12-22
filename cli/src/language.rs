@@ -11,7 +11,7 @@ use crate::cpp;
 use crate::haskell;
 use crate::ocaml;
 use crate::odin;
-use crate::problem::Problem;
+use crate::problem::{Limits, Problem};
 use crate::python;
 use crate::rust;
 
@@ -49,9 +49,21 @@ pub struct Language {
     pub extension: &'static str,
     /// `None` until the language is written.
     pub adapter: Option<Adapter>,
+    /// Factor applied to a problem's time limit, which is calibrated on Python reference
+    /// solutions run outside Docker: room for the harness and the container where a
+    /// language needs it (see `docs/architecture.md`).
+    pub time_margin: f64,
 }
 
 impl Language {
+    /// The problem's `limits` with this language's time margin applied.
+    pub fn limits(&self, limits: Limits) -> Limits {
+        Limits {
+            time_ms: (limits.time_ms as f64 * self.time_margin).ceil() as u64,
+            memory_mb: limits.memory_mb,
+        }
+    }
+
     /// The adapter, or the error every command gives for a language not written yet.
     pub fn adapter(&self) -> Result<&Adapter, String> {
         self.adapter
@@ -141,6 +153,7 @@ pub static UNWRITTEN: Language = Language {
     id: "cobol",
     flags: &["cobol"],
     extension: "cob",
+    time_margin: 1.0,
     adapter: None,
 };
 
@@ -151,6 +164,7 @@ pub static LANGUAGES: [Language; 6] = [
         id: "odin",
         flags: &["odin"],
         extension: "odin",
+        time_margin: 1.0,
         adapter: Some(Adapter {
             starter: odin::starter,
             harness: odin_harness,
@@ -166,6 +180,7 @@ pub static LANGUAGES: [Language; 6] = [
         id: "rust",
         flags: &["rust"],
         extension: "rs",
+        time_margin: 1.0,
         adapter: Some(Adapter {
             starter: rust::starter,
             harness: rust_harness,
@@ -181,6 +196,7 @@ pub static LANGUAGES: [Language; 6] = [
         id: "python",
         flags: &["py", "python"],
         extension: "py",
+        time_margin: 1.5,
         adapter: Some(Adapter {
             starter: python::starter,
             harness: python_harness,
@@ -196,6 +212,7 @@ pub static LANGUAGES: [Language; 6] = [
         id: "cpp",
         flags: &["cpp"],
         extension: "cpp",
+        time_margin: 1.0,
         adapter: Some(Adapter {
             starter: cpp::starter,
             harness: cpp_harness,
@@ -211,6 +228,7 @@ pub static LANGUAGES: [Language; 6] = [
         id: "haskell",
         flags: &["hs", "haskell"],
         extension: "hs",
+        time_margin: 1.5,
         adapter: Some(Adapter {
             starter: haskell::starter,
             harness: haskell_harness,
@@ -226,6 +244,7 @@ pub static LANGUAGES: [Language; 6] = [
         id: "ocaml",
         flags: &["ocaml"],
         extension: "ml",
+        time_margin: 1.0,
         adapter: Some(Adapter {
             starter: ocaml::starter,
             harness: ocaml_harness,

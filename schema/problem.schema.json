@@ -149,23 +149,25 @@
           "properties": { "mode": { "const": "exact" } }
         },
         {
-          "description": "The outermost `levels` list levels may come in any order (2 for a list of groups whose members are also unordered).",
+          "description": "`levels` list levels may come in any order (2 for a list of groups whose members are also unordered), below `ordered` outer levels that keep their order (1 for a pair of lists whose members are unordered).",
           "type": "object",
           "additionalProperties": false,
           "required": ["mode", "levels"],
           "properties": {
             "mode": { "const": "unordered" },
-            "levels": { "type": "integer", "minimum": 1, "maximum": 3 }
+            "levels": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "ordered": { "type": "integer", "minimum": 0, "maximum": 1, "default": 0 }
           }
         },
         {
-          "description": "Every float in the output matches when |actual - expected| <= tolerance * max(1, |expected|); everything else is exact.",
+          "description": "Every float in the output matches when |actual - expected| <= tolerance (absolute, as the statements give it) or, with `relative`, <= tolerance * max(1, |expected|) (for a statement that states no tolerance); everything else is exact.",
           "type": "object",
           "additionalProperties": false,
           "required": ["mode", "tolerance"],
           "properties": {
             "mode": { "const": "float" },
-            "tolerance": { "type": "number", "exclusiveMinimum": 0 }
+            "tolerance": { "type": "number", "exclusiveMinimum": 0 },
+            "relative": { "type": "boolean", "default": false }
           }
         },
         {
@@ -181,7 +183,7 @@
       ]
     },
     "limits": {
-      "description": "Resource limits, calibrated by the pipeline from the trusted reference solutions.",
+      "description": "Resource limits, calibrated by the pipeline from the trusted reference solutions, on the small tests and on the problem's large tests when it has some (the higher of the two). The CLI applies a time margin per language on top (language.rs).",
       "type": "object",
       "additionalProperties": false,
       "required": ["timeMs", "memoryMb"],
