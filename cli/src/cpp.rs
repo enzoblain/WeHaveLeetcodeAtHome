@@ -365,6 +365,19 @@ fn design_case(
         let step = match returns {
             None => format!("whlah_object = new {class_name}({args});"),
             Some("void") => format!("whlah_object->{}({args});", identifier(name)),
+            // Later operations may change the nodes: they are written as they are now.
+            Some(ret) if ret.contains("Node") => {
+                out.push_str(&format!(
+                    "    std::vector<std::string> whlah_results{k};\n    whlah_results{k}.reserve(whlah_args{k}.size());\n"
+                ));
+                write.push_str(&format!(
+                    "                case {k}: out += whlah_results{k}[whlah_seen[{k}]++]; break;\n"
+                ));
+                format!(
+                    "auto r = whlah_object->{}({args}); std::string text; whlah::to_json(r, text); whlah_results{k}.push_back(std::move(text));",
+                    identifier(name)
+                )
+            }
             Some(ret) => {
                 out.push_str(&format!(
                     "    std::vector<{}> whlah_results{k};\n    whlah_results{k}.reserve(whlah_args{k}.size());\n",

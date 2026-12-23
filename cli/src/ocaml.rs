@@ -413,6 +413,13 @@ fn design_case(
                 "Whlah_answer.{} (the obj){args}; fun b -> write_null b ()",
                 method_name(name)
             ),
+            // Later operations may change the array or the nodes: they are written as they
+            // are now.
+            Some(ret) if ret.contains("list<") || ret.contains("Node") => format!(
+                "let r = Whlah_answer.{} (the obj){args} in let s = Buffer.create 64 in {} s r; fun b -> Buffer.add_buffer b s",
+                method_name(name),
+                writer(ret)?
+            ),
             Some(ret) => format!(
                 "let r = Whlah_answer.{} (the obj){args} in fun b -> {} b r",
                 method_name(name),

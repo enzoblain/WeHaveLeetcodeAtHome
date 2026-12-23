@@ -157,7 +157,7 @@ LeetCodeDataset holds no design problem: the pipeline builds them from doocs alo
 
 `problemId` and `kind` (`function` or `design`) repeat the problem's id and signature kind, so the file can be read alone. `tests` holds at least one test, each with:
 
-- `input`: for a function, one entry per parameter keyed by its name (`{"nums": [2,7,11,15], "target": 9}`); for a design problem, LeetCode's encoding: `operations` (the class name, then method names) and `arguments` (one array per operation).
+- `input`: for a function, one entry per parameter keyed by its name (`{"nums": [2,7,11,15], "target": 9}`); for a design problem, LeetCode's encoding: `operations` (the class name, then method names) and `arguments` (one array per operation). The harness writes each result as it is when its operation returns: a class may return its own list or tree and change it later.
 - `output`: the return value, the mutated parameter for in-place problems, or for design problems one entry per operation, `null` for the constructor and `void` methods.
 - `official` (default `false`): `true` for the examples of the statement, the only tests known to come from LeetCode.
 

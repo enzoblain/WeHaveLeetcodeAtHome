@@ -1968,6 +1968,64 @@ mod variants {
             .collect();
     }
 
+    /// A design answer may return its own list or nodes and change them later: each result is
+    /// what it was when its operation returned, as on LeetCode.
+    fn results_are_read_at_once(backend: &dyn Backend, dir: &str, ext: &str) {
+        let keeper = |problem: &mut Value, tests: &mut Value| {
+            problem["signature"] = serde_json::json!({
+                "kind": "design",
+                "className": "Keeper",
+                "constructor": { "params": [] },
+                "methods": [
+                    { "name": "values", "params": [], "returns": "list<int>" },
+                    { "name": "tree", "params": [], "returns": "TreeNode" },
+                    { "name": "change", "params": [{ "name": "value", "type": "int" }], "returns": "void" }
+                ]
+            });
+            problem["comparison"] = serde_json::json!({ "mode": "exact" });
+            tests["kind"] = "design".into();
+            tests["tests"] = serde_json::json!([{
+                "input": {
+                    "operations": ["Keeper", "values", "tree", "change", "values", "tree"],
+                    "arguments": [[], [], [], [5], [], []]
+                },
+                "output": [null, [1, 1], [1], null, [5, 5], [5]]
+            }]);
+        };
+        check_changed(
+            backend,
+            &format!("{ext}-keeping"),
+            &adapter_variant(dir, ext, "keeping"),
+            keeper,
+            |v| assert!(matches!(v, Verdict::Accepted { tests: 1, .. }), "{v:?}"),
+        );
+    }
+
+    macro_rules! results_tests {
+        ($($dir:literal, $ext:literal: $docker:ident, $local:ident;)*) => {$(
+            #[test]
+            #[ignore = "needs Docker running"]
+            fn $docker() {
+                results_are_read_at_once(&Docker, $dir, $ext);
+            }
+
+            #[test]
+            #[ignore = "needs the compiler or interpreter of the language"]
+            fn $local() {
+                results_are_read_at_once(&Local, $dir, $ext);
+            }
+        )*};
+    }
+
+    // Not Haskell: its values never change.
+    results_tests! {
+        "odin", "odin": odin_results_are_read_at_once_in_docker, odin_results_are_read_at_once_without_a_container;
+        "python", "py": python_results_are_read_at_once_in_docker, python_results_are_read_at_once_without_a_container;
+        "rust", "rs": rust_results_are_read_at_once_in_docker, rust_results_are_read_at_once_without_a_container;
+        "cpp", "cpp": cpp_results_are_read_at_once_in_docker, cpp_results_are_read_at_once_without_a_container;
+        "ocaml", "ml": ocaml_results_are_read_at_once_in_docker, ocaml_results_are_read_at_once_without_a_container;
+    }
+
     fn all_variants(backend: &dyn Backend, with_memory: bool) {
         check(backend, "accepted", |v| {
             assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")

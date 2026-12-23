@@ -432,8 +432,9 @@ def whlah_case_design(spec, module, case, loaded):
                 result = getattr(obj, name)(*args)
                 if returns == "void":
                     results.append((None, returns))
-                elif "ListNode" in returns or "TreeNode" in returns:
-                    # Later operations may change the nodes: they are read as they are now.
+                elif "list<" in returns or "Node" in returns:
+                    # Later operations may change the list or the nodes: they are read as
+                    # they are now.
                     results.append((whlah_to_json(whlah_materialize(result, returns), returns), _WHLAH_READ))
                 else:
                     results.append((whlah_materialize(result, returns), returns))

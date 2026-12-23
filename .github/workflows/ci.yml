@@ -60,7 +60,7 @@ jobs:
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           cd "$RUNNER_TEMP"
-          curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          curl -sSfLO --retry 5 --retry-all-errors "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
           echo "$GITLEAKS_SHA256  $archive" | sha256sum --check --strict
           tar -xzf "$archive" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
@@ -298,7 +298,7 @@ jobs:
         run: |
           archive="odin-linux-amd64-${ODIN_VERSION}.tar.gz"
           cd "$RUNNER_TEMP"
-          curl -sSfLO "https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/$archive"
+          curl -sSfLO --retry 5 --retry-all-errors "https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/$archive"
           echo "$ODIN_SHA256  $archive" | sha256sum --check --strict
           mkdir odin
           tar -xzf "$archive" -C odin --strip-components=1
