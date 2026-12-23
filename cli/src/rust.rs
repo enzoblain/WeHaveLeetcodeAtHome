@@ -592,7 +592,13 @@ mod tests {
             .iter()
             .filter_map(|folder| {
                 let problem = problem::load(&data.join("problems").join(folder)).unwrap();
-                rust_check(folder, &problem, &format!("{folder}.rs")).err()
+                // Its own folder: another test checks some of the same problems meanwhile.
+                rust_check(
+                    &format!("sampled-{folder}"),
+                    &problem,
+                    &format!("{folder}.rs"),
+                )
+                .err()
             })
             .collect();
         println!(

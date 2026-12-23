@@ -436,7 +436,13 @@ mod tests {
             .iter()
             .filter_map(|folder| {
                 let problem = problem::load(&data.join("problems").join(folder)).unwrap();
-                python_check(folder, &problem, &format!("{folder}.py")).err()
+                // Its own folder: another test checks some of the same problems meanwhile.
+                python_check(
+                    &format!("sampled-{folder}"),
+                    &problem,
+                    &format!("{folder}.py"),
+                )
+                .err()
             })
             .collect();
         println!(
