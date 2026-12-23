@@ -51,6 +51,8 @@ _RANGE = re.compile(
     rf"({_NUMBER})[ \t]*(<=?)[ \t]*([A-Za-z_][\w.\[\]]*(?:[ \t]*,[ \t]*[A-Za-z_][\w.\[\]]*)*)"
     rf"[ \t]*(<=?)[ \t]*({_NUMBER})"
 )
+# "Returns a random element": no fixed expected output is right.
+_RANDOM = re.compile(r"\brandom(?:ly)?\b", re.I)
 _AT_MOST = re.compile(rf"[Aa]t most\s+({_NUMBER})\s+(?:total\s+)?calls")
 
 
@@ -445,6 +447,10 @@ def convert(readme: str, solutions: list[str], format_version: int) -> Outcome:
         sig = signature(readme, solutions)
     except Unconvertible as error:
         return Outcome(reason=f"design problem: {error}")
+    if _RANDOM.search(design.statement):
+        # A solution that draws the example's values by luck would be trusted, and its draws
+        # would then be the only answers accepted.
+        return Outcome(reason="design problem: the answers are random")
     official = examples(design.statement, sig)
     if not official:
         return Outcome(reason="design problem: no example in the operations format")
@@ -477,7 +483,7 @@ def convert(readme: str, solutions: list[str], format_version: int) -> Outcome:
     if not trusted:
         return Outcome(
             reason="design problem: no doocs solution reproduces the official examples "
-            "(random or unspecified outputs)",
+            "(unspecified outputs)",
             found=found,
         )
     generated = [

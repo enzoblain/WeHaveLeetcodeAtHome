@@ -428,6 +428,20 @@ def test_an_equality_across_two_lists_is_checked_in_linear_time():
     assert not rejects(parsed, rectangles=[[1, 2, 3]], points=[])
 
 
+def test_terms_sharing_an_index_are_read_in_step():
+    sig = signature("a: List[List[int]], b: List[List[int]], c: List[List[int]]")
+    good = [[1, 2]]
+    parsed = build_validator(
+        statement("a[i].length == b[i].length == c[j].length == 2"),
+        sig,
+        [official(a=good, b=good, c=good)],
+    )
+    # `i` runs over `a`: what `b` holds past its end is not looked at.
+    assert not rejects(parsed, a=good, b=good + [[1]], c=good)
+    assert rejects(parsed, a=good, b=[[1]], c=good)
+    assert rejects(parsed, a=good, b=good, c=[[1]])
+
+
 def test_a_count_bounding_every_node_is_computed_once():
     sig = signature("root: Optional[TreeNode]")
     parsed = build_validator(

@@ -505,7 +505,11 @@ fn without_build_paths(text: &str) -> String {
         let mut rest = line;
         while let Some(at) = rest.find(".odin(") {
             let head = &rest[..at];
-            let start = head.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            // A space may take several bytes (a no-break space): skip its whole width.
+            let start = head
+                .char_indices()
+                .rfind(|(_, c)| c.is_whitespace())
+                .map_or(0, |(i, c)| i + c.len_utf8());
             let name = head[start..].rsplit('/').next().unwrap_or("");
             out.push_str(&rest[..start]);
             out.push_str(name);
@@ -2429,6 +2433,14 @@ two_sum :: proc(nums: []int, target: int) -> []int {
     }
 
     #[test]
+    fn build_paths_are_dropped_after_a_space_of_several_bytes() {
+        assert_eq!(
+            without_build_paths("see\u{a0}/build/run/foo.odin(3) and /b/x.odin(5:3)"),
+            "see\u{a0}foo.odin(3) and x.odin(5:3)"
+        );
+    }
+
+    #[test]
     fn a_test_counts_from_the_line_saying_it_is_loaded() {
         let mut clock = Clock::new(limits_of(10), Duration::ZERO);
         for _ in 0..2 {
@@ -2914,7 +2926,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
 
     /// On the large tests, the quadratic C++ answers of `adapters/cpp/large/` (O(nk) for 239)
     /// get Time Limit Exceeded: the limits leave room for a slow language, not for a slow idea.
-    fn cpp_quadratic_large_inputs_judged(backend: &dyn Backend, tag: &str) {
+    fn cpp_quadratic_large_inputs_judged(backend: &dyn Backend, tag: &str, problems: &[u32]) {
         let real = home::home().unwrap().join("data");
         let base =
             std::env::temp_dir().join(format!("whlah-quadratic-{}-{tag}", std::process::id()));
@@ -2924,7 +2936,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
         let index = index::load(&real).unwrap();
         let cpp = language::by_id("cpp").unwrap();
-        for n in [53, 84, 121, 239] {
+        for &n in problems {
             let entry = index.problems.iter().find(|e| e.id == n).unwrap();
             let folder = real.join("problems").join(&entry.folder);
             assert!(folder.join(LARGE_FILE).is_file(), "{n} has no large tests");
@@ -2945,13 +2957,15 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_in_docker() {
-        cpp_quadratic_large_inputs_judged(&Docker, "docker");
+        cpp_quadratic_large_inputs_judged(&Docker, "docker", &[53, 84, 121, 239]);
     }
 
     #[test]
     #[ignore = "needs c++ and the data built by `whlah fetch`"]
     fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_without_a_container() {
-        cpp_quadratic_large_inputs_judged(&Local, "local");
+        // Not 121 and 239: clang vectorizes their loops and a fast machine ends them in 0.3 to
+        // 0.7 s, under the limit of 1 s. `--local` limits are approximate.
+        cpp_quadratic_large_inputs_judged(&Local, "local", &[53, 84]);
     }
 
     #[test]

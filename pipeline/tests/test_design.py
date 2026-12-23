@@ -163,6 +163,11 @@ def test_problems_left_out_say_why():
     assert "parameter x of push has no annotation" in convert(readme(untyped), [untyped], 1).reason
 
 
+def test_a_problem_with_random_answers_is_left_out_even_when_a_solution_is_lucky():
+    page = readme(STACK).replace("a bounded stack.", "a stack that pops a random element.")
+    assert convert(page, [STACK], 1).reason == "design problem: the answers are random"
+
+
 def test_build_adds_the_design_problems_the_dataset_lacks(tmp_path: Path):
     source = tmp_path / "source"
     source.mkdir()
