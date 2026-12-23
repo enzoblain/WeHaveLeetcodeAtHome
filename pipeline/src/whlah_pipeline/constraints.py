@@ -612,11 +612,12 @@ def _holds(node: ast.expr, values: dict, env: dict) -> bool:
         anchor, terms = split
         # `a[i].length == b[j].length == 2` is a[i].length == 2 and b[j].length == 2 for
         # every i and j: linear instead of a loop over every pair, the same verdict.
-        expected = _eval(anchor, values, env)
         found = [_collect(term, values, env) for term in terms]
-        return any(not items for items in found) or all(
-            item == expected for items in found for item in items
-        )
+        if any(not items for items in found):
+            return True
+        # Only now: over an empty list the loop would never evaluate the anchor.
+        expected = _eval(anchor, values, env)
+        return all(item == expected for items in found for item in items)
     found = _free(node, env)
     if found is None:
         try:
@@ -634,8 +635,8 @@ def _holds(node: ast.expr, values: dict, env: dict) -> bool:
 
 
 def _equal_to_anchor(node: ast.expr, env: dict) -> tuple[ast.expr, list[ast.expr]] | None:
-    """For a chain of equalities whose index variables differ between terms, the term free of
-    them (the anchor) and the others; None for any other clause."""
+    """For a chain of equalities whose terms share no index variable, the term free of them (the
+    anchor) and the others; None for any other clause."""
     cache = node.__dict__.setdefault("_whlah_split", {})
     key = frozenset(env)
     if key not in cache:
@@ -653,8 +654,19 @@ def _find_anchor(node: ast.expr, env: dict) -> tuple[ast.expr, list[ast.expr]] |
         return None
     terms = [node.left, *node.comparators]
     anchors = [t for t in terms if _free(t, env, inside=True) is None]
-    variables = {_free(t, env, inside=True)[1] for t in terms if t not in anchors}
-    if not anchors or len(variables) < 2:
+    # Two terms with a common variable (`a[i].length == b[i].length`) are read in step, up to
+    # the length of the first list: apart, they would be read to the end of each.
+    variables = [
+        name
+        for t in terms
+        if t not in anchors
+        for name in {
+            n.id
+            for n in ast.walk(t)
+            if isinstance(n, ast.Name) and n.id.startswith(_INDEX_PREFIX) and n.id not in env
+        }
+    ]
+    if not anchors or len(set(variables)) < 2 or len(set(variables)) < len(variables):
         return None
     return anchors[0], [t for t in terms if t is not anchors[0]]
 

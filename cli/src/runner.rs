@@ -433,7 +433,11 @@ fn without_build_paths(text: &str) -> String {
         let mut rest = line;
         while let Some(at) = rest.find(".odin(") {
             let head = &rest[..at];
-            let start = head.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            // A space may take several bytes (a no-break space): skip its whole width.
+            let start = head
+                .char_indices()
+                .rfind(|(_, c)| c.is_whitespace())
+                .map_or(0, |(i, c)| i + c.len_utf8());
             let name = head[start..].rsplit('/').next().unwrap_or("");
             out.push_str(&rest[..start]);
             out.push_str(name);
@@ -2322,6 +2326,14 @@ two_sum :: proc(nums: []int, target: int) -> []int {
         clock.launched();
         assert_eq!(clock.overdue(), None);
         assert!(launch_message(Duration::from_secs(60)).contains("60 s"));
+    }
+
+    #[test]
+    fn build_paths_are_dropped_after_a_space_of_several_bytes() {
+        assert_eq!(
+            without_build_paths("see\u{a0}/build/run/foo.odin(3) and /b/x.odin(5:3)"),
+            "see\u{a0}foo.odin(3) and x.odin(5:3)"
+        );
     }
 
     #[test]
