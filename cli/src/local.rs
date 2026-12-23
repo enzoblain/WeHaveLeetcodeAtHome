@@ -71,6 +71,8 @@ extern "C" {
 }
 
 const RLIMIT_CPU: i32 = 0;
+/// Size of the memory image kept when the program crashes.
+const RLIMIT_CORE: i32 = 4;
 #[cfg(target_os = "macos")]
 const RLIMIT_NPROC: i32 = 7;
 /// Address space; macOS does not enforce it, so the sampled resident size is all there.
@@ -111,6 +113,9 @@ fn apply_limits(memory_mb: u64, cpu_seconds: u64) {
         unsafe { setrlimit(resource, &limit) };
     };
     set(RLIMIT_CPU, cpu_seconds);
+    // Writing the image can outlast the time of the test, and turn the crash into a Time
+    // Limit. Linux still hands it to a handler (`apport`) when the size is 0, not when it is 1.
+    set(RLIMIT_CORE, 1);
     #[cfg(target_os = "macos")]
     set(RLIMIT_NPROC, MAX_PROCESSES);
     // Only a backstop, far above the limit: the sampled resident size must report the

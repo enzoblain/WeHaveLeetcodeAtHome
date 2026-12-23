@@ -373,6 +373,9 @@ impl Backend for Docker {
             &memory,
             "--cpus",
             "1",
+            // No memory image of a crash: writing it can outlast the time of the test.
+            "--ulimit",
+            "core=1",
             "--pids-limit",
             "64",
             "--cap-drop",
