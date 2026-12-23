@@ -111,29 +111,58 @@ pub trait Backend {
 /// so the program can be stopped without running the tests after it.
 pub type Decided<'a> = &'a dyn Fn(usize, &str) -> bool;
 
-/// Time given to the program to start (an interpreter, a runtime) before its first test,
-/// on top of that test's own time. A container's start is not part of it: see [`Clock`].
-const START_GRACE: Duration = Duration::from_secs(2);
+/// The line a harness prints when the inputs of a test are ready, right before it calls the
+/// answer: the time of the test counts from there. It goes where the results go, which what
+/// an answer prints never reaches.
+pub const LOADED_MARKER: &str = "whlah-loaded";
+
+/// Longest wait for that line: the start of the program (an interpreter, a runtime) and the
+/// reading of one test. It is generous, since none of it is the answer's time.
+const LOADING: Duration = Duration::from_secs(60);
+
+/// Memory given to the program beyond the problem's limit, for what is not the answer's: the
+/// language's runtime, the test being read and its inputs. The largest tests of the catalogue
+/// take up to 138 MB of it (Haskell) with an answer that does nothing. A test is judged on the
+/// memory the harness measured for the answer alone; this only moves the point where it is
+/// killed.
+const HARNESS_MEMORY_MB: u64 = 160;
+
+/// The memory, in megabytes, above which a program running under `limits` is killed.
+pub fn enforced_memory_mb(limits: Limits) -> u64 {
+    limits.memory_mb + HARNESS_MEMORY_MB
+}
 
 /// Why a [`Clock`] says the program must be stopped.
 #[derive(Debug, PartialEq)]
 pub enum Overdue {
     /// The machine did not start the program in time: a failure of ours, never a Time Limit.
     Launch(Duration),
+    /// The program did not get a test ready in time: not a Time Limit either.
+    Loading(Duration),
     /// A test took longer than its limit and the grace after it.
     Test,
 }
 
-/// The deadlines of a running program. Each test is counted from the previous result, the
-/// first one from the start of the program plus [`START_GRACE`]. A backend that launches the
-/// program itself (a container) counts that launch apart, so a slow machine is never a Time
-/// Limit and an endless answer is still stopped soon after its limit.
+/// What the program is doing, for its [`Clock`].
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// The machine starts it, for at most this long.
+    Launch(Duration),
+    /// It starts, or reads the next test.
+    Loading,
+    /// The answer runs.
+    Test,
+}
+
+/// The deadlines of a running program. The time of a test counts from the line that says its
+/// inputs are ready ([`LOADED_MARKER`]) to its result; what comes before, the start of the
+/// program or the reading of a test, has a bound of its own ([`LOADING`]). A backend that
+/// launches the program itself (a container) counts that launch apart. So a slow machine or a
+/// big test is never a Time Limit, and an endless answer is still stopped soon after its limit.
 pub struct Clock {
     per_test: Duration,
-    /// The allowance for the launch, while the program is not started yet.
-    launch: Option<Duration>,
+    phase: Phase,
     since: Instant,
-    results: usize,
 }
 
 impl Clock {
@@ -141,35 +170,41 @@ impl Clock {
     pub fn new(limits: Limits, grace: Duration) -> Self {
         Clock {
             per_test: Duration::from_millis(limits.time_ms) + grace,
-            launch: None,
+            phase: Phase::Loading,
             since: Instant::now(),
-            results: 0,
         }
     }
 
     /// The same clock waiting up to `launch` for the program to start.
     pub fn launching(mut self, launch: Duration) -> Self {
-        self.launch = Some(launch);
+        self.enter(Phase::Launch(launch));
         self
     }
 
-    /// The program has started: its first test is counted from now.
-    pub fn launched(&mut self) {
-        self.launch = None;
+    fn enter(&mut self, phase: Phase) {
+        self.phase = phase;
         self.since = Instant::now();
     }
 
-    /// The program printed a result: the next test is counted from now.
-    pub fn result(&mut self) {
-        self.launched();
-        self.results += 1;
+    /// The program has started: it is loading from now.
+    pub fn launched(&mut self) {
+        self.enter(Phase::Loading);
+    }
+
+    /// The program printed `line`. Returns false for the marker of a loaded test, which starts
+    /// its time, and true for a result, after which the next test is loading. A marker while a
+    /// test runs is no marker: it would give the test its time again.
+    pub fn is_result(&mut self, line: &str) -> bool {
+        let loaded = self.phase == Phase::Loading && line == LOADED_MARKER;
+        self.enter(if loaded { Phase::Test } else { Phase::Loading });
+        !loaded
     }
 
     fn allowed(&self) -> Duration {
-        match self.launch {
-            Some(launch) => launch,
-            None if self.results == 0 => self.per_test + START_GRACE,
-            None => self.per_test,
+        match self.phase {
+            Phase::Launch(launch) => launch,
+            Phase::Loading => LOADING,
+            Phase::Test => self.per_test,
         }
     }
 
@@ -183,11 +218,21 @@ impl Clock {
         if self.since.elapsed() <= self.allowed() {
             return None;
         }
-        Some(match self.launch {
-            Some(launch) => Overdue::Launch(launch),
-            None => Overdue::Test,
+        Some(match self.phase {
+            Phase::Launch(launch) => Overdue::Launch(launch),
+            Phase::Loading => Overdue::Loading(LOADING),
+            Phase::Test => Overdue::Test,
         })
     }
+}
+
+/// The message of a program that did not get a test ready within `loading`.
+pub fn loading_message(loading: Duration) -> String {
+    format!(
+        "the program did not reach its next test within {} s: the machine is too busy, or code \
+         of the answer outside the function called by the tests does not end",
+        loading.as_secs()
+    )
 }
 
 /// The message of a program the machine did not start within `launch`.
@@ -251,6 +296,24 @@ pub fn build_language(build: &Path) -> Result<&'static Language, String> {
         .ok_or_else(|| format!("unknown language `{}` in {}", id.trim(), path.display()))
 }
 
+/// The tests file as the harnesses read it: a JSON document with each test on a line of its
+/// own, so that a program holds one test at a time, whatever the size of all of them. Only
+/// the inputs are there: a harness never needs the expected outputs.
+pub fn tests_file(tests: &Value) -> Result<String, String> {
+    let cases = tests["tests"]
+        .as_array()
+        .ok_or("tests.json has no `tests`")?;
+    let lines: Vec<String> = cases
+        .iter()
+        .map(|case| match case.get("input") {
+            Some(input) => format!("{{\"input\":{input}}}"),
+            // Malformed: left as it is for the harness to refuse.
+            None => case.to_string(),
+        })
+        .collect();
+    Ok(format!("{{\"tests\":[\n{}\n]}}\n", lines.join(",\n")))
+}
+
 /// Writes the harness, the tests and `bytes`, the answer as it was read from `answer`, into
 /// a fresh `build` folder, for the language of the answer's extension.
 pub fn assemble(
@@ -258,7 +321,7 @@ pub fn assemble(
     problem: &Problem,
     answer: &Path,
     bytes: &[u8],
-    tests: &Path,
+    tests: &Value,
 ) -> Result<(), String> {
     let src = build.join("src");
     let fail = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
@@ -287,7 +350,8 @@ pub fn assemble(
     }
     fs::write(build.join(LANGUAGE_FILE), language.id)
         .map_err(|e| fail("write the build folder", e))?;
-    fs::copy(tests, build.join("tests.json")).map_err(|e| fail("copy the tests", e))?;
+    fs::write(build.join("tests.json"), tests_file(tests)?)
+        .map_err(|e| fail("write the tests", e))?;
     Ok(())
 }
 
@@ -365,7 +429,8 @@ fn unrepresentable(error: &serde_json::Error) -> bool {
     message.contains("number out of range") || message.contains("recursion limit exceeded")
 }
 
-/// Judges the result `line` of test `i`: its time and peak (ns, kb) when it passes, or the
+/// Judges the result `line` of test `i`, its output first, then its time and the memory the
+/// harness measured for the answer: its time and peak (ns, kb) when it passes, or the
 /// verdict it decides when it fails.
 fn judge_line(
     problem: &Problem,
@@ -411,6 +476,13 @@ fn judge_line(
         }));
     }
     let kb = parsed.get("kb").and_then(Value::as_u64).unwrap_or(0);
+    if kb > limits.memory_mb.saturating_mul(1024) {
+        return Ok(Err(Verdict::MemoryLimit {
+            test: i + 1,
+            tests: total,
+            limit_mb: limits.memory_mb,
+        }));
+    }
     Ok(Ok((ns, kb)))
 }
 
@@ -949,10 +1021,8 @@ pub fn test_answer(
         backend.prepare_for(language)?;
         let folder_guard = BuildFolder::new(home, n);
         let build = &folder_guard.0;
-        assemble(build, &problem, &answer, &bytes, &folder.join("tests.json"))?;
         // The harness reads the tests in the order they are judged, large ones included.
-        fs::write(build.join("tests.json"), tests.to_string())
-            .map_err(|e| format!("cannot write the tests: {e}"))?;
+        assemble(build, &problem, &answer, &bytes, &tests)?;
         execute(backend, build, &problem, &tests, limits)?
     };
     let warning = if examples {
@@ -1391,6 +1461,40 @@ mod tests {
     }
 
     #[test]
+    fn a_line_above_the_memory_limit_is_a_memory_limit() {
+        let line = |kb: u64| format!(r#"{{"test":0,"output":[0,1],"ns":1,"kb":{kb}}}"#);
+        assert_eq!(
+            verdict(&[&line(256 * 1024 + 1), OK1], End::Finished),
+            Verdict::MemoryLimit {
+                test: 1,
+                tests: 2,
+                limit_mb: 256
+            }
+        );
+        assert!(matches!(
+            verdict(&[&line(256 * 1024), OK1], End::Finished),
+            Verdict::Accepted { .. }
+        ));
+    }
+
+    #[test]
+    fn the_tests_file_is_json_with_one_input_per_line() {
+        let text = tests_file(&tests()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                r#"{"tests":["#,
+                r#"{"input":{"nums":[3,3],"target":6}},"#,
+                r#"{"input":{"nums":[3,2,4],"target":6}}"#,
+                "]}"
+            ]
+        );
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
+        assert!(tests_file(&json!({})).is_err());
+    }
+
+    #[test]
     fn a_wrong_answer_comes_before_a_slow_one() {
         let both = r#"{"test":0,"output":[5,5],"ns":1500000000}"#;
         assert!(matches!(
@@ -1660,7 +1764,7 @@ mod tests {
             &two_sum(),
             &answer,
             b"package solution\n",
-            &examples.join("tests.json"),
+            &load_tests(&examples, false).unwrap(),
         )
         .unwrap();
         assert!(!build.join("stale").exists());
@@ -2138,7 +2242,7 @@ mod variants {
         let build = home.join("build/1");
         fs::create_dir_all(&build).unwrap();
         let answer = user.join("0001-two-sum.odin");
-        let tests = home.join("data/problems/0001-two-sum/tests.json");
+        let tests = load_tests(&home.join("data/problems/0001-two-sum"), false).unwrap();
         let problem = problem::load(&home.join("data/problems/0001-two-sum")).unwrap();
         assemble(
             &build,
@@ -2337,14 +2441,35 @@ two_sum :: proc(nums: []int, target: int) -> []int {
     }
 
     #[test]
-    fn the_first_test_counts_from_the_start_and_gets_the_start_grace() {
+    fn a_test_counts_from_the_line_saying_it_is_loaded() {
         let mut clock = Clock::new(limits_of(10), Duration::ZERO);
-        assert!(clock.left() > START_GRACE);
-        clock.result();
-        assert!(clock.left() <= Duration::from_millis(10));
-        thread::sleep(Duration::from_millis(20));
-        assert_eq!(clock.overdue(), Some(Overdue::Test));
-        assert_eq!(clock.left(), Duration::ZERO);
+        for _ in 0..2 {
+            // The start of the program, then the reading of the next test, are not a test.
+            thread::sleep(Duration::from_millis(20));
+            assert_eq!(clock.overdue(), None);
+            assert!(!clock.is_result(LOADED_MARKER));
+            assert!(clock.left() <= Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(20));
+            assert_eq!(clock.overdue(), Some(Overdue::Test));
+            assert_eq!(clock.left(), Duration::ZERO);
+            assert!(clock.is_result("{}"));
+        }
+    }
+
+    #[test]
+    fn a_second_marker_does_not_give_a_test_its_time_again() {
+        let mut clock = Clock::new(limits_of(10), Duration::ZERO);
+        assert!(!clock.is_result(LOADED_MARKER));
+        // Judged as a result, which it is not: the run stops there.
+        assert!(clock.is_result(LOADED_MARKER));
+    }
+
+    #[test]
+    fn a_program_that_never_loads_is_not_a_time_limit() {
+        let mut clock = Clock::new(limits_of(10), Duration::ZERO);
+        clock.since = Instant::now().checked_sub(LOADING * 2).unwrap();
+        assert_eq!(clock.overdue(), Some(Overdue::Loading(LOADING)));
+        assert!(loading_message(LOADING).contains("60 s"));
     }
 
     /// The reference Two Sum and the five wrong variants of an adapter give the six
@@ -2801,7 +2926,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
 
     /// On the large tests, the quadratic C++ answers of `adapters/cpp/large/` (O(nk) for 239)
     /// get Time Limit Exceeded: the limits leave room for a slow language, not for a slow idea.
-    fn cpp_quadratic_large_inputs_judged(backend: &dyn Backend, tag: &str) {
+    fn cpp_quadratic_large_inputs_judged(backend: &dyn Backend, tag: &str, problems: &[u32]) {
         let real = home::home().unwrap().join("data");
         let base =
             std::env::temp_dir().join(format!("whlah-quadratic-{}-{tag}", std::process::id()));
@@ -2811,7 +2936,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
         let index = index::load(&real).unwrap();
         let cpp = language::by_id("cpp").unwrap();
-        for n in [53, 84, 121, 239] {
+        for &n in problems {
             let entry = index.problems.iter().find(|e| e.id == n).unwrap();
             let folder = real.join("problems").join(&entry.folder);
             assert!(folder.join(LARGE_FILE).is_file(), "{n} has no large tests");
@@ -2832,13 +2957,15 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_in_docker() {
-        cpp_quadratic_large_inputs_judged(&Docker, "docker");
+        cpp_quadratic_large_inputs_judged(&Docker, "docker", &[53, 84, 121, 239]);
     }
 
     #[test]
     #[ignore = "needs c++ and the data built by `whlah fetch`"]
     fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_without_a_container() {
-        cpp_quadratic_large_inputs_judged(&Local, "local");
+        // Not 121 and 239: clang vectorizes their loops and a fast machine ends them in 0.3 to
+        // 0.7 s, under the limit of 1 s. `--local` limits are approximate.
+        cpp_quadratic_large_inputs_judged(&Local, "local", &[53, 84]);
     }
 
     #[test]
@@ -2968,6 +3095,146 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             );
             String::from_utf8(out.stdout).unwrap()
         });
+    }
+
+    /// How many problems `largest_tests_load` runs, those with the largest tests first.
+    const LARGEST: usize = 8;
+
+    /// A backend that runs the program of another one over every test, whatever its results,
+    /// and keeps that run; only its first result is judged.
+    struct Whole<'a>(&'a dyn Backend, std::cell::RefCell<Option<Run>>);
+    impl Backend for Whole<'_> {
+        fn prepare(&self) -> Result<(), String> {
+            self.0.prepare()
+        }
+        fn prepare_for(&self, language: &Language) -> Result<(), String> {
+            self.0.prepare_for(language)
+        }
+        fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
+            self.0.compile(build, timeout)
+        }
+        fn run(&self, build: &Path, limits: Limits, _: Decided) -> Result<Run, String> {
+            let run = self.0.run(build, limits, &|_, _| false)?;
+            let lines = run.lines.iter().take(1).cloned().collect();
+            *self.1.borrow_mut() = Some(run);
+            Ok(Run {
+                lines,
+                end: End::Finished,
+            })
+        }
+    }
+
+    /// The starter of `problem` made to return an empty value at once, so that every test is
+    /// read and none takes the answer any time or memory.
+    fn empty_answer(language: &Language, problem: &Problem) -> String {
+        let starter = (language.adapter().unwrap().starter)(problem).unwrap();
+        let problem::Signature::Function { returns, .. } = &problem.signature else {
+            return starter;
+        };
+        let [haskell, ocaml] = match returns.as_str() {
+            "int" => ["0", "0"],
+            "float" => ["0", "0."],
+            "bool" => ["False", "false"],
+            "string" => ["\"\"", "\"\""],
+            "TreeNode" => ["Nil", "Leaf"],
+            "ListNode" => ["[]", "Nil"],
+            _ => ["[]", "[||]"],
+        };
+        match language.id {
+            "cpp" if returns != "void" => starter.replace("        \n", "        return {};\n"),
+            "rust" => starter.replace("todo!()", "Default::default()"),
+            "haskell" => starter.replace("error \"not implemented\"", haskell),
+            "ocaml" => starter.replace("failwith \"not implemented\"", ocaml),
+            _ => starter,
+        }
+    }
+
+    /// The problems with the largest tests get past loading: an answer that returns at once
+    /// gives a result for every test, within the time and the memory of the problem.
+    fn largest_tests_load(backend: &dyn Backend, id: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!(
+            "whlah-largest-{}-{id}-{}",
+            std::process::id(),
+            BUILD_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let language = language::by_id(id).unwrap();
+        // The end of a gzip file holds the size of what it unpacks to.
+        let size = |entry: &index::Entry| {
+            let folder = real.join("problems").join(&entry.folder);
+            let large = fs::read(folder.join(LARGE_FILE)).unwrap_or_default();
+            large
+                .last_chunk::<4>()
+                .map_or(0, |end| u32::from_le_bytes(*end))
+        };
+        let mut problems = index::load(&real).unwrap().problems;
+        problems.sort_by_cached_key(|entry| std::cmp::Reverse(size(entry)));
+        let mut stopped = Vec::new();
+        for entry in &problems[..LARGEST] {
+            let folder = real.join("problems").join(&entry.folder);
+            let problem = problem::load(&folder).unwrap();
+            let _ = fs::remove_dir_all(&user);
+            fs::create_dir_all(&user).unwrap();
+            fs::write(
+                user.join(language.file_name(&entry.folder)),
+                empty_answer(language, &problem),
+            )
+            .unwrap();
+            let whole = Whole(backend, Default::default());
+            let verdict = test_with(&whole, &home, &user, entry.id, Some(language)).unwrap();
+            let Some(run) = whole.1.take() else {
+                panic!("{}: {}", entry.id, render(&verdict))
+            };
+            let tests = load_tests(&folder, false).unwrap()["tests"]
+                .as_array()
+                .unwrap()
+                .len();
+            println!(
+                "{id} {}: {} of {tests} tests, {:?}",
+                entry.id,
+                run.lines.len(),
+                run.end
+            );
+            if run.end != End::Finished || run.lines.len() != tests {
+                stopped.push(entry.id);
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+        assert!(stopped.is_empty(), "{id}: stopped on {stopped:?}");
+    }
+
+    macro_rules! largest_tests {
+        ($($id:literal, $docker:ident, $local:ident);* $(;)?) => {$(
+            #[test]
+            #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+            fn $docker() {
+                largest_tests_load(&Docker, $id);
+            }
+
+            #[test]
+            #[ignore = "needs the toolchain of the language and the data built by `whlah fetch`"]
+            fn $local() {
+                largest_tests_load(&Local, $id);
+            }
+        )*};
+    }
+
+    largest_tests! {
+        "odin", odin_largest_of_the_sampled_catalogue_load_in_docker,
+            odin_largest_of_the_sampled_catalogue_load_without_a_container;
+        "python", python_largest_of_the_sampled_catalogue_load_in_docker,
+            python_largest_of_the_sampled_catalogue_load_without_a_container;
+        "rust", rust_largest_of_the_sampled_catalogue_load_in_docker,
+            rust_largest_of_the_sampled_catalogue_load_without_a_container;
+        "cpp", cpp_largest_of_the_sampled_catalogue_load_in_docker,
+            cpp_largest_of_the_sampled_catalogue_load_without_a_container;
+        "haskell", haskell_largest_of_the_sampled_catalogue_load_in_docker,
+            haskell_largest_of_the_sampled_catalogue_load_without_a_container;
+        "ocaml", ocaml_largest_of_the_sampled_catalogue_load_in_docker,
+            ocaml_largest_of_the_sampled_catalogue_load_without_a_container;
     }
 
     /// Size of the sample of `doocs_sample_judged` and the most of it that may be refused (1 %).
@@ -3267,15 +3534,20 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             Ok(Compiled::Ok)
         }
         fn run(&self, build: &Path, _: Limits, _: Decided) -> Result<Run, String> {
-            let tests: Value =
-                serde_json::from_str(&fs::read_to_string(build.join("tests.json")).unwrap())
-                    .unwrap();
-            let lines = tests["tests"]
-                .as_array()
-                .unwrap()
+            let read = |path: PathBuf| -> Vec<Value> {
+                let tests: Value =
+                    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+                tests["tests"].as_array().unwrap().clone()
+            };
+            // The harness gets the inputs alone: the outputs are in the data.
+            let home = build.parent().unwrap().parent().unwrap();
+            let known = read(home.join("data/problems/0001-two-sum/tests.json"));
+            let lines = read(build.join("tests.json"))
                 .iter()
                 .map(|t| {
-                    serde_json::json!({"output": t["output"], "ns": 1000, "kb": 2048}).to_string()
+                    let case = known.iter().find(|k| k["input"] == t["input"]).unwrap();
+                    serde_json::json!({"output": case["output"], "ns": 1000, "kb": 2048})
+                        .to_string()
                 })
                 .collect();
             Ok(Run {
@@ -3511,6 +3783,9 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         float: fn(&str) -> String,
         /// Source of an answer returning text with a byte or character that is not valid UTF-8.
         text: fn() -> String,
+        /// Source of an answer that fills 300 MB: over the limit of 256 MB, but not enough for
+        /// the program to be killed, so only the harness's own measure tells.
+        hoards: &'static str,
     }
 
     const PYTHON: Lang = Lang {
@@ -3529,6 +3804,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         text: || {
             "class Solution:\n    def twoSum(self, nums, target) -> str:\n        return 'a\\ud800'\n".into()
         },
+        hoards: "class Solution:\n    def twoSum(self, nums, target):\n        hoard = b'x' * (300 << 20)\n        return [len(hoard) & 0, 1]\n",
     };
 
     const RUST: Lang = Lang {
@@ -3547,6 +3823,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         text: || {
             "impl Solution {\n    pub fn two_sum(_nums: Vec<i64>, _target: i64) -> String {\n        unsafe { String::from_utf8_unchecked(vec![0x61, 0xff]) }\n    }\n}\n".into()
         },
+        hoards: "impl Solution {\n    pub fn two_sum(_nums: Vec<i64>, _target: i64) -> Vec<i64> {\n        let hoard = std::hint::black_box(vec![1u8; 300 << 20]);\n        vec![hoard[0] as i64 - 1, 1]\n    }\n}\n",
     };
 
     const CPP: Lang = Lang {
@@ -3565,6 +3842,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         text: || {
             "class Solution {\npublic:\n    string twoSum(vector<long long>& nums, long long target) {\n        return std::string(\"a\") + char(0xff);\n    }\n};\n".into()
         },
+        hoards: "class Solution {\npublic:\n    vector<long long> twoSum(vector<long long>& nums, long long target) {\n        vector<char> hoard(size_t(300) << 20, 1);\n        volatile char first = hoard[0];\n        return {first - 1, 1};\n    }\n};\n",
     };
 
     const HASKELL: Lang = Lang {
@@ -3586,6 +3864,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             "module Solution where\n\ntwoSum :: [Int] -> Int -> String\ntwoSum _ _ = \"a\\55296\"\n"
                 .into()
         },
+        hoards: "module Solution where\n\nimport Data.Array.ST (newArray, runSTUArray)\nimport Data.Array.Unboxed ((!))\n\ntwoSum :: [Int] -> Int -> [Int]\ntwoSum _ target = [hoard ! 5 - target, 1]\n  where\n    hoard = runSTUArray (newArray (0, 300 * 2 ^ 17) target)\n",
     };
 
     const OCAML: Lang = Lang {
@@ -3602,6 +3881,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             format!("let two_sum (_nums : int array) (_target : int) : float = {value}\n")
         },
         text: || "let two_sum (_nums : int array) (_target : int) : string = \"a\\xff\"\n".into(),
+        hoards: "let two_sum (_nums : int array) (_target : int) : int array =\n  let hoard = Array.make (300 lsl 17) 1 in\n  [| hoard.(5) - 1; 1 |]\n",
     };
 
     const ODIN: Lang = Lang {
@@ -3620,6 +3900,7 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
         text: || {
             "package solution\n\ntwo_sum :: proc(nums: []int, target: int) -> string {\n\treturn \"a\\xff\"\n}\n".into()
         },
+        hoards: "package solution\n\ntwo_sum :: proc(nums: []int, target: int) -> []int {\n\thoard := make([]u8, 300 << 20)\n\tfor i := 0; i < len(hoard); i += 4096 {\n\t\thoard[i] = 1\n\t}\n\tanswer := make([]int, 2)\n\tanswer[0], answer[1] = int(hoard[0]) - 1, 1\n\treturn answer\n}\n",
     };
 
     /// Writes `source` as an answer file of `lang` in a folder of its own.
@@ -3642,7 +3923,8 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
 
     /// Every code an answer may choose that Docker, a shell or the harness also uses is the
     /// answer's own Runtime Error, with the attempt recorded; NaN, infinity and text that is
-    /// not valid UTF-8 are a Wrong Answer showing what was returned.
+    /// not valid UTF-8 are a Wrong Answer showing what was returned; memory over the limit is a
+    /// Memory Limit even when the program is not killed for it.
     fn endings(backend: &dyn Backend, lang: &Lang) {
         let ext = lang.ext;
         for code in [111, 125, 126, 127] {
@@ -3672,6 +3954,29 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             );
             let _ = fs::remove_dir_all(file.parent().unwrap());
         }
+        let problem = problem::load(&root().join("schema/examples/0001-two-sum")).unwrap();
+        let language = language::of_file(Path::new(&format!("answer.{ext}"))).unwrap();
+        let starter = (language.adapter().unwrap().starter)(&problem).unwrap();
+        let file = answer_file(&format!("{ext}-starter"), lang, &starter);
+        check_file(backend, &format!("{ext}-starter"), &file, |v| {
+            assert!(
+                matches!(
+                    &v,
+                    Verdict::RuntimeError { .. } | Verdict::WrongAnswer { .. }
+                ),
+                "untouched starter: {v:?}"
+            )
+        });
+        let _ = fs::remove_dir_all(file.parent().unwrap());
+        // The answer is right (the first test expects [0, 1]), so only its memory is wrong.
+        let file = answer_file(&format!("{ext}-hoards"), lang, lang.hoards);
+        check_file(backend, &format!("{ext}-hoards"), &file, |v| {
+            assert!(
+                matches!(&v, Verdict::MemoryLimit { test: 1, .. }),
+                "300 MB: {v:?}"
+            )
+        });
+        let _ = fs::remove_dir_all(file.parent().unwrap());
         let file = answer_file(&format!("{ext}-text"), lang, &(lang.text)());
         check_changed(
             backend,

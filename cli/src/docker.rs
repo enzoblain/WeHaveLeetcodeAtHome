@@ -15,8 +15,9 @@ use crate::interrupt;
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    build_language, compile_timeout_message, forward_lines, launch_message, read_stderr,
-    spawn_piped, wait_bounded, Backend, Clock, Compiled, Decided, End, Overdue, Run,
+    build_language, compile_timeout_message, enforced_memory_mb, forward_lines, launch_message,
+    loading_message, read_stderr, spawn_piped, wait_bounded, Backend, Clock, Compiled, Decided,
+    End, Overdue, Run,
 };
 
 /// The Dockerfile of the default language's image.
@@ -356,7 +357,7 @@ impl Backend for Docker {
             &[&marker, &ran_marker, &start_marker],
             (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json")),
         );
-        let memory = format!("{}m", limits.memory_mb);
+        let memory = format!("{}m", enforced_memory_mb(limits));
         let (out_flag, out) = bind(&build.join("out"), "/work/out", true);
         let (tests_flag, tests) = bind(&build.join("tests.json"), "/work/tests.json", true);
         let args = [
@@ -408,7 +409,8 @@ impl Backend for Docker {
         let mut started = false;
         let mut lines = Vec::new();
         let mut stopped = None;
-        let mut launch_failed = None;
+        // Why the answer could not be judged: a failure of ours, with its message.
+        let mut failed = None;
         loop {
             // One more millisecond, so the deadline is past when the wait ends.
             match receiver.recv_timeout(clock.left() + Duration::from_millis(1)) {
@@ -417,10 +419,10 @@ impl Backend for Docker {
                     started = true;
                     clock.launched();
                 }
+                Ok(line) if !clock.is_result(&line) => {}
                 Ok(line) => {
                     let settles = decided(lines.len(), &line);
                     lines.push(line);
-                    clock.result();
                     if settles {
                         stopped = Some(End::Stopped);
                         break;
@@ -433,14 +435,18 @@ impl Backend for Docker {
                         break;
                     }
                     Some(Overdue::Launch(launch)) => {
-                        launch_failed = Some(launch);
+                        failed = Some(launch_message(launch));
+                        break;
+                    }
+                    Some(Overdue::Loading(loading)) => {
+                        failed = Some(loading_message(loading));
                         break;
                     }
                 },
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        if stopped.is_some() || launch_failed.is_some() {
+        if stopped.is_some() || failed.is_some() {
             let _ = docker(&["kill", &name])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -462,8 +468,8 @@ impl Backend for Docker {
             .stderr(Stdio::null())
             .status();
 
-        if let Some(launch) = launch_failed {
-            return Err(launch_message(launch));
+        if let Some(message) = failed {
+            return Err(message);
         }
         let end = if let Some(end) = stopped {
             end
@@ -495,7 +501,7 @@ impl Backend for Docker {
 /// and stops with 127 and no marker when the program is not there to run (a broken image).
 ///
 /// Right before the program, it prints `start_marker` on its own line of stdout: the
-/// container is running, so the time of the first test is counted from there.
+/// container is running, so what follows is the start of the program, no longer Docker's.
 fn watched([marker, ran_marker, start_marker]: &[&str; 3], command: Vec<String>) -> Vec<String> {
     const SCRIPT: &str = r#"m=$1; r=$2; s=$3; shift 3
 command -v "$1" >/dev/null 2>&1 || { echo "cannot find $1" >&2; exit 127; }

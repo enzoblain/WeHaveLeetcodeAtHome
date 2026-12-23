@@ -7,6 +7,7 @@ package solution
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:bufio"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
@@ -14,7 +15,7 @@ import "core:mem"
 import "core:mem/tlsf"
 import "core:os"
 import "core:slice"
-import "core:strconv"
+@(require) import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:unicode/utf8"
@@ -32,10 +33,25 @@ whlah_fail :: proc() -> ! {
 	os.exit(111)
 }
 
+// The tests file, read one test at a time so that only the running one is in
+// memory: the CLI writes `{"tests":[`, each test on a line of its own (all but
+// the last end with a comma), then `]}`.
+Whlah_Tests :: struct {
+	reader: bufio.Reader,
+	// The running test, in the default heap: freed when the next one is read.
+	test:   json.Value,
+	// In kilobytes: the resident memory of the process before any loading, the one
+	// and its peak once the inputs of the running test were ready, and the peak of
+	// the answer (0 where it is unknown).
+	start_kb, loaded_kb, loaded_peak_kb, answer_kb: int,
+}
+
+whlah_tests: ^Whlah_Tests
+
 // Keeps the original standard output for the results and points file
-// descriptor 1 at stderr, then reads the tests file given as the first
-// argument and returns its `tests` array. Exits with status 2 when it cannot.
-whlah_load :: proc() -> json.Array {
+// descriptor 1 at stderr, then opens the tests file given as the first
+// argument. Stops the harness when it cannot.
+whlah_load :: proc() {
 	results := posix.dup(posix.STDOUT_FILENO)
 	if results == -1 || posix.dup2(posix.STDERR_FILENO, posix.STDOUT_FILENO) == -1 {
 		fmt.eprintln("cannot set aside the standard output")
@@ -46,27 +62,76 @@ whlah_load :: proc() -> json.Array {
 		fmt.eprintln("usage: <harness> <tests.json>")
 		whlah_fail()
 	}
-	data, read_err := os.read_entire_file(os.args[1], context.allocator)
-	if read_err != nil {
+	file, open_err := os.open(os.args[1])
+	if open_err != nil {
 		fmt.eprintfln("cannot read %s", os.args[1])
 		whlah_fail()
 	}
-	root, parse_err := json.parse(data, parse_integers = true)
-	if parse_err != .None {
-		fmt.eprintfln("invalid JSON in %s: %v", os.args[1], parse_err)
+	whlah_tests = new(Whlah_Tests)
+	whlah_tests.start_kb, _ = whlah_resident_kb()
+	bufio.reader_init(&whlah_tests.reader, os.to_reader(file), 1 << 16)
+	header := whlah_line()
+	defer delete(header)
+	if string(header) != "{\"tests\":[\n" {
+		fmt.eprintfln("%s does not start with `tests`", os.args[1])
 		whlah_fail()
 	}
-	object, is_object := root.(json.Object)
-	if !is_object {
-		fmt.eprintln("tests file is not a JSON object")
+}
+
+// The next line of the tests file, in the default heap.
+whlah_line :: proc() -> []byte {
+	line, err := bufio.reader_read_bytes(&whlah_tests.reader, '\n', runtime.heap_allocator())
+	if err != nil && len(line) == 0 {
+		fmt.eprintln("the tests file is cut")
 		whlah_fail()
 	}
-	tests, is_array := object["tests"].(json.Array)
-	if !is_array {
-		fmt.eprintln("tests file has no `tests` array")
+	return line
+}
+
+// Frees the test before, then reads the next one; false after the last.
+whlah_next :: proc() -> (test: json.Value, more: bool) {
+	context.allocator = runtime.heap_allocator()
+	json.destroy_value(whlah_tests.test)
+	whlah_tests.test = nil
+	line := whlah_line()
+	defer delete(line)
+	text := strings.trim_suffix(string(line), "\n")
+	if text == "]}" {
+		return nil, false
+	}
+	err: json.Error
+	whlah_tests.test, err = json.parse(transmute([]byte)strings.trim_suffix(text, ","), parse_integers = true)
+	if err != nil {
+		fmt.eprintfln("invalid JSON in %s: %v", os.args[1], err)
 		whlah_fail()
 	}
-	return tests
+	return whlah_tests.test, true
+}
+
+// Tells the CLI that the inputs of the test are ready: its clock starts here, so
+// reading them is never part of the answer's time. The peak of the process is
+// reset (Linux only) and what it holds noted, so that loading is not part of the
+// answer's memory either.
+whlah_loaded :: proc() {
+	if fd, err := os.open("/proc/self/clear_refs", {.Write}); err == nil {
+		os.write_string(fd, "5")
+		os.close(fd)
+	}
+	whlah_tests.loaded_kb, whlah_tests.loaded_peak_kb = whlah_resident_kb()
+	whlah_write(transmute([]byte)string("whlah-loaded\n"))
+}
+
+// The time since `start`, when the answer was called; also notes the memory it
+// took: the peak of the process less what loading had added to it. A peak that
+// did not move (macOS cannot reset it) is an older one, higher than anything this
+// answer reached: the size of the process now stands in for it.
+whlah_finished :: proc(start: time.Time) -> time.Duration {
+	elapsed := time.since(start)
+	resident, peak := whlah_resident_kb()
+	high := peak if peak > whlah_tests.loaded_peak_kb else resident
+	loading := max(whlah_tests.loaded_kb - whlah_tests.start_kb, 0)
+	whlah_tests.answer_kb = max(high - loading, 1) if resident > 0 else 0
+	return elapsed
 }
 
 // Address space reserved for the memory of one test. Pages cost nothing until
@@ -104,9 +169,7 @@ whlah_state: ^Whlah_State
 
 // Starts the memory accounting of one test: maps its arena (the caller makes
 // `whlah_arena_allocator` the context allocator and calls `whlah_end_test`
-// after the test) and resets the kernel's peak resident size (`VmHWM`), so
-// `whlah_peak_kb` reports this test alone, plus what the globals kept from the
-// tests before. Where `/proc` cannot be written the peak stays cumulative.
+// after the test).
 whlah_begin_test :: proc() -> ^Whlah_Arena {
 	if whlah_state == nil {
 		whlah_state = new(Whlah_State, runtime.heap_allocator())
@@ -128,10 +191,6 @@ whlah_begin_test :: proc() -> ^Whlah_Arena {
 		if tlsf.init_from_buffer(&a.heap, region[header:]) == .None {
 			a.top = uintptr(base) + uintptr(header)
 			whlah_state.current = a
-			if fd, err := os.open("/proc/self/clear_refs", {.Write}); err == nil {
-				os.write_string(fd, "5")
-				os.close(fd)
-			}
 			return a
 		}
 		posix.munmap(base, uint(size))
@@ -401,9 +460,24 @@ when ODIN_OS == .Darwin {
 		whlah_proc_pidinfo :: proc(pid: posix.pid_t, flavor: c.int, arg: u64, buffer: rawptr, size: c.int) -> c.int ---
 		@(link_name = "mincore")
 		whlah_mincore :: proc(addr: rawptr, length: uint, vec: [^]u8) -> c.int ---
+		@(link_name = "getrusage")
+		whlah_getrusage :: proc(who: c.int, usage: ^[18]i64) -> c.int ---
 	}
 
 	whlah_small_pages :: proc(base: rawptr, size: uint) {}
+
+	// Resident memory of the process and its peak so far, in kilobytes.
+	whlah_resident_kb :: proc() -> (resident, peak: int) {
+		info: Whlah_Task_Info
+		// PROC_PIDTASKINFO, whose second size is the resident one.
+		if whlah_proc_pidinfo(posix.getpid(), 4, 0, &info, size_of(info)) != size_of(info) {
+			return 0, 0
+		}
+		// `struct rusage`: two `timeval`s, then `ru_maxrss`, in bytes on macOS.
+		usage: [18]i64
+		whlah_getrusage(0, &usage)
+		return int(info.sizes[1] / 1024), int(usage[4] / 1024)
+	}
 
 	// Bounds of the program's global variables: its `__DATA` segment.
 	whlah_globals :: proc() -> (uintptr, uintptr) {
@@ -456,41 +530,32 @@ when ODIN_OS == .Darwin {
 		return uintptr(&whlah_data_start), uintptr(&whlah_data_end)
 	}
 
-	// Number of threads of the process (`Threads:` of `/proc/self/status`).
+	// Resident memory of the process and its peak since the last reset, in kilobytes.
+	whlah_resident_kb :: proc() -> (resident, peak: int) {
+		return whlah_status("VmRSS:", 0), whlah_status("VmHWM:", 0)
+	}
+
+	// Number of threads of the process.
 	whlah_threads :: proc() -> int {
+		return whlah_status("Threads:", 1)
+	}
+
+	// The number after `key` in `/proc/self/status`, or `missing` without it.
+	whlah_status :: proc(key: string, missing: int) -> int {
 		data, err := os.read_entire_file("/proc/self/status", context.allocator)
 		if err != nil {
-			return 1
+			return missing
 		}
 		defer delete(data)
 		text := string(data)
 		for line in strings.split_lines_iterator(&text) {
-			if strings.has_prefix(line, "Threads:") {
-				n, _ := strconv.parse_int(strings.trim_space(line[len("Threads:"):]))
+			if strings.has_prefix(line, key) {
+				n, _ := strconv.parse_int(strings.trim_space(strings.trim_suffix(line[len(key):], "kB")))
 				return n
 			}
 		}
-		return 1
+		return missing
 	}
-}
-
-// Peak resident memory of this process in kilobytes (`VmHWM`), or 0 where
-// `/proc` does not exist (only Linux, so inside the container).
-whlah_peak_kb :: proc() -> int {
-	data, err := os.read_entire_file("/proc/self/status", context.allocator)
-	if err != nil {
-		return 0
-	}
-	defer delete(data)
-	text := string(data)
-	key := "VmHWM:"
-	for line in strings.split_lines_iterator(&text) {
-		if strings.has_prefix(line, key) {
-			value, _ := strconv.parse_int(strings.trim_space(strings.trim_suffix(line[len(key):], "kB")))
-			return value
-		}
-	}
-	return 0
 }
 
 // Writes the result of test `index` as one JSON line on `whlah_results`: `{"test":0,"output":...,"ns":123,"kb":4096}`;
@@ -500,8 +565,8 @@ whlah_emit :: proc(index: int, output: json.Value, elapsed: time.Duration) {
 	line["test"] = json.Integer(index)
 	line["output"] = output
 	line["ns"] = json.Integer(time.duration_nanoseconds(elapsed))
-	if kb := whlah_peak_kb(); kb > 0 {
-		line["kb"] = json.Integer(kb)
+	if whlah_tests.answer_kb > 0 {
+		line["kb"] = json.Integer(whlah_tests.answer_kb)
 	}
 	data, err := json.marshal(json.Value(line))
 	if err != nil {
@@ -580,8 +645,10 @@ whlah_decode :: proc(v: json.Value, $T: typeid) -> T {
 		b, _ := v.(json.Boolean)
 		return b
 	} else when T == string {
+		// A copy in the memory of the test: the JSON goes with the next test, while a
+		// global of the answer may keep the text.
 		s, _ := v.(json.String)
-		return s
+		return strings.clone(s)
 	} else when intrinsics.type_is_slice(T) {
 		items, _ := v.(json.Array)
 		out := make(T, len(items))

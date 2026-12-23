@@ -20,8 +20,9 @@ use crate::interrupt;
 use crate::language::{self, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    build_language, compile_timeout_message, exit_code, forward_lines, read_stderr, spawn_piped,
-    wait_bounded, Backend, Clock, Compiled, Decided, End, Run,
+    build_language, compile_timeout_message, enforced_memory_mb, exit_code, forward_lines,
+    loading_message, read_stderr, spawn_piped, wait_bounded, Backend, Clock, Compiled, Decided,
+    End, Overdue, Run,
 };
 
 /// Extra time given to a test beyond its limit, for the scheduler and the harness output.
@@ -229,11 +230,11 @@ fn supervise(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let memory_mb = limits.memory_mb;
+    let killed_above = enforced_memory_mb(limits);
     // SAFETY: the closure only calls `setrlimit`, which is async-signal-safe.
     unsafe {
         cmd.pre_exec(move || {
-            apply_limits(memory_mb, cpu_seconds);
+            apply_limits(killed_above, cpu_seconds);
             Ok(())
         });
     }
@@ -254,16 +255,18 @@ fn supervise(
         result
     });
 
-    // Spawning is immediate here: the clock counts from the start of the program.
+    // Spawning is immediate here: the program is loading from now.
     let mut clock = Clock::new(limits, GRACE);
     let mut lines = Vec::new();
     let mut stopped = None;
+    // Why the answer could not be judged: a failure of ours, with its message.
+    let mut failed = None;
     loop {
         match receiver.recv_timeout(SAMPLE) {
+            Ok(line) if !clock.is_result(&line) => {}
             Ok(line) => {
                 let settles = decided(lines.len(), &line);
                 lines.push(line);
-                clock.result();
                 if settles {
                     stopped = Some(End::Stopped);
                     // SAFETY: plain system call; a negative pid signals the whole group.
@@ -273,12 +276,17 @@ fn supervise(
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if clock.overdue().is_some() {
-                    stopped = Some(End::TimedOut);
-                } else if resident_mb(pid).is_some_and(|mb| mb > limits.memory_mb) {
-                    stopped = Some(End::OutOfMemory);
+                match clock.overdue() {
+                    Some(Overdue::Test) => stopped = Some(End::TimedOut),
+                    Some(Overdue::Launch(time) | Overdue::Loading(time)) => {
+                        failed = Some(loading_message(time));
+                    }
+                    None if resident_mb(pid).is_some_and(|mb| mb > killed_above) => {
+                        stopped = Some(End::OutOfMemory);
+                    }
+                    None => {}
                 }
-                if stopped.is_some() {
+                if stopped.is_some() || failed.is_some() {
                     // SAFETY: plain system call; a negative pid signals the whole group.
                     unsafe { kill(-group, SIGKILL) };
                     break;
@@ -291,11 +299,14 @@ fn supervise(
         .map_err(|_| "the program supervisor failed".to_string())??;
     // The group is dead, so both pipes are closed and the readers end.
     let _ = stdout_reader.join();
+    if let Some(message) = failed {
+        return Err(message);
+    }
     // Lines printed after the one that settled the verdict are not judged.
     if stopped != Some(End::Stopped) {
-        lines.extend(receiver.try_iter());
+        lines.extend(receiver.try_iter().filter(|line| clock.is_result(line)));
     }
-    if stopped.is_none() && peak_mb > limits.memory_mb {
+    if stopped.is_none() && peak_mb > killed_above {
         stopped = Some(End::OutOfMemory);
     }
     let stderr = stderr_reader.join().unwrap_or_default();
@@ -382,11 +393,24 @@ mod tests {
 
     #[test]
     fn a_hung_answer_with_a_child_times_out_and_leaves_nothing() {
-        let (run, took, pid) =
-            run_with_leftover("hung", "sleep 30 & echo $! > \"$PIDFILE\"; sleep 30");
+        let (run, took, pid) = run_with_leftover(
+            "hung",
+            "sleep 30 & echo $! > \"$PIDFILE\"; echo whlah-loaded; sleep 30",
+        );
         assert!(matches!(run.end, End::TimedOut));
         assert!(took < Duration::from_secs(5), "took {took:?}");
         assert!(settled(pid), "the leftover child is still running");
+    }
+
+    #[test]
+    fn a_slow_start_is_not_the_time_of_a_test() {
+        // The limit and its grace are 1 s in all.
+        let (run, _, _) = run_with_leftover(
+            "slow-start",
+            "sleep 30 & echo $! > \"$PIDFILE\"; sleep 3; echo whlah-loaded; echo done",
+        );
+        assert_eq!(run.end, End::Finished);
+        assert_eq!(run.lines, ["done"]);
     }
 
     #[test]

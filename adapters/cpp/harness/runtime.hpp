@@ -145,6 +145,28 @@ struct BadTest {
     std::string message;
 };
 
+[[noreturn]] inline void bad_tests(const std::string &message) {
+    std::fprintf(stderr, "whlah harness: %s\nwhlah-harness-failure\n", message.c_str());
+    std::fflush(stderr);
+    std::_Exit(111);
+}
+
+/// Where the result lines go: a copy of the real standard output.
+inline int results = -1;
+
+inline void write_result(const std::string &line) {
+    size_t done = 0;
+    while (done < line.size()) {
+        ssize_t n = ::write(results, line.data() + done, line.size() - done);
+        if (n <= 0) bad_tests("cannot write the results");
+        done += size_t(n);
+    }
+}
+
+/// Tells the CLI that the inputs of the test are ready: its clock starts here, so
+/// reading them is never part of the answer's time.
+inline void loaded() { write_result("whlah-loaded\n"); }
+
 /// The result of one test: its output as JSON text, the time of the call and the
 /// peak of the memory allocated during it.
 struct Outcome {
@@ -599,25 +621,60 @@ inline std::vector<Operation> operations(const Json &input, const std::string &c
     return out;
 }
 
-[[noreturn]] inline void bad_tests(const std::string &message) {
-    std::fprintf(stderr, "whlah harness: %s\nwhlah-harness-failure\n", message.c_str());
-    std::fflush(stderr);
-    std::_Exit(111);
-}
+/// The tests file, read one test at a time so that only the running one is in memory:
+/// the CLI writes `{"tests":[`, each test on a line of its own (all but the last end
+/// with a comma), then `]}`.
+class Tests {
+   public:
+    explicit Tests(const char *path) : file(std::fopen(path, "rb")) {
+        if (file == nullptr) bad_tests(std::string("cannot read ") + path);
+        if (line() != "{\"tests\":[") throw BadTest{"the tests file does not start with `tests`"};
+    }
+
+    /// Reads the next test into `test`; false after the last one.
+    bool next(Json &test) {
+        std::string text = line();
+        if (text == "]}") return false;
+        if (!text.empty() && text.back() == ',') text.pop_back();
+        test = Parser(text).document();
+        return true;
+    }
+
+   private:
+    std::FILE *file;
+
+    std::string line() {
+        char *buffer = nullptr;
+        size_t capacity = 0;
+        ssize_t n = ::getline(&buffer, &capacity, file);
+        if (n < 0) throw BadTest{"the tests file is cut"};
+        if (n > 0 && buffer[n - 1] == '\n') n--;
+        std::string text(buffer, size_t(n));
+        std::free(buffer);
+        return text;
+    }
+};
 
 /// What the answer's thread runs: every test through `run_case`.
 struct Job {
-    std::vector<Json> *tests;
+    const char *path;
     Outcome (*run_case)(const Json &);
-    int results;
 };
 
 inline void *run_tests(void *data) {
     Job &job = *static_cast<Job *>(data);
-    for (size_t i = 0; i < job.tests->size(); i++) {
+    std::optional<Tests> tests;
+    try {
+        tests.emplace(job.path);
+    } catch (BadTest &e) {
+        bad_tests(std::string(job.path) + ": " + e.message);
+    }
+    for (size_t i = 0;; i++) {
         Outcome outcome;
         try {
-            const Json *input = (*job.tests)[i].get("input");
+            Json test;
+            if (!tests->next(test)) break;
+            const Json *input = test.get("input");
             if (input == nullptr) bad_tests("test " + std::to_string(i) + " has no input");
             outcome = job.run_case(*input);
         } catch (BadTest &e) {
@@ -636,15 +693,8 @@ inline void *run_tests(void *data) {
             std::fflush(stderr);
             std::_Exit(1);
         }
-        std::string line = "{\"test\":" + std::to_string(i) + ",\"output\":" + outcome.text +
-                           ",\"ns\":" + std::to_string(outcome.ns) + ",\"kb\":" + std::to_string(outcome.kb) +
-                           "}\n";
-        size_t done = 0;
-        while (done < line.size()) {
-            ssize_t n = ::write(job.results, line.data() + done, line.size() - done);
-            if (n <= 0) bad_tests("cannot write the results");
-            done += size_t(n);
-        }
+        write_result("{\"test\":" + std::to_string(i) + ",\"output\":" + outcome.text +
+                     ",\"ns\":" + std::to_string(outcome.ns) + ",\"kb\":" + std::to_string(outcome.kb) + "}\n");
     }
     return nullptr;
 }
@@ -653,30 +703,12 @@ inline void *run_tests(void *data) {
 /// printing one JSON line per test (`{"test":0,"output":...,"ns":...,"kb":...}`).
 [[noreturn]] inline void run(int argc, char **argv, Outcome (*run_case)(const Json &)) {
     if (argc != 2) bad_tests("usage: harness <tests.json>");
-    std::vector<Json> tests;
-    try {
-        std::string text;
-        {
-            std::FILE *f = std::fopen(argv[1], "rb");
-            if (f == nullptr) bad_tests(std::string("cannot read ") + argv[1]);
-            char buffer[1 << 16];
-            size_t n;
-            while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
-            std::fclose(f);
-        }
-        Json document = Parser(text).document();
-        const Json *list = document.get("tests");
-        if (list == nullptr || list->kind != Json::Arr) bad_tests("`tests` is not a list");
-        tests = list->items;
-    } catch (BadTest &e) {
-        bad_tests(std::string(argv[1]) + ": " + e.message);
-    }
     // The answer's printing goes to stderr so it never mixes with the results,
     // which keep a copy of the real standard output.
     std::fflush(stdout);
-    int results = ::dup(1);
+    results = ::dup(1);
     if (results < 0 || ::dup2(2, 1) < 0) bad_tests("cannot redirect the standard output");
-    Job job{&tests, run_case, results};
+    Job job{argv[1], run_case};
     // Recursive answers on deep lists and trees need a large stack.
     pthread_attr_t attr;
     pthread_attr_init(&attr);

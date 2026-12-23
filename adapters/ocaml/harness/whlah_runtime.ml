@@ -333,13 +333,19 @@ let sample () =
 
 let _alarm = Gc.create_alarm sample
 
+(* Where the result lines go: a copy of the real standard output, set by [run]. *)
+let results = ref stdout
+
 (** Times [call] and measures the memory it takes, then writes its result with
     [write], outside the measure. The heap is compacted first, so the major heap
     holds only what is alive (the inputs, mostly). The memory taken is how far the
     major heap grew above that, plus the part of the minor heap the answer filled
-    (at most its size): small allocations live there until they are collected. *)
+    (at most its size): small allocations live there until they are collected.
+    The inputs are ready here: a marker line tells the CLI, whose clock starts there,
+    so reading them is never part of the answer's time. *)
 let measure (call : unit -> 'a) (write : Buffer.t -> 'a -> unit) : outcome =
   Gc.compact ();
+  Printf.fprintf !results "whlah-loaded\n%!";
   let before = Gc.quick_stat () in
   peak_words := before.heap_words;
   (* [Gc.minor_words] counts up to the allocation pointer; [quick_stat] only up to
@@ -362,42 +368,52 @@ let bad_tests message =
   prerr_string ("whlah harness: " ^ message ^ "\nwhlah-harness-failure\n");
   exit 111
 
+(** The next test of the tests file, or [None] after the last one. It is read one test
+    at a time so that only the running one is in memory: the CLI writes [{"tests":[],
+    each test on a line of its own (all but the last end with a comma), then []}]. *)
+let next_test (file : in_channel) : json option =
+  match In_channel.input_line file with
+  | None -> bad "the tests file is cut"
+  | Some "]}" -> None
+  | Some line ->
+    let n = String.length line in
+    Some (parse (if n > 0 && line.[n - 1] = ',' then String.sub line 0 (n - 1) else line))
+
 (** Runs every test of the file named on the command line through [run_case],
     printing one JSON line per test ([{"test":0,"output":...,"ns":...,"kb":...}]). *)
 let run (run_case : json -> outcome) =
   if Array.length Sys.argv <> 2 then bad_tests "usage: harness <tests.json>";
   let path = Sys.argv.(1) in
-  let tests =
-    try
-      let text = In_channel.with_open_bin path In_channel.input_all in
-      match get (parse text) "tests" with
-      | Some (Arr tests) -> tests
-      | _ -> bad_tests "`tests` is not a list"
-    with
-    | Sys_error m -> bad_tests ("cannot read " ^ m)
-    | Bad_test m -> bad_tests (path ^ ": " ^ m)
-  in
+  let file = try open_in_bin path with Sys_error m -> bad_tests ("cannot read " ^ m) in
+  if In_channel.input_line file <> Some "{\"tests\":[" then
+    bad_tests (path ^ ": the tests file does not start with `tests`");
   (* The answer's printing goes to stderr so it never mixes with the results,
      which keep a copy of the real standard output. *)
   flush stdout;
-  let results = Unix.out_channel_of_descr (Unix.dup Unix.stdout) in
+  results := Unix.out_channel_of_descr (Unix.dup Unix.stdout);
   Unix.dup2 Unix.stderr Unix.stdout;
-  Array.iteri
-    (fun i test ->
-      let outcome =
-        try
-          match get test "input" with
-          | None -> bad_tests (Printf.sprintf "test %d has no input" i)
-          | Some input -> run_case input
-        with
-        | Bad_test m -> bad_tests (Printf.sprintf "test %d: %s" i m)
-        | e ->
-          flush stdout;
-          prerr_string ("uncaught exception " ^ Printexc.to_string e ^ "\n");
-          exit 1
-      in
-      Printf.fprintf results "{\"test\":%d,\"output\":%s,\"ns\":%d,\"kb\":%d}\n%!" i outcome.text
-        outcome.ns outcome.kb)
-    tests;
+  let rec next i =
+    let outcome =
+      try
+        match next_test file with
+        | None -> None
+        | Some test ->
+          (match get test "input" with
+           | None -> bad "it has no input"
+           | Some input -> Some (run_case input))
+      with
+      | Bad_test m -> bad_tests (Printf.sprintf "test %d: %s" i m)
+      | e ->
+        flush stdout;
+        prerr_string ("uncaught exception " ^ Printexc.to_string e ^ "\n");
+        exit 1
+    in
+    match outcome with
+    | None -> ()
+    | Some { text; ns; kb } ->
+      Printf.fprintf !results "{\"test\":%d,\"output\":%s,\"ns\":%d,\"kb\":%d}\n%!" i text ns kb;
+      next (i + 1)
+  in
+  next 0;
   flush stdout;
-  close_out results
+  close_out !results
