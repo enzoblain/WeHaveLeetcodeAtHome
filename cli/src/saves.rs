@@ -62,21 +62,38 @@ pub fn refuse_saved_file(
     Ok(())
 }
 
-/// Copies the answer at `answer` to the latest-saved path, creating folders as needed.
-/// Errors, copying nothing, when `answer` is the saved file itself.
+/// Writes `bytes` to `target` through a temporary file in the same folder, then renames it
+/// over `target`: a reader never sees half a file, and a read-only `target` is replaced.
+/// The new file gets the default mode, never that of the answer.
+fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = target.parent().expect("saved path has a parent");
+    let name = target.file_name().expect("saved path has a name");
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(name);
+    temp_name.push(format!(".{}.tmp", std::process::id()));
+    let temp = parent.join(temp_name);
+    let written = fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, target));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot save {}: {e}", target.display()));
+    }
+    Ok(())
+}
+
+/// Saves `bytes`, the answer as it was read, as the latest-saved path, creating folders as
+/// needed. Errors, saving nothing, when `answer` is the saved file itself.
 pub fn save_latest(
     home: &Path,
     language: &Language,
     file: &str,
     answer: &Path,
+    bytes: &[u8],
 ) -> Result<(), String> {
     refuse_saved_file(home, language, file, answer)?;
     let target = latest_path(home, language, file);
     let parent = target.parent().expect("saved path has a parent");
     fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    fs::copy(answer, &target)
-        .map_err(|e| format!("cannot save {}: {e}", target.display()))
-        .map(|_| ())
+    write_atomic(&target, bytes)
 }
 
 /// Writes `bytes` as a new dated copy `<stamp>-<tag>.<extension>` in `history/<n>/`; never
@@ -94,7 +111,7 @@ fn dated_copy(home: &Path, n: u32, extension: &str, tag: &str, bytes: &[u8]) -> 
         copy = dir.join(format!("{}-{extra}-{tag}.{extension}", stamp(millis)));
         extra += 1;
     }
-    fs::write(&copy, bytes).map_err(|e| format!("cannot save {}: {e}", copy.display()))
+    write_atomic(&copy, bytes)
 }
 
 /// Saves the answer at `answer` as the latest version for `whlah save` and `whlah close`
@@ -113,7 +130,7 @@ pub fn close_save(
     let new = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
     keep_previous(home, n, language, file, &new)?;
     dated_copy(home, n, language.extension, tag, &new)?;
-    save_latest(home, language, file, answer)
+    save_latest(home, language, file, answer, &new)
 }
 
 /// Gives the latest saved answer a `previous` dated copy before `new` replaces it, unless it
@@ -158,21 +175,20 @@ pub fn verdict_name(verdict: &Verdict) -> &'static str {
     }
 }
 
-/// Records a finished `whlah test`: saves the answer as the latest version, adds a dated
-/// copy to `history/<n>/` and appends one line, naming the language, to its `runs.jsonl`.
+/// Records a finished `whlah test`: saves `bytes`, the answer as it was judged, as the latest
+/// version, adds a dated copy to `history/<n>/` and appends one line, naming the language, to its `runs.jsonl`.
 pub fn record(
     home: &Path,
     n: u32,
     language: &Language,
     file: &str,
-    answer: &Path,
+    (answer, bytes): (&Path, &[u8]),
     verdict: &Verdict,
     limits: Limits,
 ) -> Result<(), String> {
     refuse_saved_file(home, language, file, answer)?;
-    let bytes = fs::read(answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
-    keep_previous(home, n, language, file, &bytes)?;
-    save_latest(home, language, file, answer)?;
+    keep_previous(home, n, language, file, bytes)?;
+    save_latest(home, language, file, answer, bytes)?;
     let extension = language.extension;
     let dir = home.join("history").join(n.to_string());
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -190,7 +206,7 @@ pub fn record(
         ));
         extra += 1;
     }
-    fs::copy(answer, &copy).map_err(|e| format!("cannot save {}: {e}", copy.display()))?;
+    write_atomic(&copy, bytes)?;
     let mut line = json!({
         "at": now.as_secs(),
         "language": language.id,
@@ -274,7 +290,16 @@ mod tests {
         let verdict = Verdict::NotJudged {
             checker: "c".into(),
         };
-        record(&home, 1, language, &file, &answer, &verdict, limits).unwrap();
+        record(
+            &home,
+            1,
+            language,
+            &file,
+            (&answer, b"new"),
+            &verdict,
+            limits,
+        )
+        .unwrap();
         let mut texts: Vec<String> = fs::read_dir(home.join("history/1"))
             .unwrap()
             .flatten()

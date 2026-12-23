@@ -17,7 +17,7 @@ from whlah_pipeline.inplace import fill_outputs
 from whlah_pipeline.limits import DEFAULT, Limits, calibrate
 from whlah_pipeline.signature import Signature, Unconvertible, parse_signature
 from whlah_pipeline.unencodable import constant_output
-from whlah_pipeline.values import normalize, parse_tests
+from whlah_pipeline.values import normalize, parse_io_tests, parse_tests
 
 INPLACE_UNTRUSTED = "in-place problem: no trusted solution gives the mutated parameter"
 
@@ -500,6 +500,16 @@ def test_calibrate_gives_headroom_over_the_best_reference_and_ignores_failing_ru
     assert calibrate([run(1, 10_000_000)], [0], 1000).memory_mb == 1024
 
 
+def test_calibrate_takes_the_slowest_solution_of_the_same_idea():
+    def run(ms):
+        return {"results": [{"status": "ok", "ms": ms}], "peakKb": 1000}
+
+    # 700 ms is within twice the fastest: the same idea, less tuned, which must pass.
+    assert calibrate([run(400), run(700), run(500)], [0], 0).time_ms == 2100
+    # 900 ms is more than twice 400 ms: another idea, which sets nothing.
+    assert calibrate([run(400), run(900)], [0], 0).time_ms == 1200
+
+
 def test_the_runner_measures_time_and_memory():
     code = "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]\n"
     result = run_solution(code, TWO_SUM_SIGNATURE, two_sum_tests()[:1])
@@ -810,3 +820,87 @@ def test_running_product_since_the_last_zero_must_fit():
         "tolerance": 1e-5,
         "relative": True,
     }
+
+
+STRING_SIGNATURE = parse_signature(
+    "class Solution:\n    def f(self, s: str) -> str:\n        ", "Solution().f"
+)
+BOOL_SIGNATURE = parse_signature(
+    "class Solution:\n    def f(self, s: str) -> bool:\n        ", "Solution().f"
+)
+
+
+def test_input_output_reads_quoted_and_unquoted_strings():
+    entries = [
+        {"input": 's = "hello"', "output": '"holle"'},
+        {"input": 's = "HELLO world"', "output": "HoLLO wErld"},
+    ]
+    tests, dropped = parse_io_tests(entries, STRING_SIGNATURE)
+    assert dropped == []
+    assert [t["output"] for t in tests] == ["holle", "HoLLO wErld"]
+
+
+def test_input_output_reads_booleans_and_drops_errors():
+    entries = [
+        {"input": 's = "a"', "output": "true"},
+        {"input": 's = "b"', "output": "True"},
+        {"input": 's = "c"', "output": "Error: bad input"},
+        {"input": "x = 1", "output": "True"},
+    ]
+    tests, dropped = parse_io_tests(entries, BOOL_SIGNATURE)
+    assert [t["output"] for t in tests] == [True, True]
+    assert len(dropped) == 2
+
+
+def test_extra_tests_are_kept_only_when_a_trusted_solution_agrees(tmp_path: Path):
+    solution = "class Solution:\n    def f(self, s):\n        return s[::-1]\n"
+    rec = record(
+        5,
+        "reverse",
+        "class Solution:\n    def f(self, s: str) -> str:\n        ",
+        'def check(candidate):\n    assert candidate(s = "ab") == "ba"\n',
+    )
+    rec["input_output"] = [
+        {"input": 's = "abc"', "output": "cba"},
+        {"input": 's = "xy"', "output": "wrong"},
+    ]
+    folder = tmp_path / "source"
+    folder.mkdir()
+    (folder / "LeetCodeDataset-train.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    (folder / "LeetCodeDataset-test.jsonl").write_text("", encoding="utf-8")
+    (folder / ".revision").write_text(dataset.REVISION + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+    report = build(folder, out, solutions=lambda i: [solution])
+    tests = json.loads((out / "problems/0005-reverse/tests.json").read_text())["tests"]
+    assert [t["input"]["s"] for t in tests] == ["ab", "abc"]
+    assert report.extra_tests == {"5": 1}
+    assert report.few_tests[0]["tests"] == 2
+    assert "input_output" in report.few_tests[0]["reason"]
+    unchecked = tmp_path / "unchecked"
+    build(folder, unchecked)
+    tests = json.loads((unchecked / "problems/0005-reverse/tests.json").read_text())["tests"]
+    assert [t["input"]["s"] for t in tests] == ["ab"]
+
+
+def test_unverified_tests_need_every_solution_to_return_their_output_even_in_checker_mode():
+    checker = {"comparison": {"mode": "checker"}, "reason": "any pair"}
+    tests = two_sum_tests()
+    key = json.dumps(tests[2]["input"])
+    free = clean(TWO_SUM_SIGNATURE, tests, [GOOD], forced=checker)
+    assert [t["output"] for t in free.tests] == [[0, 1], [1, 0], [5, 5], [0, 1]]
+    strict = clean(TWO_SUM_SIGNATURE, tests, [GOOD], forced=checker, unverified={key})
+    assert [t["output"] for t in strict.tests] == [[0, 1], [1, 0], [0, 1]]
+    assert strict.removed == ["no trusted solution confirms the expected output"]
+
+
+def test_unverified_test_on_which_every_solution_times_out_is_dropped():
+    endless = (
+        "class Solution:\n    def twoSum(self, nums, target):\n"
+        "        while target == 6:\n            pass\n        return [0, 1]\n"
+    )
+    tests = two_sum_tests()
+    key = json.dumps(tests[1]["input"])
+    kept = clean(TWO_SUM_SIGNATURE, tests, [endless]).tests
+    assert [t["input"]["target"] for t in kept] == [9, 6, 8]
+    result = clean(TWO_SUM_SIGNATURE, tests, [endless], unverified={key})
+    assert [t["input"]["target"] for t in result.tests] == [9, 8]

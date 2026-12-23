@@ -343,6 +343,13 @@ fn design_case(
         );
         let pushed = if m.returns == "void" {
             format!("{call}; rets.push(WhlahRet::Null);")
+        } else if m.returns.contains("Node") {
+            // Later operations may change shared nodes: they are written as they are now.
+            rets.push_str(&format!("            M{i}(String),\n"));
+            write.push_str(&format!(
+                "                    WhlahRet::M{i}(v) => out.push_str(v),\n"
+            ));
+            format!("let v = {call}; let mut text = String::new(); super::WhlahTo::whlah_to(&v, &mut text); rets.push(WhlahRet::M{i}(text));")
         } else {
             rets.push_str(&format!("            M{i}({}),\n", rust_type(&m.returns)?));
             write.push_str(&format!(
@@ -585,7 +592,13 @@ mod tests {
             .iter()
             .filter_map(|folder| {
                 let problem = problem::load(&data.join("problems").join(folder)).unwrap();
-                rust_check(folder, &problem, &format!("{folder}.rs")).err()
+                // Its own folder: another test checks some of the same problems meanwhile.
+                rust_check(
+                    &format!("sampled-{folder}"),
+                    &problem,
+                    &format!("{folder}.rs"),
+                )
+                .err()
             })
             .collect();
         println!(

@@ -15,8 +15,9 @@ use crate::interrupt;
 use crate::language::{self, Adapter, Language};
 use crate::problem::Limits;
 use crate::runner::{
-    build_language, compile_timeout_message, forward_lines, read_stderr, spawn_piped, wait_bounded,
-    Backend, Compiled, End, Run,
+    build_language, compile_timeout_message, enforced_memory_mb, forward_lines, launch_message,
+    loading_message, read_stderr, spawn_piped, wait_bounded, Backend, Clock, Compiled, Decided,
+    End, Overdue, Run,
 };
 
 /// The Dockerfile of the default language's image.
@@ -26,12 +27,27 @@ const DOCKERFILE: &str = include_str!("../../adapters/odin/Dockerfile");
 /// Memory the compiler may use, in the compile container.
 const COMPILE_MEMORY: &str = "2g";
 
+/// Size of the compile container's `/tmp`, which is memory: without a size it takes half of it.
+const COMPILE_TMPFS: &str = "/tmp:exec,size=512m";
+
+/// Largest file (512 MiB, in bytes) the compiler may write: a runaway output stops there
+/// instead of filling the disk of the machine through the output folder.
+const COMPILE_FILE_LIMIT: &str = "fsize=536870912";
+
 /// Extra time given to a test beyond its limit before the container is killed, for the
 /// scheduler and for the harness to print the line.
 const GRACE: Duration = Duration::from_millis(1000);
 
-/// Extra time for the first line only: the container has to start and load the program.
-const START_GRACE: Duration = Duration::from_secs(15);
+/// How long Docker may take to start the container, before the program and its tests: it
+/// is not counted in the time of a test, and running out of it is an error, not a verdict.
+const LAUNCH: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+thread_local! {
+    /// The run containers this thread created, for tests to check none is left.
+    pub(crate) static CONTAINERS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// Compiles and runs answers in Docker containers made from the image of their language.
 pub struct Docker;
@@ -47,7 +63,7 @@ fn image_tag() -> String {
 }
 
 /// Tag of the image of a language: it changes with the Dockerfile, so an edited one is rebuilt.
-fn image_tag_of(language: &Language, adapter: &Adapter) -> String {
+pub(crate) fn image_tag_of(language: &Language, adapter: &Adapter) -> String {
     // FNV-1a: small, stable across runs and platforms, and enough to tell two files apart.
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in adapter.dockerfile.bytes() {
@@ -169,7 +185,9 @@ fn ensure_image(tag: &str, dockerfile: &'static str) -> Result<(), String> {
     if present {
         return Ok(());
     }
-    eprintln!("whlah: building the Docker image {tag} (first run only)...");
+    crate::output::warn(&format!(
+        "whlah: building the Docker image {tag} (first run only)..."
+    ));
     let mut child = docker(&["build", "--quiet", "-t", tag, "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -214,6 +232,9 @@ fn mount(host: &Path, container: &str, read_only: bool) -> String {
 /// deleted and created again (the build folder after a `--local` run), and then refuses it;
 /// `-v` does not. `--mount` is kept for a host path with a colon, which `-v` cannot take.
 fn bind(host: &Path, container: &str, read_only: bool) -> (&'static str, String) {
+    // A relative source is a named volume for `-v` and an error for `--mount`: make it a path.
+    let absolute = std::path::absolute(host).unwrap_or_else(|_| host.to_path_buf());
+    let host = absolute.as_path();
     let source = host.display().to_string();
     if source.contains(':') {
         return ("--mount", mount(host, container, read_only));
@@ -226,6 +247,53 @@ fn bind(host: &Path, container: &str, read_only: bool) -> (&'static str, String)
 fn with_command(mut args: Vec<String>, command: Vec<String>) -> Vec<String> {
     args.extend(command);
     args
+}
+
+/// The `docker run` arguments of the compile container, up to the image: no network, memory
+/// and process limits, a read-only root and a bounded scratch disk. `mounts` are the
+/// read-only sources and the writable output.
+fn compile_args(name: &str, user: &str, mounts: [(&str, &str); 2], tag: &str) -> Vec<String> {
+    let [(src_flag, src), (out_flag, out)] = mounts;
+    [
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "--memory",
+        COMPILE_MEMORY,
+        // Same value as --memory: no swap, so the limit is real.
+        "--memory-swap",
+        COMPILE_MEMORY,
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        // No file the compiler writes, in the output folder or elsewhere, outgrows this.
+        "--ulimit",
+        COMPILE_FILE_LIMIT,
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        COMPILE_TMPFS,
+        "--env",
+        "HOME=/tmp",
+        "--user",
+        user,
+        src_flag,
+        src,
+        out_flag,
+        out,
+        "-w",
+        "/work",
+        tag,
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 impl Backend for Docker {
@@ -245,44 +313,14 @@ impl Backend for Docker {
         let (src_flag, src) = bind(&build.join("src"), "/work/src", true);
         let (out_flag, out) = bind(&build.join("out"), "/work/out", false);
         let name = container_name();
-        let args = [
-            "run",
-            "--rm",
-            "--name",
+        let args = compile_args(
             &name,
-            "--network",
-            "none",
-            "--memory",
-            COMPILE_MEMORY,
-            // Same value as --memory: no swap, so the limit is real.
-            "--memory-swap",
-            COMPILE_MEMORY,
-            "--cpus",
-            "2",
-            "--pids-limit",
-            "512",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--read-only",
-            "--tmpfs",
-            "/tmp:exec",
-            "--env",
-            "HOME=/tmp",
-            "--user",
             &user_ids()?,
-            src_flag,
-            &src,
-            out_flag,
-            &out,
-            "-w",
-            "/work",
+            [(src_flag, src.as_str()), (out_flag, out.as_str())],
             &tag,
-        ]
-        .map(String::from);
+        );
         let mut cmd = Command::new("docker");
-        cmd.args(with_command(args.to_vec(), command));
+        cmd.args(with_command(args, command));
         let _watch = interrupt::watch_container(&name);
         let (child, _client) =
             spawn_piped(&mut cmd, false).map_err(|e| format!("cannot run `docker`: {e}"))?;
@@ -307,17 +345,19 @@ impl Backend for Docker {
         }
     }
 
-    fn run(&self, build: &Path, limits: Limits) -> Result<Run, String> {
+    fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String> {
         let (adapter, tag) = image_of(build)?;
         let name = container_name();
+        #[cfg(test)]
+        CONTAINERS.with(|names| names.borrow_mut().push(name.clone()));
         let marker = format!("whlah-oom:{name}");
         let ran_marker = format!("whlah-ran:{name}");
+        let start_marker = format!("whlah-started:{name}");
         let command = watched(
-            &marker,
-            &ran_marker,
+            &[&marker, &ran_marker, &start_marker],
             (adapter.run)(Path::new("/work/out"), Path::new("/work/tests.json")),
         );
-        let memory = format!("{}m", limits.memory_mb);
+        let memory = format!("{}m", enforced_memory_mb(limits));
         let (out_flag, out) = bind(&build.join("out"), "/work/out", true);
         let (tests_flag, tests) = bind(&build.join("tests.json"), "/work/tests.json", true);
         let args = [
@@ -333,6 +373,9 @@ impl Backend for Docker {
             &memory,
             "--cpus",
             "1",
+            // No memory image of a crash: writing it can outlast the time of the test.
+            "--ulimit",
+            "core=1",
             "--pids-limit",
             "64",
             "--cap-drop",
@@ -365,28 +408,53 @@ impl Backend for Docker {
         let (sender, receiver) = mpsc::channel();
         let stdout_reader = thread::spawn(move || forward_lines(stdout, sender));
 
-        let per_test = Duration::from_millis(limits.time_ms) + GRACE;
+        let mut clock = Clock::new(limits, GRACE).launching(LAUNCH);
+        let mut started = false;
         let mut lines = Vec::new();
-        let mut timed_out = false;
+        let mut stopped = None;
+        // Why the answer could not be judged: a failure of ours, with its message.
+        let mut failed = None;
         loop {
-            let wait = if lines.is_empty() {
-                per_test + START_GRACE
-            } else {
-                per_test
-            };
-            match receiver.recv_timeout(wait) {
-                Ok(line) => lines.push(line),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    timed_out = true;
-                    let _ = docker(&["kill", &name])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                    let _ = child.kill();
-                    break;
+            // One more millisecond, so the deadline is past when the wait ends.
+            match receiver.recv_timeout(clock.left() + Duration::from_millis(1)) {
+                // Printed by the wrapper once the container runs, before the program.
+                Ok(line) if !started && line == start_marker => {
+                    started = true;
+                    clock.launched();
                 }
+                Ok(line) if !clock.is_result(&line) => {}
+                Ok(line) => {
+                    let settles = decided(lines.len(), &line);
+                    lines.push(line);
+                    if settles {
+                        stopped = Some(End::Stopped);
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => match clock.overdue() {
+                    None => {}
+                    Some(Overdue::Test) => {
+                        stopped = Some(End::TimedOut);
+                        break;
+                    }
+                    Some(Overdue::Launch(launch)) => {
+                        failed = Some(launch_message(launch));
+                        break;
+                    }
+                    Some(Overdue::Loading(loading)) => {
+                        failed = Some(loading_message(loading));
+                        break;
+                    }
+                },
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+        }
+        if stopped.is_some() || failed.is_some() {
+            let _ = docker(&["kill", &name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = child.kill();
         }
         let status = child
             .wait()
@@ -403,8 +471,11 @@ impl Backend for Docker {
             .stderr(Stdio::null())
             .status();
 
-        let end = if timed_out {
-            End::TimedOut
+        if let Some(message) = failed {
+            return Err(message);
+        }
+        let end = if let Some(end) = stopped {
+            end
         } else {
             match status.code() {
                 Some(0) => End::Finished,
@@ -431,14 +502,18 @@ impl Backend for Docker {
 /// Exit statuses 125 to 127 are also Docker's for a container it could not start, so the
 /// wrapper writes `ran_marker` the same way when the program itself ended with one of them,
 /// and stops with 127 and no marker when the program is not there to run (a broken image).
-fn watched(marker: &str, ran_marker: &str, command: Vec<String>) -> Vec<String> {
-    const SCRIPT: &str = r#"m=$1; r=$2; shift 2
+///
+/// Right before the program, it prints `start_marker` on its own line of stdout: the
+/// container is running, so what follows is the start of the program, no longer Docker's.
+fn watched([marker, ran_marker, start_marker]: &[&str; 3], command: Vec<String>) -> Vec<String> {
+    const SCRIPT: &str = r#"m=$1; r=$2; s=$3; shift 3
 command -v "$1" >/dev/null 2>&1 || { echo "cannot find $1" >&2; exit 127; }
+printf '%s\n' "$s"
 "$@"; c=$?
 if [ "$c" -eq 137 ] && cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | grep -Eq '^oom_kill [1-9]'; then printf '\n%s\n' "$m" >&2; fi
 if [ "$c" -ge 125 ] && [ "$c" -le 127 ]; then printf '\n%s\n' "$r" >&2; fi
 exit "$c""#;
-    let mut wrapped: Vec<String> = ["sh", "-c", SCRIPT, "sh", marker, ran_marker]
+    let mut wrapped: Vec<String> = ["sh", "-c", SCRIPT, "sh", marker, ran_marker, start_marker]
         .map(String::from)
         .to_vec();
     wrapped.extend(command);
@@ -547,6 +622,28 @@ mod tests {
     }
 
     #[test]
+    fn the_compile_step_has_a_disk_limit() {
+        let args = compile_args(
+            "n",
+            "1:1",
+            [("-v", "/s:/work/src:ro"), ("-v", "/o:/work/out")],
+            "img",
+        );
+        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(args[at("--ulimit") + 1], "fsize=536870912");
+        assert!(args[at("--tmpfs") + 1].contains("size=512m"));
+        assert_eq!(args.last().unwrap(), "img");
+    }
+
+    #[test]
+    fn a_relative_host_path_is_bound_as_an_absolute_one() {
+        let (flag, value) = bind(Path::new("relative/home"), "/x", false);
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(flag, "-v");
+        assert_eq!(value, format!("{}/relative/home:/x", cwd.display()));
+    }
+
+    #[test]
     fn binds_use_v_unless_the_path_has_a_colon() {
         assert_eq!(
             bind(Path::new("/a/b"), "/x", true),
@@ -608,13 +705,31 @@ mod tests {
 
     /// Runs the wrapper of [`watched`] on this machine: its status and stderr.
     fn wrapped(command: &[&str]) -> (Option<i32>, String) {
+        let (status, _, stderr) = wrapped_output(command);
+        (status, stderr)
+    }
+
+    /// Runs the wrapper of [`watched`] on this machine: its status, stdout and stderr.
+    fn wrapped_output(command: &[&str]) -> (Option<i32>, String, String) {
         let command = command.iter().map(|part| part.to_string()).collect();
-        let args = watched("oom-marker", "ran-marker", command);
+        let args = watched(&["oom-marker", "ran-marker", "start-marker"], command);
         let out = Command::new(&args[0]).args(&args[1..]).output().unwrap();
         (
             out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
+    }
+
+    #[test]
+    fn the_start_of_the_program_is_marked_before_its_output() {
+        let (status, stdout, _) = wrapped_output(&["echo", "result"]);
+        assert_eq!(
+            (status, stdout.as_str()),
+            (Some(0), "start-marker\nresult\n")
+        );
+        let (status, stdout, _) = wrapped_output(&["no-such-program-of-whlah"]);
+        assert_eq!((status, stdout.as_str()), (Some(127), ""));
     }
 
     #[test]

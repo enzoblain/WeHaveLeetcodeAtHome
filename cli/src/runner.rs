@@ -78,6 +78,8 @@ pub enum End {
     OutOfMemory,
     /// Crashed or exited with an error; `code` is `None` when killed by a signal.
     Crashed { code: Option<i32>, stderr: String },
+    /// Killed by us after a result that already decides the verdict (a wrong or slow test).
+    Stopped,
 }
 
 /// What the program printed (one JSON line per finished test) and how it ended.
@@ -100,8 +102,145 @@ pub trait Backend {
     /// `timeout` is killed with everything it started, and that is a [`Compiled::Failed`].
     fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String>;
     /// Runs `<build>/out/harness <build>/tests.json`, stopping it when a test exceeds
-    /// `limits`. Errors only when the backend itself fails.
-    fn run(&self, build: &Path, limits: Limits) -> Result<Run, String>;
+    /// `limits` or as soon as `decided` says a result settles the verdict (it gets the
+    /// index and the text of each result line). Errors only when the backend itself fails.
+    fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String>;
+}
+
+/// Says whether the result line of a test (its index, its text) already decides the verdict,
+/// so the program can be stopped without running the tests after it.
+pub type Decided<'a> = &'a dyn Fn(usize, &str) -> bool;
+
+/// The line a harness prints when the inputs of a test are ready, right before it calls the
+/// answer: the time of the test counts from there. It goes where the results go, which what
+/// an answer prints never reaches.
+pub const LOADED_MARKER: &str = "whlah-loaded";
+
+/// Longest wait for that line: the start of the program (an interpreter, a runtime) and the
+/// reading of one test. It is generous, since none of it is the answer's time.
+const LOADING: Duration = Duration::from_secs(60);
+
+/// Memory given to the program beyond the problem's limit, for what is not the answer's: the
+/// language's runtime, the test being read and its inputs. The largest tests of the catalogue
+/// take up to 138 MB of it (Haskell) with an answer that does nothing. A test is judged on the
+/// memory the harness measured for the answer alone; this only moves the point where it is
+/// killed.
+const HARNESS_MEMORY_MB: u64 = 160;
+
+/// The memory, in megabytes, above which a program running under `limits` is killed.
+pub fn enforced_memory_mb(limits: Limits) -> u64 {
+    limits.memory_mb + HARNESS_MEMORY_MB
+}
+
+/// Why a [`Clock`] says the program must be stopped.
+#[derive(Debug, PartialEq)]
+pub enum Overdue {
+    /// The machine did not start the program in time: a failure of ours, never a Time Limit.
+    Launch(Duration),
+    /// The program did not get a test ready in time: not a Time Limit either.
+    Loading(Duration),
+    /// A test took longer than its limit and the grace after it.
+    Test,
+}
+
+/// What the program is doing, for its [`Clock`].
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// The machine starts it, for at most this long.
+    Launch(Duration),
+    /// It starts, or reads the next test.
+    Loading,
+    /// The answer runs.
+    Test,
+}
+
+/// The deadlines of a running program. The time of a test counts from the line that says its
+/// inputs are ready ([`LOADED_MARKER`]) to its result; what comes before, the start of the
+/// program or the reading of a test, has a bound of its own ([`LOADING`]). A backend that
+/// launches the program itself (a container) counts that launch apart. So a slow machine or a
+/// big test is never a Time Limit, and an endless answer is still stopped soon after its limit.
+pub struct Clock {
+    per_test: Duration,
+    phase: Phase,
+    since: Instant,
+}
+
+impl Clock {
+    /// A clock for a program already started, giving each test `limits` plus `grace`.
+    pub fn new(limits: Limits, grace: Duration) -> Self {
+        Clock {
+            per_test: Duration::from_millis(limits.time_ms) + grace,
+            phase: Phase::Loading,
+            since: Instant::now(),
+        }
+    }
+
+    /// The same clock waiting up to `launch` for the program to start.
+    pub fn launching(mut self, launch: Duration) -> Self {
+        self.enter(Phase::Launch(launch));
+        self
+    }
+
+    fn enter(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.since = Instant::now();
+    }
+
+    /// The program has started: it is loading from now.
+    pub fn launched(&mut self) {
+        self.enter(Phase::Loading);
+    }
+
+    /// The program printed `line`. Returns false for the marker of a loaded test, which starts
+    /// its time, and true for a result, after which the next test is loading. A marker while a
+    /// test runs is no marker: it would give the test its time again.
+    pub fn is_result(&mut self, line: &str) -> bool {
+        let loaded = self.phase == Phase::Loading && line == LOADED_MARKER;
+        self.enter(if loaded { Phase::Test } else { Phase::Loading });
+        !loaded
+    }
+
+    fn allowed(&self) -> Duration {
+        match self.phase {
+            Phase::Launch(launch) => launch,
+            Phase::Loading => LOADING,
+            Phase::Test => self.per_test,
+        }
+    }
+
+    /// The time left before the current deadline.
+    pub fn left(&self) -> Duration {
+        self.allowed().saturating_sub(self.since.elapsed())
+    }
+
+    /// Whether the current deadline is past, and which one.
+    pub fn overdue(&self) -> Option<Overdue> {
+        if self.since.elapsed() <= self.allowed() {
+            return None;
+        }
+        Some(match self.phase {
+            Phase::Launch(launch) => Overdue::Launch(launch),
+            Phase::Loading => Overdue::Loading(LOADING),
+            Phase::Test => Overdue::Test,
+        })
+    }
+}
+
+/// The message of a program that did not get a test ready within `loading`.
+pub fn loading_message(loading: Duration) -> String {
+    format!(
+        "the program did not reach its next test within {} s: the machine is too busy, or code \
+         of the answer outside the function called by the tests does not end",
+        loading.as_secs()
+    )
+}
+
+/// The message of a program the machine did not start within `launch`.
+pub fn launch_message(launch: Duration) -> String {
+    format!(
+        "the program did not start within {} s: the machine is too busy, try again",
+        launch.as_secs()
+    )
 }
 
 /// The judgement of one run. Test numbers start at 1.
@@ -157,13 +296,32 @@ pub fn build_language(build: &Path) -> Result<&'static Language, String> {
         .ok_or_else(|| format!("unknown language `{}` in {}", id.trim(), path.display()))
 }
 
-/// Writes the harness, the tests and a copy of the answer into a fresh `build` folder,
-/// for the language of the answer's extension.
+/// The tests file as the harnesses read it: a JSON document with each test on a line of its
+/// own, so that a program holds one test at a time, whatever the size of all of them. Only
+/// the inputs are there: a harness never needs the expected outputs.
+pub fn tests_file(tests: &Value) -> Result<String, String> {
+    let cases = tests["tests"]
+        .as_array()
+        .ok_or("tests.json has no `tests`")?;
+    let lines: Vec<String> = cases
+        .iter()
+        .map(|case| match case.get("input") {
+            Some(input) => format!("{{\"input\":{input}}}"),
+            // Malformed: left as it is for the harness to refuse.
+            None => case.to_string(),
+        })
+        .collect();
+    Ok(format!("{{\"tests\":[\n{}\n]}}\n", lines.join(",\n")))
+}
+
+/// Writes the harness, the tests and `bytes`, the answer as it was read from `answer`, into
+/// a fresh `build` folder, for the language of the answer's extension.
 pub fn assemble(
     build: &Path,
     problem: &Problem,
     answer: &Path,
-    tests: &Path,
+    bytes: &[u8],
+    tests: &Value,
 ) -> Result<(), String> {
     let src = build.join("src");
     let fail = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
@@ -180,15 +338,20 @@ pub fn assemble(
         )
     })?;
     let adapter = language.adapter()?;
-    fs::copy(answer, src.join(name)).map_err(|e| fail("copy the answer", e))?;
+    fs::write(src.join(name), bytes).map_err(|e| fail("copy the answer", e))?;
     for (file, text) in
         (adapter.harness)(problem).map_err(|e| format!("problem {}: {e}", problem.id))?
     {
-        fs::write(src.join(file), text).map_err(|e| fail("write the harness", e))?;
+        let target = src.join(file);
+        if let Some(folder) = target.parent() {
+            fs::create_dir_all(folder).map_err(|e| fail("write the harness", e))?;
+        }
+        fs::write(target, text).map_err(|e| fail("write the harness", e))?;
     }
     fs::write(build.join(LANGUAGE_FILE), language.id)
         .map_err(|e| fail("write the build folder", e))?;
-    fs::copy(tests, build.join("tests.json")).map_err(|e| fail("copy the tests", e))?;
+    fs::write(build.join("tests.json"), tests_file(tests)?)
+        .map_err(|e| fail("write the tests", e))?;
     Ok(())
 }
 
@@ -208,31 +371,13 @@ pub fn judge(
     let mut max_ns = 0u64;
     let mut max_kb = 0u64;
     for (i, line) in run.lines.iter().enumerate() {
-        let parsed: Value = serde_json::from_str(line)
-            .map_err(|e| format!("unreadable output of the harness ({e}): {line}"))?;
-        let case = cases
-            .get(i)
-            .ok_or("the harness printed more results than there are tests")?;
-        let got = parsed.get("output").cloned().unwrap_or(Value::Null);
-        if !compare::matches(problem, &case["input"], &case["output"], &got)? {
-            return Ok(Verdict::WrongAnswer {
-                test: i + 1,
-                tests: total,
-                input: case["input"].clone(),
-                expected: case["output"].clone(),
-                got,
-            });
+        match judge_line(problem, cases, i, line, limits)? {
+            Err(verdict) => return Ok(verdict),
+            Ok((ns, kb)) => {
+                max_ns = max_ns.max(ns);
+                max_kb = max_kb.max(kb);
+            }
         }
-        let ns = parsed.get("ns").and_then(Value::as_u64).unwrap_or(0);
-        if ns > limits.time_ms.saturating_mul(1_000_000) {
-            return Ok(Verdict::TimeLimit {
-                test: i + 1,
-                tests: total,
-                limit_ms: limits.time_ms,
-            });
-        }
-        max_ns = max_ns.max(ns);
-        max_kb = max_kb.max(parsed.get("kb").and_then(Value::as_u64).unwrap_or(0));
     }
     let done = run.lines.len();
     // A program stopped after its last result (memory peak, silent exit) still fails a test
@@ -272,7 +417,73 @@ pub fn judge(
             return Err(format!("the harness failed: {}", reason.trim()));
         }
         End::Crashed { code, stderr } => stopped(crash_message(*code, stderr)),
+        // Stopping follows a line that failed, which returned above.
+        End::Stopped => return Err("the program was stopped before a failing test".into()),
     })
+}
+
+/// Whether a line failed to parse because of its content's size (an integer of more than 308
+/// digits, a list nested too deep) and not because the harness wrote a broken line.
+fn unrepresentable(error: &serde_json::Error) -> bool {
+    let message = error.to_string();
+    message.contains("number out of range") || message.contains("recursion limit exceeded")
+}
+
+/// Judges the result `line` of test `i`, its output first, then its time and the memory the
+/// harness measured for the answer: its time and peak (ns, kb) when it passes, or the
+/// verdict it decides when it fails.
+fn judge_line(
+    problem: &Problem,
+    cases: &[Value],
+    i: usize,
+    line: &str,
+    limits: Limits,
+) -> Result<Result<(u64, u64), Verdict>, String> {
+    let total = cases.len();
+    let case = cases
+        .get(i)
+        .ok_or("the harness printed more results than there are tests")?;
+    let parsed: Value = match serde_json::from_str(line) {
+        Ok(parsed) => parsed,
+        // The answer returned what JSON in this reader cannot hold: its fault, not the harness's.
+        Err(e) if unrepresentable(&e) => {
+            return Ok(Err(Verdict::WrongAnswer {
+                test: i + 1,
+                tests: total,
+                input: case["input"].clone(),
+                expected: case["output"].clone(),
+                got: json!(format!("a value too large to read ({e})")),
+            }));
+        }
+        Err(e) => return Err(format!("unreadable output of the harness ({e}): {line}")),
+    };
+    let got = parsed.get("output").cloned().unwrap_or(Value::Null);
+    if !compare::matches(problem, &case["input"], &case["output"], &got)? {
+        return Ok(Err(Verdict::WrongAnswer {
+            test: i + 1,
+            tests: total,
+            input: case["input"].clone(),
+            expected: case["output"].clone(),
+            got,
+        }));
+    }
+    let ns = parsed.get("ns").and_then(Value::as_u64).unwrap_or(0);
+    if ns > limits.time_ms.saturating_mul(1_000_000) {
+        return Ok(Err(Verdict::TimeLimit {
+            test: i + 1,
+            tests: total,
+            limit_ms: limits.time_ms,
+        }));
+    }
+    let kb = parsed.get("kb").and_then(Value::as_u64).unwrap_or(0);
+    if kb > limits.memory_mb.saturating_mul(1024) {
+        return Ok(Err(Verdict::MemoryLimit {
+            test: i + 1,
+            tests: total,
+            limit_mb: limits.memory_mb,
+        }));
+    }
+    Ok(Ok((ns, kb)))
 }
 
 /// Exit status of the harness for what is wrong on our side (a malformed tests file, an
@@ -283,10 +494,38 @@ pub const HARNESS_FAILURE: i32 = 111;
 /// The last stderr line of a harness that stops on its own failure.
 pub const HARNESS_MARKER: &str = "whlah-harness-failure";
 
+/// Drops the folder from the Odin source locations of a message (`/build/run/x.odin(5:3)`
+/// becomes `x.odin(5:3)`): the folder is whlah's, not the user's.
+fn without_build_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let mut rest = line;
+        while let Some(at) = rest.find(".odin(") {
+            let head = &rest[..at];
+            // A space may take several bytes (a no-break space): skip its whole width.
+            let start = head
+                .char_indices()
+                .rfind(|(_, c)| c.is_whitespace())
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let name = head[start..].rsplit('/').next().unwrap_or("");
+            out.push_str(&rest[..start]);
+            out.push_str(name);
+            out.push_str(".odin(");
+            rest = &rest[at + ".odin(".len()..];
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// A readable reason for a stop: the program's last words, or the signal, or the status
 /// of an answer that exited by itself.
 fn crash_message(code: Option<i32>, stderr: &str) -> String {
-    let text = stderr.trim();
+    let text = without_build_paths(stderr.trim());
+    let text = text.as_str();
     let signal = match code {
         Some(132) => Some("illegal instruction"),
         Some(133) => Some("trap (a failed assertion or out-of-bounds access)"),
@@ -477,7 +716,14 @@ fn compile_and_run(
         Compiled::Ok => {}
         Compiled::Failed(message) => return Ok(Verdict::CompileError { message }),
     }
-    let run = backend.run(build, limits)?;
+    let cases = tests["tests"]
+        .as_array()
+        .ok_or("tests.json has no `tests`")?;
+    // A line that fails, or that cannot be read, settles the run: the tests after it would
+    // only make the answer wait for a verdict already known.
+    let decided =
+        |i: usize, line: &str| !matches!(judge_line(problem, cases, i, line, limits), Ok(Ok(_)));
+    let run = backend.run(build, limits, &decided)?;
     judge(problem, tests, &run, limits)
 }
 
@@ -718,6 +964,8 @@ pub struct Tested {
     pub language: &'static Language,
     /// Name of the answer file, in the folder tested.
     pub file: String,
+    /// Why the run could not be recorded; the verdict still stands.
+    pub warning: Option<String>,
 }
 
 /// [`test_with`], also telling the language and the answer file.
@@ -752,6 +1000,9 @@ pub fn test_answer(
         ));
     }
     saves::refuse_saved_file(home, language, &file, &answer)?;
+    // Read once: these bytes are judged and are what the saves keep, whatever happens to
+    // the file during the run.
+    let bytes = fs::read(&answer).map_err(|e| format!("cannot read {}: {e}", answer.display()))?;
     let tests = load_tests(&folder, examples)?;
     if examples && tests["tests"].as_array().is_none_or(Vec::is_empty) {
         return Err(format!("problem {n} has no official example"));
@@ -770,19 +1021,29 @@ pub fn test_answer(
         backend.prepare_for(language)?;
         let folder_guard = BuildFolder::new(home, n);
         let build = &folder_guard.0;
-        assemble(build, &problem, &answer, &folder.join("tests.json"))?;
         // The harness reads the tests in the order they are judged, large ones included.
-        fs::write(build.join("tests.json"), tests.to_string())
-            .map_err(|e| format!("cannot write the tests: {e}"))?;
+        assemble(build, &problem, &answer, &bytes, &tests)?;
         execute(backend, build, &problem, &tests, limits)?
     };
-    if !examples {
-        saves::record(home, n, language, &file, &answer, &verdict, limits)?;
-    }
+    let warning = if examples {
+        None
+    } else {
+        saves::record(
+            home,
+            n,
+            language,
+            &file,
+            (&answer, &bytes),
+            &verdict,
+            limits,
+        )
+        .err()
+    };
     Ok(Tested {
         verdict,
         language,
         file,
+        warning,
     })
 }
 
@@ -1007,20 +1268,35 @@ pub fn verdict_json(
 ///
 /// Uses the local toolchain of the language instead of Docker when `local` is set. With
 /// `examples`, only the official examples run and nothing is recorded; with `json`, the
-/// verdict is printed as one JSON object (see [`verdict_json`]). Returns whether the answer
-/// was accepted.
+/// verdict is printed as one JSON object (see [`verdict_json`]). Returns the exit status:
+/// 0 when accepted, 1 for another verdict, 3 when the verdict could not be recorded (a
+/// warning goes to stderr after the verdict).
 pub fn run(
     n: u32,
     local: bool,
     chosen: Option<&'static Language>,
     examples: bool,
     json: bool,
-) -> Result<bool, String> {
+) -> Result<u8, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
     let backend: &dyn Backend = if local { &Local } else { &Docker };
     let tested = test_answer(backend, &home::home()?, &cwd, n, chosen, examples)?;
     report(&mut std::io::stdout().lock(), n, &tested, examples, json)?;
-    Ok(matches!(tested.verdict, Verdict::Accepted { .. }))
+    Ok(exit_status(&tested))
+}
+
+/// Exit status of a finished test; prints the warning of a failed recording.
+fn exit_status(tested: &Tested) -> u8 {
+    if let Some(warning) = &tested.warning {
+        crate::output::warn(&crate::style::error_line(&format!(
+            "the verdict was not recorded: {warning}"
+        )));
+        3
+    } else if matches!(tested.verdict, Verdict::Accepted { .. }) {
+        0
+    } else {
+        1
+    }
 }
 
 /// Writes the verdict, as text or as JSON.
@@ -1056,6 +1332,7 @@ mod tests {
             },
             language: &language::LANGUAGES[0],
             file: "0001-two-sum.odin".into(),
+            warning: None,
         };
         for json in [false, true] {
             assert!(report(&mut ClosedPipe, 1, &tested, false, json).is_ok());
@@ -1088,6 +1365,28 @@ mod tests {
 
     fn verdict(lines: &[&str], end: End) -> Verdict {
         judge(&two_sum(), &tests(), &run_of(lines, end), LIMITS).unwrap()
+    }
+
+    #[test]
+    fn an_output_too_big_for_json_is_a_wrong_answer() {
+        let huge = format!(r#"{{"output":{},"ns":1,"kb":1}}"#, "9".repeat(400));
+        let deep = format!(
+            r#"{{"output":{}0{},"ns":1,"kb":1}}"#,
+            "[".repeat(500),
+            "]".repeat(500)
+        );
+        for line in [huge, deep] {
+            let verdict = judge(
+                &two_sum(),
+                &tests(),
+                &run_of(&[&line], End::Finished),
+                LIMITS,
+            );
+            assert!(
+                matches!(verdict, Ok(Verdict::WrongAnswer { test: 1, .. })),
+                "{verdict:?}"
+            );
+        }
     }
 
     #[test]
@@ -1162,6 +1461,40 @@ mod tests {
     }
 
     #[test]
+    fn a_line_above_the_memory_limit_is_a_memory_limit() {
+        let line = |kb: u64| format!(r#"{{"test":0,"output":[0,1],"ns":1,"kb":{kb}}}"#);
+        assert_eq!(
+            verdict(&[&line(256 * 1024 + 1), OK1], End::Finished),
+            Verdict::MemoryLimit {
+                test: 1,
+                tests: 2,
+                limit_mb: 256
+            }
+        );
+        assert!(matches!(
+            verdict(&[&line(256 * 1024), OK1], End::Finished),
+            Verdict::Accepted { .. }
+        ));
+    }
+
+    #[test]
+    fn the_tests_file_is_json_with_one_input_per_line() {
+        let text = tests_file(&tests()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                r#"{"tests":["#,
+                r#"{"input":{"nums":[3,3],"target":6}},"#,
+                r#"{"input":{"nums":[3,2,4],"target":6}}"#,
+                "]}"
+            ]
+        );
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
+        assert!(tests_file(&json!({})).is_err());
+    }
+
+    #[test]
     fn a_wrong_answer_comes_before_a_slow_one() {
         let both = r#"{"test":0,"output":[5,5],"ns":1500000000}"#;
         assert!(matches!(
@@ -1180,6 +1513,14 @@ mod tests {
                 limit_ms: 1000
             }
         );
+    }
+
+    #[test]
+    fn a_run_stopped_after_a_failing_line_keeps_that_verdict() {
+        let v = verdict(&[r#"{"output":[0,0],"ns":1}"#], End::Stopped);
+        assert!(matches!(v, Verdict::WrongAnswer { test: 1, .. }), "{v:?}");
+        let passing = run_of(&[], End::Stopped);
+        assert!(judge(&two_sum(), &tests(), &passing, DEFAULT_LIMITS).is_err());
     }
 
     #[test]
@@ -1203,6 +1544,19 @@ mod tests {
                 tests: 2,
                 limit_mb: 256
             }
+        );
+    }
+
+    #[test]
+    fn an_odin_run_time_error_does_not_show_the_build_folder() {
+        let stderr = "/Users/me/.whlah/build/20261222-1/0001-two-sum.odin(6:14) Index 7 is out of range 0..<2\n";
+        assert_eq!(
+            crash_message(Some(133), stderr),
+            "0001-two-sum.odin(6:14) Index 7 is out of range 0..<2"
+        );
+        assert_eq!(
+            crash_message(Some(1), "see /tmp/a.txt then main.odin(1:1) x\n"),
+            "see /tmp/a.txt then main.odin(1:1) x"
         );
     }
 
@@ -1405,7 +1759,14 @@ mod tests {
         let build = root.join("build/1");
         fs::create_dir_all(&build).unwrap();
         fs::write(build.join("stale"), "x").unwrap();
-        assemble(&build, &two_sum(), &answer, &examples.join("tests.json")).unwrap();
+        assemble(
+            &build,
+            &two_sum(),
+            &answer,
+            b"package solution\n",
+            &load_tests(&examples, false).unwrap(),
+        )
+        .unwrap();
         assert!(!build.join("stale").exists());
         for f in ["runtime.odin", "main.odin", "0001-two-sum.odin"] {
             assert!(build.join("src").join(f).is_file(), "{f}");
@@ -1509,7 +1870,7 @@ mod variants {
         fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
             panic!("compile called")
         }
-        fn run(&self, _: &Path, _: Limits) -> Result<Run, String> {
+        fn run(&self, _: &Path, _: Limits, _: Decided) -> Result<Run, String> {
             panic!("run called")
         }
     }
@@ -1588,6 +1949,83 @@ mod variants {
         )
     }
 
+    /// Turns the Two Sum example into 509 Fibonacci Number, with values asked again in
+    /// later tests.
+    fn fibonacci(problem: &mut Value, tests: &mut Value) {
+        problem["signature"] = serde_json::json!({
+            "kind": "function",
+            "name": "fib",
+            "params": [{ "name": "n", "type": "int" }],
+            "returns": "int"
+        });
+        problem["comparison"] = serde_json::json!({ "mode": "exact" });
+        let fib = |n: usize| (0..n).fold((0u64, 1u64), |(a, b), _| (b, a + b)).0;
+        // Every n up to 90 in a scattered order, so 91 tests each keep a box, then ten again.
+        tests["tests"] = (0..91)
+            .map(|i| i * 37 % 91)
+            .chain([2, 10, 5, 30, 10, 0, 1, 20, 90, 25])
+            .map(|n| serde_json::json!({ "input": { "n": n }, "output": fib(n) }))
+            .collect();
+    }
+
+    /// A design answer may return its own list or nodes and change them later: each result is
+    /// what it was when its operation returned, as on LeetCode.
+    fn results_are_read_at_once(backend: &dyn Backend, dir: &str, ext: &str) {
+        let keeper = |problem: &mut Value, tests: &mut Value| {
+            problem["signature"] = serde_json::json!({
+                "kind": "design",
+                "className": "Keeper",
+                "constructor": { "params": [] },
+                "methods": [
+                    { "name": "values", "params": [], "returns": "list<int>" },
+                    { "name": "tree", "params": [], "returns": "TreeNode" },
+                    { "name": "change", "params": [{ "name": "value", "type": "int" }], "returns": "void" }
+                ]
+            });
+            problem["comparison"] = serde_json::json!({ "mode": "exact" });
+            tests["kind"] = "design".into();
+            tests["tests"] = serde_json::json!([{
+                "input": {
+                    "operations": ["Keeper", "values", "tree", "change", "values", "tree"],
+                    "arguments": [[], [], [], [5], [], []]
+                },
+                "output": [null, [1, 1], [1], null, [5, 5], [5]]
+            }]);
+        };
+        check_changed(
+            backend,
+            &format!("{ext}-keeping"),
+            &adapter_variant(dir, ext, "keeping"),
+            keeper,
+            |v| assert!(matches!(v, Verdict::Accepted { tests: 1, .. }), "{v:?}"),
+        );
+    }
+
+    macro_rules! results_tests {
+        ($($dir:literal, $ext:literal: $docker:ident, $local:ident;)*) => {$(
+            #[test]
+            #[ignore = "needs Docker running"]
+            fn $docker() {
+                results_are_read_at_once(&Docker, $dir, $ext);
+            }
+
+            #[test]
+            #[ignore = "needs the compiler or interpreter of the language"]
+            fn $local() {
+                results_are_read_at_once(&Local, $dir, $ext);
+            }
+        )*};
+    }
+
+    // Not Haskell: its values never change.
+    results_tests! {
+        "odin", "odin": odin_results_are_read_at_once_in_docker, odin_results_are_read_at_once_without_a_container;
+        "python", "py": python_results_are_read_at_once_in_docker, python_results_are_read_at_once_without_a_container;
+        "rust", "rs": rust_results_are_read_at_once_in_docker, rust_results_are_read_at_once_without_a_container;
+        "cpp", "cpp": cpp_results_are_read_at_once_in_docker, cpp_results_are_read_at_once_without_a_container;
+        "ocaml", "ml": ocaml_results_are_read_at_once_in_docker, ocaml_results_are_read_at_once_without_a_container;
+    }
+
     fn all_variants(backend: &dyn Backend, with_memory: bool) {
         check(backend, "accepted", |v| {
             assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
@@ -1620,6 +2058,46 @@ mod variants {
             if let Some(mb) = peak_mb {
                 assert!(mb < 20.0, "peak {mb} MB: freed memory is not reused");
             }
+        });
+        // 64 tests leaking 8 MB each, 512 MB in all, twice the limit: still one test's worth.
+        check_changed(
+            backend,
+            "allocating",
+            &variant("allocating"),
+            |_, tests| {
+                let first = tests["tests"][0].clone();
+                tests["tests"] = Value::Array(vec![first; 64]);
+            },
+            |v| {
+                let Verdict::Accepted {
+                    tests: 64, peak_mb, ..
+                } = v
+                else {
+                    panic!("{v:?}")
+                };
+                if let Some(mb) = peak_mb {
+                    assert!((8.0..20.0).contains(&mb), "peak {mb} MB is not per test");
+                }
+            },
+        );
+        // 509 with a global table and a global map of boxes: what one test leaves in globals
+        // is still there in the next, and the 91 tests that keep memory do not add up.
+        check_changed(backend, "global", &variant("global"), fibonacci, |v| {
+            let Verdict::Accepted {
+                tests: 101,
+                peak_mb,
+                ..
+            } = v
+            else {
+                panic!("{v:?}")
+            };
+            if let Some(mb) = peak_mb {
+                assert!(mb < 20.0, "peak {mb} MB: the kept tests add up");
+            }
+        });
+        // A thread still reading memory of its test after the call does not crash.
+        check(backend, "threaded", |v| {
+            assert!(matches!(v, Verdict::Accepted { tests: 4, .. }), "{v:?}")
         });
         check(backend, "wrong", |v| {
             let Verdict::WrongAnswer {
@@ -1822,9 +2300,16 @@ mod variants {
         let build = home.join("build/1");
         fs::create_dir_all(&build).unwrap();
         let answer = user.join("0001-two-sum.odin");
-        let tests = home.join("data/problems/0001-two-sum/tests.json");
+        let tests = load_tests(&home.join("data/problems/0001-two-sum"), false).unwrap();
         let problem = problem::load(&home.join("data/problems/0001-two-sum")).unwrap();
-        assemble(&build, &problem, &answer, &tests).unwrap();
+        assemble(
+            &build,
+            &problem,
+            &answer,
+            &fs::read(&answer).unwrap(),
+            &tests,
+        )
+        .unwrap();
         let started = Instant::now();
         let compiled = backend.compile(&build, Duration::from_secs(5)).unwrap();
         let Compiled::Failed(message) = compiled else {
@@ -1873,6 +2358,176 @@ mod variants {
     #[ignore = "needs the odin compiler"]
     fn the_pipeline_gives_the_verdicts_without_a_container() {
         all_variants(&Local, true);
+    }
+
+    /// A backend that times the runs of another one.
+    struct Timed<'a>(&'a dyn Backend, std::cell::Cell<Duration>);
+    impl Backend for Timed<'_> {
+        fn prepare(&self) -> Result<(), String> {
+            self.0.prepare()
+        }
+        fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
+            self.0.compile(build, timeout)
+        }
+        fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String> {
+            let start = Instant::now();
+            let run = self.0.run(build, limits, decided);
+            self.1.set(start.elapsed());
+            run
+        }
+    }
+
+    /// Right on its first test, wrong on the second, then 1.2 s on each of the others: run
+    /// to the end, the 30 tests would take more than 30 s.
+    const WRONG_THEN_ASLEEP: &str = r#"package solution
+
+import "core:time"
+
+@(private)
+calls := 0
+
+two_sum :: proc(nums: []int, target: int) -> []int {
+	calls += 1
+	if calls > 2 {
+		time.sleep(1200 * time.Millisecond)
+	}
+	answer := make([]int, 2)
+	if calls == 2 {
+		return answer
+	}
+	seen := make(map[int]int)
+	defer delete(seen)
+	for n, i in nums {
+		if j, ok := seen[target - n]; ok {
+			answer[0], answer[1] = j, i
+			return answer
+		}
+		seen[n] = i
+	}
+	return answer
+}
+"#;
+
+    /// A failing test stops the program at once, and an endless one soon after its limit.
+    fn stops_early(backend: &dyn Backend, tag: &str) {
+        let timed = Timed(backend, Default::default());
+        let dir = std::env::temp_dir().join(format!("whlah-early-{}-{tag}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wrong-then-asleep.odin");
+        fs::write(&file, WRONG_THEN_ASLEEP).unwrap();
+        check_changed(
+            &timed,
+            &format!("early-{tag}"),
+            &file,
+            |_, tests| {
+                let first = tests["tests"][0].clone();
+                tests["tests"] = Value::Array(vec![first; 30]);
+            },
+            |v| assert!(matches!(v, Verdict::WrongAnswer { test: 2, .. }), "{v:?}"),
+        );
+        let took = timed.1.get();
+        assert!(
+            took < Duration::from_secs(6),
+            "the wrong answer took {took:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        check(&timed, "slow", |v| {
+            assert!(matches!(v, Verdict::TimeLimit { test: 1, .. }), "{v:?}")
+        });
+        let took = timed.1.get();
+        assert!(
+            took < Duration::from_secs(6),
+            "the endless answer took {took:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the odin compiler"]
+    fn a_failure_stops_the_program_early_without_a_container() {
+        stops_early(&Local, "local");
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn a_failure_stops_the_container_early_and_leaves_none() {
+        // Built once beforehand: the time of a test does not include making the image.
+        Docker.prepare().unwrap();
+        crate::docker::CONTAINERS.with(|names| names.borrow_mut().clear());
+        stops_early(&Docker, "docker");
+        let names = crate::docker::CONTAINERS.with(|names| names.take());
+        assert_eq!(names.len(), 2, "{names:?}");
+        for name in names {
+            let out = Command::new("docker")
+                .args(["ps", "-aq", "--filter", &format!("name=^/{name}$")])
+                .output()
+                .unwrap();
+            assert!(out.stdout.is_empty(), "container {name} is left");
+        }
+    }
+
+    fn limits_of(time_ms: u64) -> Limits {
+        Limits {
+            time_ms,
+            memory_mb: 256,
+        }
+    }
+
+    #[test]
+    fn a_slow_launch_is_never_a_time_limit() {
+        let mut clock =
+            Clock::new(limits_of(10), Duration::ZERO).launching(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(100));
+        // Longer than the test and its start grace would allow, but the launch is not over.
+        assert_eq!(clock.overdue(), None);
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(
+            clock.overdue(),
+            Some(Overdue::Launch(Duration::from_millis(300)))
+        );
+        clock.launched();
+        assert_eq!(clock.overdue(), None);
+        assert!(launch_message(Duration::from_secs(60)).contains("60 s"));
+    }
+
+    #[test]
+    fn build_paths_are_dropped_after_a_space_of_several_bytes() {
+        assert_eq!(
+            without_build_paths("see\u{a0}/build/run/foo.odin(3) and /b/x.odin(5:3)"),
+            "see\u{a0}foo.odin(3) and x.odin(5:3)"
+        );
+    }
+
+    #[test]
+    fn a_test_counts_from_the_line_saying_it_is_loaded() {
+        let mut clock = Clock::new(limits_of(10), Duration::ZERO);
+        for _ in 0..2 {
+            // The start of the program, then the reading of the next test, are not a test.
+            thread::sleep(Duration::from_millis(20));
+            assert_eq!(clock.overdue(), None);
+            assert!(!clock.is_result(LOADED_MARKER));
+            assert!(clock.left() <= Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(20));
+            assert_eq!(clock.overdue(), Some(Overdue::Test));
+            assert_eq!(clock.left(), Duration::ZERO);
+            assert!(clock.is_result("{}"));
+        }
+    }
+
+    #[test]
+    fn a_second_marker_does_not_give_a_test_its_time_again() {
+        let mut clock = Clock::new(limits_of(10), Duration::ZERO);
+        assert!(!clock.is_result(LOADED_MARKER));
+        // Judged as a result, which it is not: the run stops there.
+        assert!(clock.is_result(LOADED_MARKER));
+    }
+
+    #[test]
+    fn a_program_that_never_loads_is_not_a_time_limit() {
+        let mut clock = Clock::new(limits_of(10), Duration::ZERO);
+        clock.since = Instant::now().checked_sub(LOADING * 2).unwrap();
+        assert_eq!(clock.overdue(), Some(Overdue::Loading(LOADING)));
+        assert!(loading_message(LOADING).contains("60 s"));
     }
 
     /// The reference Two Sum and the five wrong variants of an adapter give the six
@@ -1971,6 +2626,170 @@ mod variants {
     #[ignore = "needs python3"]
     fn python_gives_the_six_verdicts_without_a_container() {
         adapter_variants(&Local, "python", "py", "IndexError", "SyntaxError");
+    }
+
+    /// Answers that use what LeetCode gives Python without an import (`SortedList`,
+    /// `deque`, `defaultdict`, `inf`, `gcd`, `TreeNode`), return a dict view or a generator
+    /// for a list, or define a name LeetCode also imports, are Accepted.
+    fn python_environment_like_leetcode(backend: &dyn Backend) {
+        for name in ["batteries", "math-names", "view", "generator", "shadowing"] {
+            check_file(
+                backend,
+                &format!("py-{name}"),
+                &adapter_variant("python", "py", name),
+                |v| {
+                    assert!(
+                        matches!(v, Verdict::Accepted { tests: 4, .. }),
+                        "{name}: {v:?}"
+                    )
+                },
+            );
+        }
+    }
+
+    /// The work a returned generator does while it is read counts in the time of the call:
+    /// this one sleeps 0.3 s there, so the slowest test must show at least that.
+    fn python_lazy_result_is_timed(backend: &dyn Backend) {
+        check_file(
+            backend,
+            "py-lazy",
+            &adapter_variant("python", "py", "lazy"),
+            |v| {
+                assert!(
+                    matches!(&v, Verdict::Accepted { max_ms, .. } if *max_ms >= 300.0),
+                    "{v:?}"
+                )
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_lazy_result_is_timed_in_docker() {
+        python_lazy_result_is_timed(&Docker);
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_lazy_result_is_timed_without_a_container() {
+        python_lazy_result_is_timed(&Local);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running"]
+    fn python_environment_like_leetcode_in_docker() {
+        python_environment_like_leetcode(&Docker);
+    }
+
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_environment_like_leetcode_without_a_container() {
+        python_environment_like_leetcode(&Local);
+    }
+
+    /// Whether `python3` is older than 3.10, which `match` and `pairwise` need.
+    fn python3_is_old() -> bool {
+        let out = Command::new("python3")
+            .args(["-c", "import sys; print(sys.version_info < (3, 10))"])
+            .output()
+            .expect("cannot run python3");
+        String::from_utf8_lossy(&out.stdout).trim() == "True"
+    }
+
+    /// With a `python3` older than 3.10, an answer that needs `match` or `pairwise` is told
+    /// why, with the version found. Nothing to check with a newer one: the checks of
+    /// `python_old_version_is_named` stand in for it.
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_old_interpreter_is_named_without_a_container() {
+        if !python3_is_old() {
+            println!("python3 is 3.10 or newer: nothing to report");
+            return;
+        }
+        let found = Command::new("python3")
+            .args([
+                "-c",
+                "import sys; print('.'.join(map(str, sys.version_info[:3])))",
+            ])
+            .output()
+            .unwrap();
+        let found = String::from_utf8_lossy(&found.stdout).trim().to_string();
+        check_file(
+            &Local,
+            "py-match",
+            &adapter_variant("python", "py", "match"),
+            |v| {
+                assert!(
+                    matches!(&v, Verdict::CompileError { message }
+                    if message.contains("needs Python 3.10") && message.contains(&found)),
+                    "{v:?}"
+                );
+            },
+        );
+        check_file(
+            &Local,
+            "py-pairwise",
+            &adapter_variant("python", "py", "pairwise"),
+            |v| {
+                assert!(
+                    matches!(&v, Verdict::RuntimeError { message, .. }
+                    if message.contains("needs Python 3.10") && message.contains(&found)),
+                    "{v:?}"
+                );
+            },
+        );
+    }
+
+    /// The message of an old interpreter, whatever `python3` is here: the harness is run
+    /// with `sys.version_info` set to 3.9.6 on the errors a 3.9 gives for those answers.
+    #[test]
+    #[ignore = "needs python3"]
+    fn python_old_version_is_named() {
+        let base = std::env::temp_dir().join(format!("whlah-py-old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("runtime.py"), crate::python::RUNTIME).unwrap();
+        let script = r#"
+import sys
+sys.version_info = (3, 9, 6, "final", 0)
+namespace = {"__file__": sys.argv[1] + "/runtime.py", "__name__": "runtime"}
+exec(compile(open(sys.argv[1] + "/runtime.py").read(), "runtime.py", "exec"), namespace)
+hint = namespace["whlah_version_hint"]
+match_file = sys.argv[2]
+print(hint(SyntaxError("invalid syntax"), match_file), end="")
+print(hint(NameError("name 'pairwise' is not defined"), match_file), end="")
+print(hint(AttributeError("module 'itertools' has no attribute 'batched'"), match_file), end="")
+print("--")
+print(hint(NameError("name 'nothing' is not defined"), match_file), end="")
+print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
+"#;
+        let out = Command::new("python3")
+            .args(["-I", "-c", script])
+            .arg(&base)
+            .arg(adapter_variant("python", "py", "match"))
+            .arg(adapter_variant("python", "py", "wrong"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let _ = fs::remove_dir_all(&base);
+        let (said, silent) = text.split_once("--\n").unwrap_or_else(|| {
+            panic!("{text}{}", String::from_utf8_lossy(&out.stderr));
+        });
+        assert!(
+            said.contains(
+                "needs Python 3.10 or newer (a `match` statement), but python3 here is 3.9.6"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("needs Python 3.10 or newer (`pairwise`)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("needs Python 3.12 or newer (`batched`)"),
+            "{said}"
+        );
+        assert_eq!(silent, "", "a plain mistake gets no version hint");
     }
 
     #[test]
@@ -2125,8 +2944,8 @@ mod variants {
     ];
 
     /// On the large tests, the fast Python answers of `adapters/python/large/` are accepted
-    /// and the slow ones (O(n^3) for 3, 53 and 84, O(n^2) for 128, O(nk) for 239) get Time
-    /// Limit Exceeded within the calibrated limits.
+    /// and the slow ones (O(n^3) for 3, 53 and 84, O(n^2) for 121 and 128, O(nk) for 239) get
+    /// Time Limit Exceeded within the calibrated limits.
     fn python_large_inputs_judged(backend: &dyn Backend, tag: &str) {
         let real = home::home().unwrap().join("data");
         let base = std::env::temp_dir().join(format!("whlah-large-{}-{tag}", std::process::id()));
@@ -2136,7 +2955,7 @@ mod variants {
         std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
         let index = index::load(&real).unwrap();
         let python = language::by_id("python").unwrap();
-        for n in [3, 53, 84, 128, 239] {
+        for n in [3, 53, 84, 121, 128, 239] {
             let entry = index.problems.iter().find(|e| e.id == n).unwrap();
             let folder = real.join("problems").join(&entry.folder);
             assert!(folder.join(LARGE_FILE).is_file(), "{n} has no large tests");
@@ -2163,6 +2982,50 @@ mod variants {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// On the large tests, the quadratic C++ answers of `adapters/cpp/large/` (O(nk) for 239)
+    /// get Time Limit Exceeded: the limits leave room for a slow language, not for a slow idea.
+    fn cpp_quadratic_large_inputs_judged(backend: &dyn Backend, tag: &str, problems: &[u32]) {
+        let real = home::home().unwrap().join("data");
+        let base =
+            std::env::temp_dir().join(format!("whlah-quadratic-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let index = index::load(&real).unwrap();
+        let cpp = language::by_id("cpp").unwrap();
+        for &n in problems {
+            let entry = index.problems.iter().find(|e| e.id == n).unwrap();
+            let folder = real.join("problems").join(&entry.folder);
+            assert!(folder.join(LARGE_FILE).is_file(), "{n} has no large tests");
+            let _ = fs::remove_dir_all(&user);
+            fs::create_dir_all(&user).unwrap();
+            let answer = root().join(format!("adapters/cpp/large/{n:04}-quadratic.cpp"));
+            fs::copy(&answer, user.join(cpp.file_name(&entry.folder))).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            println!("{n} quadratic: {}", render(&verdict));
+            assert!(
+                matches!(verdict, Verdict::TimeLimit { .. }),
+                "{n}: {verdict:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_in_docker() {
+        cpp_quadratic_large_inputs_judged(&Docker, "docker", &[53, 84, 121, 239]);
+    }
+
+    #[test]
+    #[ignore = "needs c++ and the data built by `whlah fetch`"]
+    fn cpp_references_from_the_catalogue_quadratic_on_large_inputs_without_a_container() {
+        // Not 121 and 239: clang vectorizes their loops and a fast machine ends them in 0.3 to
+        // 0.7 s, under the limit of 1 s. `--local` limits are approximate.
+        cpp_quadratic_large_inputs_judged(&Local, "local", &[53, 84]);
+    }
+
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_on_large_inputs_in_docker() {
@@ -2175,6 +3038,358 @@ mod variants {
         python_large_inputs_judged(&Local, "local");
     }
 
+    /// The doocs Python solution of problem `n`, from the doocs pages `whlah fetch` keeps,
+    /// with the imports LeetCode gives it.
+    fn doocs_python(n: u32) -> String {
+        let page = home::home().unwrap().join(format!("cache/doocs/{n}.md"));
+        let page = fs::read_to_string(&page).unwrap_or_else(|e| panic!("{}: {e}", page.display()));
+        let start = page.find("```python\n").expect("no Python solution") + "```python\n".len();
+        let end = start + page[start..].find("```").unwrap();
+        format!(
+            "from collections import Counter\nfrom itertools import accumulate\n\
+             from typing import List\n\n{}",
+            &page[start..end]
+        )
+    }
+
+    /// On 3317, 1655 and 2528, whose doocs solutions allocate a lot, the harness times the
+    /// worst test within 1.5 times of the same calls made by `adapters/python/timing/plain.py`
+    /// in the same place (`plain` runs it with the given arguments and returns its output).
+    fn python_timed_like_a_plain_call(
+        backend: &dyn Backend,
+        tag: &str,
+        plain: &dyn Fn(&Path, &Path, &[&str]) -> String,
+    ) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-timing-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let index = index::load(&real).unwrap();
+        let python = language::by_id("python").unwrap();
+        for (n, method) in [
+            (3317, "numberOfWays"),
+            (1655, "canDistribute"),
+            (2528, "maxPower"),
+        ] {
+            let entry = index.problems.iter().find(|e| e.id == n).unwrap();
+            let folder = real.join("problems").join(&entry.folder);
+            let file = python.file_name(&entry.folder);
+            fs::write(user.join(&file), doocs_python(n)).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            let Verdict::Accepted { max_ms, .. } = verdict else {
+                panic!("{n}: {verdict:?}")
+            };
+            let mut files = vec!["tests.json"];
+            if folder.join(LARGE_FILE).is_file() {
+                files.push(LARGE_FILE);
+            }
+            let mut args = vec![file.as_str(), method];
+            args.extend(files);
+            let ns: u64 = plain(&user.join(&file), &folder, &args)
+                .trim()
+                .parse()
+                .unwrap();
+            let plain_ms = ns as f64 / 1e6;
+            println!("{n}: {max_ms:.1} ms in the harness, {plain_ms:.1} ms without it");
+            assert!(
+                max_ms <= plain_ms * 1.5,
+                "{n}: {max_ms:.1} ms in the harness, {plain_ms:.1} ms without it"
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_timed_like_a_plain_call_in_docker() {
+        let python = language::by_id("python").unwrap();
+        let image = crate::docker::image_tag_of(python, python.adapter().unwrap());
+        python_timed_like_a_plain_call(&Docker, "docker", &|answer, folder, args| {
+            let timing = root().join("adapters/python/timing");
+            let mounts = [
+                (answer.parent().unwrap(), "/work/user"),
+                (folder, "/work/problem"),
+                (timing.as_path(), "/work/timing"),
+            ];
+            let mut cmd = Command::new("docker");
+            // The same CPU share as a judged run.
+            cmd.args(["run", "--rm", "--network", "none", "--cpus", "1"]);
+            for (host, inside) in mounts {
+                cmd.args(["-v", &format!("{}:{inside}:ro", host.display())]);
+            }
+            cmd.args(["-w", "/work/problem", &image, "python3", "-I", "-B"]);
+            cmd.arg("/work/timing/plain.py");
+            cmd.arg(format!("/work/user/{}", args[0]));
+            cmd.args(&args[1..]);
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        });
+    }
+
+    #[test]
+    #[ignore = "needs python3 and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_timed_like_a_plain_call_without_a_container() {
+        python_timed_like_a_plain_call(&Local, "local", &|answer, folder, args| {
+            let out = Command::new("python3")
+                .args(["-I", "-B"])
+                .arg(root().join("adapters/python/timing/plain.py"))
+                .arg(answer)
+                .args(&args[1..])
+                .current_dir(folder)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        });
+    }
+
+    /// How many problems `largest_tests_load` runs, those with the largest tests first.
+    const LARGEST: usize = 8;
+
+    /// A backend that runs the program of another one over every test, whatever its results,
+    /// and keeps that run; only its first result is judged.
+    struct Whole<'a>(&'a dyn Backend, std::cell::RefCell<Option<Run>>);
+    impl Backend for Whole<'_> {
+        fn prepare(&self) -> Result<(), String> {
+            self.0.prepare()
+        }
+        fn prepare_for(&self, language: &Language) -> Result<(), String> {
+            self.0.prepare_for(language)
+        }
+        fn compile(&self, build: &Path, timeout: Duration) -> Result<Compiled, String> {
+            self.0.compile(build, timeout)
+        }
+        fn run(&self, build: &Path, limits: Limits, _: Decided) -> Result<Run, String> {
+            let run = self.0.run(build, limits, &|_, _| false)?;
+            let lines = run.lines.iter().take(1).cloned().collect();
+            *self.1.borrow_mut() = Some(run);
+            Ok(Run {
+                lines,
+                end: End::Finished,
+            })
+        }
+    }
+
+    /// The starter of `problem` made to return an empty value at once, so that every test is
+    /// read and none takes the answer any time or memory.
+    fn empty_answer(language: &Language, problem: &Problem) -> String {
+        let starter = (language.adapter().unwrap().starter)(problem).unwrap();
+        let problem::Signature::Function { returns, .. } = &problem.signature else {
+            return starter;
+        };
+        let [haskell, ocaml] = match returns.as_str() {
+            "int" => ["0", "0"],
+            "float" => ["0", "0."],
+            "bool" => ["False", "false"],
+            "string" => ["\"\"", "\"\""],
+            "TreeNode" => ["Nil", "Leaf"],
+            "ListNode" => ["[]", "Nil"],
+            _ => ["[]", "[||]"],
+        };
+        match language.id {
+            "cpp" if returns != "void" => starter.replace("        \n", "        return {};\n"),
+            "rust" => starter.replace("todo!()", "Default::default()"),
+            "haskell" => starter.replace("error \"not implemented\"", haskell),
+            "ocaml" => starter.replace("failwith \"not implemented\"", ocaml),
+            _ => starter,
+        }
+    }
+
+    /// The problems with the largest tests get past loading: an answer that returns at once
+    /// gives a result for every test, within the time and the memory of the problem.
+    fn largest_tests_load(backend: &dyn Backend, id: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!(
+            "whlah-largest-{}-{id}-{}",
+            std::process::id(),
+            BUILD_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let language = language::by_id(id).unwrap();
+        // The end of a gzip file holds the size of what it unpacks to.
+        let size = |entry: &index::Entry| {
+            let folder = real.join("problems").join(&entry.folder);
+            let large = fs::read(folder.join(LARGE_FILE)).unwrap_or_default();
+            large
+                .last_chunk::<4>()
+                .map_or(0, |end| u32::from_le_bytes(*end))
+        };
+        let mut problems = index::load(&real).unwrap().problems;
+        problems.sort_by_cached_key(|entry| std::cmp::Reverse(size(entry)));
+        let mut stopped = Vec::new();
+        for entry in &problems[..LARGEST] {
+            let folder = real.join("problems").join(&entry.folder);
+            let problem = problem::load(&folder).unwrap();
+            let _ = fs::remove_dir_all(&user);
+            fs::create_dir_all(&user).unwrap();
+            fs::write(
+                user.join(language.file_name(&entry.folder)),
+                empty_answer(language, &problem),
+            )
+            .unwrap();
+            let whole = Whole(backend, Default::default());
+            let verdict = test_with(&whole, &home, &user, entry.id, Some(language)).unwrap();
+            let Some(run) = whole.1.take() else {
+                panic!("{}: {}", entry.id, render(&verdict))
+            };
+            let tests = load_tests(&folder, false).unwrap()["tests"]
+                .as_array()
+                .unwrap()
+                .len();
+            println!(
+                "{id} {}: {} of {tests} tests, {:?}",
+                entry.id,
+                run.lines.len(),
+                run.end
+            );
+            if run.end != End::Finished || run.lines.len() != tests {
+                stopped.push(entry.id);
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+        assert!(stopped.is_empty(), "{id}: stopped on {stopped:?}");
+    }
+
+    macro_rules! largest_tests {
+        ($($id:literal, $docker:ident, $local:ident);* $(;)?) => {$(
+            #[test]
+            #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+            fn $docker() {
+                largest_tests_load(&Docker, $id);
+            }
+
+            #[test]
+            #[ignore = "needs the toolchain of the language and the data built by `whlah fetch`"]
+            fn $local() {
+                largest_tests_load(&Local, $id);
+            }
+        )*};
+    }
+
+    largest_tests! {
+        "odin", odin_largest_of_the_sampled_catalogue_load_in_docker,
+            odin_largest_of_the_sampled_catalogue_load_without_a_container;
+        "python", python_largest_of_the_sampled_catalogue_load_in_docker,
+            python_largest_of_the_sampled_catalogue_load_without_a_container;
+        "rust", rust_largest_of_the_sampled_catalogue_load_in_docker,
+            rust_largest_of_the_sampled_catalogue_load_without_a_container;
+        "cpp", cpp_largest_of_the_sampled_catalogue_load_in_docker,
+            cpp_largest_of_the_sampled_catalogue_load_without_a_container;
+        "haskell", haskell_largest_of_the_sampled_catalogue_load_in_docker,
+            haskell_largest_of_the_sampled_catalogue_load_without_a_container;
+        "ocaml", ocaml_largest_of_the_sampled_catalogue_load_in_docker,
+            ocaml_largest_of_the_sampled_catalogue_load_without_a_container;
+    }
+
+    /// Size of the sample of `doocs_sample_judged` and the most of it that may be refused (1 %).
+    const SAMPLE_SIZE: usize = 400;
+    const SAMPLE_REFUSED_AT_MOST: usize = 4;
+
+    /// The problems of the sample that the judge refuses, with the reason; the test fails when
+    /// another one is refused, so that a new refusal is looked at and written down here.
+    const SAMPLE_REFUSALS: [(u32, &str); 1] = [(
+        432,
+        "several answers are valid: `getMinKey` may return any key of the lowest count, but \
+         design problems are compared exactly and the dataset expects one of them",
+    )];
+
+    /// A fixed random sample of `SAMPLE_SIZE` problems among those `whlah fetch` keeps a doocs
+    /// Python solution for (some pages, of premium or recent problems, have an empty Python
+    /// block): a shuffle seeded with a constant, so every run judges the same ones.
+    fn doocs_sample(ids: &[u32]) -> Vec<u32> {
+        let cache = home::home().unwrap().join("cache/doocs");
+        let mut ids: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|n| {
+                fs::read_to_string(cache.join(format!("{n}.md"))).is_ok_and(|page| {
+                    page.split_once("```python\n")
+                        .and_then(|(_, rest)| rest.split_once("```"))
+                        .is_some_and(|(code, _)| !code.trim().is_empty())
+                })
+            })
+            .collect();
+        ids.sort_unstable();
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        for i in (1..ids.len()).rev() {
+            // xorshift64*: deterministic and the same on every platform.
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let j = (state.wrapping_mul(0x2545_F491_4F6C_DD1D) % (i as u64 + 1)) as usize;
+            ids.swap(i, j);
+        }
+        ids.truncate(SAMPLE_SIZE);
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The first doocs Python solution of each problem of the sample goes through the whole
+    /// judge, large tests and calibrated limits included: a correct answer that is not the
+    /// fastest must be accepted. Problems whose checker is not built in yet are not judged, and
+    /// count as neither accepted nor refused.
+    fn doocs_sample_judged(backend: &dyn Backend, tag: &str) {
+        let real = home::home().unwrap().join("data");
+        let base = std::env::temp_dir().join(format!("whlah-sample-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (home, user) = (base.join("home"), base.join("user"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&real, home.join("data")).unwrap();
+        let index = index::load(&real).unwrap();
+        let python = language::by_id("python").unwrap();
+        let ids: Vec<u32> = index.problems.iter().map(|e| e.id).collect();
+        let sample = doocs_sample(&ids);
+        assert_eq!(sample.len(), SAMPLE_SIZE);
+        let mut refused = Vec::new();
+        for &n in &sample {
+            let entry = index.problems.iter().find(|e| e.id == n).unwrap();
+            let _ = fs::remove_dir_all(&user);
+            fs::create_dir_all(&user).unwrap();
+            fs::write(user.join(python.file_name(&entry.folder)), doocs_python(n)).unwrap();
+            let verdict = test_in(backend, &home, &user, n).unwrap();
+            println!("{n}: {}", render(&verdict));
+            if !matches!(
+                verdict,
+                Verdict::Accepted { .. } | Verdict::NotJudged { .. }
+            ) {
+                refused.push((n, verdict));
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+        for (n, verdict) in &refused {
+            println!("refused {n}: {verdict:?}");
+        }
+        let unexplained: Vec<u32> = refused
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !SAMPLE_REFUSALS.iter().any(|(known, _)| known == n))
+            .collect();
+        assert!(
+            refused.len() <= SAMPLE_REFUSED_AT_MOST && unexplained.is_empty(),
+            "{} of {SAMPLE_SIZE} refused, not in SAMPLE_REFUSALS: {unexplained:?}",
+            refused.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the data built by `whlah fetch`"]
+    fn python_references_from_the_catalogue_doocs_sample_in_docker() {
+        doocs_sample_judged(&Docker, "docker");
+    }
     #[test]
     #[ignore = "needs Docker running and the data built by `whlah fetch`"]
     fn python_references_from_the_catalogue_in_docker() {
@@ -2376,16 +3591,21 @@ mod variants {
         fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
             Ok(Compiled::Ok)
         }
-        fn run(&self, build: &Path, _: Limits) -> Result<Run, String> {
-            let tests: Value =
-                serde_json::from_str(&fs::read_to_string(build.join("tests.json")).unwrap())
-                    .unwrap();
-            let lines = tests["tests"]
-                .as_array()
-                .unwrap()
+        fn run(&self, build: &Path, _: Limits, _: Decided) -> Result<Run, String> {
+            let read = |path: PathBuf| -> Vec<Value> {
+                let tests: Value =
+                    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+                tests["tests"].as_array().unwrap().clone()
+            };
+            // The harness gets the inputs alone: the outputs are in the data.
+            let home = build.parent().unwrap().parent().unwrap();
+            let known = read(home.join("data/problems/0001-two-sum/tests.json"));
+            let lines = read(build.join("tests.json"))
                 .iter()
                 .map(|t| {
-                    serde_json::json!({"output": t["output"], "ns": 1000, "kb": 2048}).to_string()
+                    let case = known.iter().find(|k| k["input"] == t["input"]).unwrap();
+                    serde_json::json!({"output": case["output"], "ns": 1000, "kb": 2048})
+                        .to_string()
                 })
                 .collect();
             Ok(Run {
@@ -2412,6 +3632,82 @@ mod variants {
         let all = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
         assert!(matches!(all.verdict, Verdict::Accepted { tests: 4, .. }));
         assert!(home.join("history/1/runs.jsonl").is_file());
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// A backend that runs `during` once the answer is built, to touch the user's file.
+    struct Meanwhile<F: Fn()>(F);
+    impl<F: Fn()> Backend for Meanwhile<F> {
+        fn prepare(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn compile(&self, _: &Path, _: Duration) -> Result<Compiled, String> {
+            (self.0)();
+            Ok(Compiled::Ok)
+        }
+        fn run(&self, build: &Path, limits: Limits, decided: Decided) -> Result<Run, String> {
+            Echo.run(build, limits, decided)
+        }
+    }
+
+    #[test]
+    fn the_judged_bytes_are_kept_when_the_file_is_edited_then_deleted_during_the_run() {
+        let (home, user) = setup("edited", &adapter_variant("python", "py", "accepted"));
+        let path = user.join("0001-two-sum.py");
+        let judged = fs::read(&path).unwrap();
+        let backend = Meanwhile(|| {
+            fs::write(&path, "edited\n").unwrap();
+            fs::remove_file(&path).unwrap();
+        });
+        let tested = test_answer(&backend, &home, &user, 1, None, false).unwrap();
+        assert_eq!(tested.warning, None);
+        assert_eq!(
+            fs::read(home.join("solutions/python/0001-two-sum.py")).unwrap(),
+            judged
+        );
+        let copies: Vec<_> = fs::read_dir(home.join("history/1"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "py"))
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(fs::read(copies[0].path()).unwrap(), judged);
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_written_still_gives_the_verdict_and_a_warning() {
+        let (home, user) = setup(
+            "history-blocked",
+            &adapter_variant("python", "py", "accepted"),
+        );
+        // A file where the history folder should be.
+        fs::write(home.join("history"), "in the way").unwrap();
+        let tested = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
+        assert!(matches!(tested.verdict, Verdict::Accepted { .. }));
+        assert!(tested.warning.is_some_and(|w| w.contains("history")));
+        let _ = fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_answer_is_saved_twice_without_copying_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, user) = setup("mode-444", &adapter_variant("python", "py", "accepted"));
+        let path = user.join("0001-two-sum.py");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let saved = home.join("solutions/python/0001-two-sum.py");
+        for _ in 0..2 {
+            let tested = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
+            assert_eq!(tested.warning, None);
+        }
+        let mode = fs::metadata(&saved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o200, 0o200, "the save is read-only: {mode:o}");
+        assert_eq!(fs::read(&saved).unwrap(), fs::read(&path).unwrap());
+        // An old read-only save is replaced too.
+        fs::set_permissions(&saved, fs::Permissions::from_mode(0o444)).unwrap();
+        let tested = test_answer(&Echo, &home, &user, 1, None, false).unwrap();
+        assert_eq!(tested.warning, None);
         let _ = fs::remove_dir_all(home.parent().unwrap());
     }
 
@@ -2545,6 +3841,9 @@ mod variants {
         float: fn(&str) -> String,
         /// Source of an answer returning text with a byte or character that is not valid UTF-8.
         text: fn() -> String,
+        /// Source of an answer that fills 300 MB: over the limit of 256 MB, but not enough for
+        /// the program to be killed, so only the harness's own measure tells.
+        hoards: &'static str,
     }
 
     const PYTHON: Lang = Lang {
@@ -2563,6 +3862,7 @@ mod variants {
         text: || {
             "class Solution:\n    def twoSum(self, nums, target) -> str:\n        return 'a\\ud800'\n".into()
         },
+        hoards: "class Solution:\n    def twoSum(self, nums, target):\n        hoard = b'x' * (300 << 20)\n        return [len(hoard) & 0, 1]\n",
     };
 
     const RUST: Lang = Lang {
@@ -2581,6 +3881,7 @@ mod variants {
         text: || {
             "impl Solution {\n    pub fn two_sum(_nums: Vec<i64>, _target: i64) -> String {\n        unsafe { String::from_utf8_unchecked(vec![0x61, 0xff]) }\n    }\n}\n".into()
         },
+        hoards: "impl Solution {\n    pub fn two_sum(_nums: Vec<i64>, _target: i64) -> Vec<i64> {\n        let hoard = std::hint::black_box(vec![1u8; 300 << 20]);\n        vec![hoard[0] as i64 - 1, 1]\n    }\n}\n",
     };
 
     const CPP: Lang = Lang {
@@ -2599,6 +3900,7 @@ mod variants {
         text: || {
             "class Solution {\npublic:\n    string twoSum(vector<long long>& nums, long long target) {\n        return std::string(\"a\") + char(0xff);\n    }\n};\n".into()
         },
+        hoards: "class Solution {\npublic:\n    vector<long long> twoSum(vector<long long>& nums, long long target) {\n        vector<char> hoard(size_t(300) << 20, 1);\n        volatile char first = hoard[0];\n        return {first - 1, 1};\n    }\n};\n",
     };
 
     const HASKELL: Lang = Lang {
@@ -2620,6 +3922,7 @@ mod variants {
             "module Solution where\n\ntwoSum :: [Int] -> Int -> String\ntwoSum _ _ = \"a\\55296\"\n"
                 .into()
         },
+        hoards: "module Solution where\n\nimport Data.Array.ST (newArray, runSTUArray)\nimport Data.Array.Unboxed ((!))\n\ntwoSum :: [Int] -> Int -> [Int]\ntwoSum _ target = [hoard ! 5 - target, 1]\n  where\n    hoard = runSTUArray (newArray (0, 300 * 2 ^ 17) target)\n",
     };
 
     const OCAML: Lang = Lang {
@@ -2636,6 +3939,7 @@ mod variants {
             format!("let two_sum (_nums : int array) (_target : int) : float = {value}\n")
         },
         text: || "let two_sum (_nums : int array) (_target : int) : string = \"a\\xff\"\n".into(),
+        hoards: "let two_sum (_nums : int array) (_target : int) : int array =\n  let hoard = Array.make (300 lsl 17) 1 in\n  [| hoard.(5) - 1; 1 |]\n",
     };
 
     const ODIN: Lang = Lang {
@@ -2654,6 +3958,7 @@ mod variants {
         text: || {
             "package solution\n\ntwo_sum :: proc(nums: []int, target: int) -> string {\n\treturn \"a\\xff\"\n}\n".into()
         },
+        hoards: "package solution\n\ntwo_sum :: proc(nums: []int, target: int) -> []int {\n\thoard := make([]u8, 300 << 20)\n\tfor i := 0; i < len(hoard); i += 4096 {\n\t\thoard[i] = 1\n\t}\n\tanswer := make([]int, 2)\n\tanswer[0], answer[1] = int(hoard[0]) - 1, 1\n\treturn answer\n}\n",
     };
 
     /// Writes `source` as an answer file of `lang` in a folder of its own.
@@ -2676,7 +3981,8 @@ mod variants {
 
     /// Every code an answer may choose that Docker, a shell or the harness also uses is the
     /// answer's own Runtime Error, with the attempt recorded; NaN, infinity and text that is
-    /// not valid UTF-8 are a Wrong Answer showing what was returned.
+    /// not valid UTF-8 are a Wrong Answer showing what was returned; memory over the limit is a
+    /// Memory Limit even when the program is not killed for it.
     fn endings(backend: &dyn Backend, lang: &Lang) {
         let ext = lang.ext;
         for code in [111, 125, 126, 127] {
@@ -2706,6 +4012,29 @@ mod variants {
             );
             let _ = fs::remove_dir_all(file.parent().unwrap());
         }
+        let problem = problem::load(&root().join("schema/examples/0001-two-sum")).unwrap();
+        let language = language::of_file(Path::new(&format!("answer.{ext}"))).unwrap();
+        let starter = (language.adapter().unwrap().starter)(&problem).unwrap();
+        let file = answer_file(&format!("{ext}-starter"), lang, &starter);
+        check_file(backend, &format!("{ext}-starter"), &file, |v| {
+            assert!(
+                matches!(
+                    &v,
+                    Verdict::RuntimeError { .. } | Verdict::WrongAnswer { .. }
+                ),
+                "untouched starter: {v:?}"
+            )
+        });
+        let _ = fs::remove_dir_all(file.parent().unwrap());
+        // The answer is right (the first test expects [0, 1]), so only its memory is wrong.
+        let file = answer_file(&format!("{ext}-hoards"), lang, lang.hoards);
+        check_file(backend, &format!("{ext}-hoards"), &file, |v| {
+            assert!(
+                matches!(&v, Verdict::MemoryLimit { test: 1, .. }),
+                "300 MB: {v:?}"
+            )
+        });
+        let _ = fs::remove_dir_all(file.parent().unwrap());
         let file = answer_file(&format!("{ext}-text"), lang, &(lang.text)());
         check_changed(
             backend,

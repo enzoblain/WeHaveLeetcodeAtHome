@@ -338,11 +338,12 @@ fn main() -> ExitCode {
             return match index::resolve(&problem)
                 .and_then(|n| runner::run(n, local, language.chosen(), examples, json))
             {
-                Ok(true) => ExitCode::SUCCESS,
+                Ok(0) => ExitCode::SUCCESS,
                 // A verdict other than Accepted is not an error of whlah, but scripts can tell.
-                Ok(false) => ExitCode::FAILURE,
+                // 3: the verdict was printed but could not be recorded.
+                Ok(code) => ExitCode::from(code),
                 Err(message) => {
-                    eprintln!("{}", style::error_line(&message));
+                    output::warn(&style::error_line(&message));
                     ExitCode::from(2)
                 }
             };
@@ -406,7 +407,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("{}", style::error_line(&message));
+            output::warn(&style::error_line(&message));
             ExitCode::from(2)
         }
     }

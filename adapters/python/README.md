@@ -37,12 +37,19 @@ When the signature uses them, the starter defines `ListNode(val=0, next=None)` a
 - **Run**: `python3 -I -B whlah_main.py <tests.json>` prints one JSON line per test, as the Odin harness does:
 
 ```json
-{"test":0,"output":[0,1],"ns":1200,"kb":3}
+{"test":0,"output":[0,1],"ns":1200,"kb":9856}
 ```
 
-`ns` is the time of the call alone (`time.perf_counter_ns`), inputs being built before. `kb` is the peak of the memory the answer allocated during that test, from `tracemalloc`: the peak is reset before each test and what was alive before (inputs, leaks of earlier tests) is subtracted, so tests do not add up; it is measured in Docker and with `--local` alike. `tracemalloc` slows allocation-heavy answers a little; the limits still apply to the measured time. The Docker memory limit is still the one that gives Memory Limit Exceeded.
+`ns` is the time of the call alone (`time.perf_counter_ns`), inputs being built before. `kb` is how far the resident size of the process rose during the call above what it was once the inputs were ready, so the interpreter, the tests and the inputs are left out: on Linux from the peak of `/proc/self/status`, reset before each call; on macOS, which cannot reset it, from `ru_maxrss` when the call raised it, else from the size after the call. It is measured in Docker and with `--local` alike, and the history keeps the largest. Nothing traces the answer while it is timed: `tracemalloc`, used before, slowed allocation-heavy answers up to 14 times, while the limits are calibrated on untraced runs. A `kb` above the problem's limit is a Memory Limit Exceeded; the Docker memory limit (or the sampled resident size with `--local`), 160 MB higher, stops an answer that takes far more. The tests file is the one `whlah test` writes, with one test per line: they are read one at a time, and the line `whlah-loaded` comes before each call, once its inputs are ready, to start the CLI's clock (see [What a test is charged for](../../docs/architecture.md#what-a-test-is-charged-for)).
 
 Whatever the answer prints goes to stderr (file descriptor 1 is pointed there before the answer is imported; the results keep a copy of the real standard output), so it never mixes with the results; the CLI shows it only with a Runtime Error. An exception in the answer stops the program with status 1 and its traceback, cut to the answer's own frames; a malformed tests file or an unknown operation exits with status 111 after a last stderr line `whlah-harness-failure` (the CLI reads both as a harness failure; an answer that exits by itself with 111 or any other status gets a Runtime Error with that status). A float that is NaN or infinite is written as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, and text that is not valid UTF-8 has U+FFFD in place of its bad bytes: neither can equal an expected output, so both are a Wrong Answer showing what came back. The answer runs in a thread with a 512 MB stack and a recursion limit of 1,000,000, so recursive answers on deep lists and trees work.
+
+## As on LeetCode
+
+- **`sortedcontainers`**: a pinned copy of 2.4.0 (Apache 2.0, license kept) is in `vendor/`; the CLI writes it under `whlah_site/` next to the harness, which adds that folder to `sys.path` after the standard library. It works in Docker and with `--local` alike, and nothing is installed on the user's machine or in the image.
+- **Names without an import**: before the answer runs, its module already holds what LeetCode imports: `from typing/math/random/operator/string/collections/itertools/functools/heapq/bisect/sortedcontainers import *` (a built-in such as `pow` stays the built-in), the `ListNode` and `TreeNode` classes, and the modules `math`, `re`, `string`, `random`, `operator`, `copy`, `array` themselves. They are bound before the answer is imported, so anything the answer defines or imports replaces them; `Solution` and design classes the answer does not define are reported missing even if a ready-made name matches.
+- **Results read as lists**: a result of type `list<T>` may be a list, a tuple, a dict view (`d.values()`, `d.keys()`), a generator, a `range`, a `deque`, a `SortedList`... any ordered iterable, as the pipeline reads them. Text, mappings and sets are not (no order), and an iterable of more than 10 million items is an error. The result is expanded inside the timed call, so the work a generator does while it is read counts in `ns` and `kb` (`variants/lazy.py`, `python_lazy_result_is_timed_*`).
+- **Old `python3`**: when the answer fails with a syntax or name only a later Python has (`match`, `except*`, `type` alias; `pairwise`, `batched`...), the error ends with `whlah: this answer needs Python 3.10 or newer (...), but python3 here is 3.9.6: use Docker or a newer python3`.
 
 ## Running in Docker
 
@@ -50,10 +57,12 @@ The image is described by `Dockerfile`: the official `python:3.13-slim-bookworm`
 
 ## Tests
 
-`reference/` holds answers to 1 (Two Sum), 21 (lists), 88 (in place), 104 (trees), 146 (LRU Cache) and 2847 (integers above 2^53). `variants/` holds the wrong Two Sum answers (`wrong`, `slow`, `hungry`, `crashing`, `broken`), `printing.py` (prints, still Accepted) and `lru-fifo.py` (Wrong Answer on 146). They are never shown to users.
+`reference/` holds answers to 1 (Two Sum), 21 (lists), 88 (in place), 104 (trees), 146 (LRU Cache) and 2847 (integers above 2^53). `variants/` holds the wrong Two Sum answers (`wrong`, `slow`, `hungry`, `crashing`, `broken`), `printing.py` (prints, still Accepted) and `lru-fifo.py` (Wrong Answer on 146). They are never shown to users. `timing/plain.py` times an answer's calls without the harness, for the test below.
 
 ```
 cargo test python -- --ignored   # in cli/: needs python3, Docker running and the data built by `whlah fetch`
 ```
 
-`python_gives_the_six_verdicts_in_docker` and `..._without_a_container` judge the variants; `python_references_from_the_catalogue_*` open 1 and 146 with `--py` and judge the references against the calibrated limits; `sampled_catalogue_starters_compile` runs the compile step on the starters of 150+ problems of the catalogue (lists, trees, design and every in-place problem included). The `python` CI job runs them all but the two that need data.
+`variants/` also holds `batteries.py` (no import at all), `view.py`, `generator.py`, `shadowing.py` (all Accepted: `python_environment_like_leetcode_*`) and `match.py`, `pairwise.py`, which need Python 3.10 (`python_old_interpreter_is_named_*` runs them when `python3` is older; `python_old_version_is_named` fakes `sys.version_info` for any `python3`).
+
+`python_gives_the_six_verdicts_in_docker` and `..._without_a_container` judge the variants; `python_references_from_the_catalogue_*` open 1 and 146 with `--py` and judge the references against the calibrated limits; `sampled_catalogue_starters_compile` runs the compile step on the starters of 150+ problems of the catalogue (lists, trees, design and every in-place problem included). `python_references_from_the_catalogue_timed_like_a_plain_call_*` judge the doocs solutions of 3317, 1655 and 2528 (from the doocs pages `whlah fetch` keeps) and check the harness times their worst test within 1.5 times of `timing/plain.py` in the same place. The `python` CI job runs them all but the ones that need data.

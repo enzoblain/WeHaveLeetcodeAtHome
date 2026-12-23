@@ -60,7 +60,7 @@ jobs:
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           cd "$RUNNER_TEMP"
-          curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          curl -sSfLO --retry 5 --retry-all-errors "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
           echo "$GITLEAKS_SHA256  $archive" | sha256sum --check --strict
           tar -xzf "$archive" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
@@ -160,6 +160,18 @@ jobs:
           echo "ocaml=$([ -f adapters/ocaml/harness/whlah_runtime.ml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "haskell=$([ -f adapters/haskell/harness/WhlahRuntime.hs ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "nvim=$([ -f editors/nvim/plugin/whlah.lua ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  # Known vulnerabilities in the Rust dependencies (RustSec advisory database).
+  # Runs on every pull request, not only when cli/ changes: a new advisory can
+  # hit an unchanged Cargo.lock. cargo-audit exits non-zero on a vulnerability.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --file cli/Cargo.lock
 
   # Rust with cargo.
   cli:
@@ -286,7 +298,7 @@ jobs:
         run: |
           archive="odin-linux-amd64-${ODIN_VERSION}.tar.gz"
           cd "$RUNNER_TEMP"
-          curl -sSfLO "https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/$archive"
+          curl -sSfLO --retry 5 --retry-all-errors "https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/$archive"
           echo "$ODIN_SHA256  $archive" | sha256sum --check --strict
           mkdir odin
           tar -xzf "$archive" -C odin --strip-components=1
@@ -425,7 +437,7 @@ jobs:
   # a runner is neither failed nor cancelled but `abandoned`.
   ci:
     if: always()
-    needs: [pr-title, secrets, changes, cli, cli-macos, pipeline, pipeline-macos, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
+    needs: [pr-title, secrets, changes, audit, cli, cli-macos, pipeline, pipeline-macos, schema, odin, python, rust, cpp, ocaml, haskell, nvim]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job passed or was skipped

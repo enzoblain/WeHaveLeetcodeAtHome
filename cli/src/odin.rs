@@ -407,7 +407,7 @@ fn test_body(signature: &Signature) -> Result<String, String> {
             out.push_str("\t\twhlah_input: json.Object = whlah_input_of(whlah_test)\n");
             out.push_str(&decode_params(params, true, "\t\t")?);
             let call = format!("{}({})", identifier(name), call_args(None, params.len()));
-            out.push_str("\t\twhlah_start := time.now()\n");
+            out.push_str("\t\twhlah_loaded()\n\t\twhlah_start := time.now()\n");
             let shown = match mutates {
                 Some(param) => {
                     let i = params
@@ -425,7 +425,7 @@ fn test_body(signature: &Signature) -> Result<String, String> {
                     "whlah_result".to_string()
                 }
             };
-            out.push_str("\t\twhlah_elapsed := time.since(whlah_start)\n");
+            out.push_str("\t\twhlah_elapsed := whlah_finished(whlah_start)\n");
             out.push_str(&format!(
                 "\t\twhlah_emit(whlah_i, whlah_encode({shown}), whlah_elapsed)\n"
             ));
@@ -440,7 +440,7 @@ fn test_body(signature: &Signature) -> Result<String, String> {
             out.push_str("\t\twhlah_all_args := whlah_input[\"arguments\"].(json.Array)\n");
             out.push_str("\t\twhlah_outputs := make(json.Array, len(whlah_ops))\n");
             out.push_str(&format!("\t\twhlah_object: ^{class_name}\n"));
-            out.push_str("\t\twhlah_start := time.now()\n");
+            out.push_str("\t\twhlah_loaded()\n\t\twhlah_start := time.now()\n");
             out.push_str("\t\tfor whlah_op, whlah_k in whlah_ops {\n");
             out.push_str("\t\t\twhlah_args := whlah_all_args[whlah_k].(json.Array)\n");
             out.push_str("\t\t\t_ = whlah_args\n");
@@ -473,7 +473,7 @@ fn test_body(signature: &Signature) -> Result<String, String> {
             out.push_str(
                 "\t\t\tcase:\n\t\t\t\twhlah_unknown_operation(whlah_op)\n\t\t\t}\n\t\t}\n",
             );
-            out.push_str("\t\twhlah_elapsed := time.since(whlah_start)\n");
+            out.push_str("\t\twhlah_elapsed := whlah_finished(whlah_start)\n");
             out.push_str("\t\twhlah_emit(whlah_i, whlah_outputs, whlah_elapsed)\n");
         }
     }
@@ -500,12 +500,12 @@ pub fn harness(problem: &Problem) -> Result<String, String> {
     }
     let blanks = vec!["_"; vars.len()].join(", ");
     out.push_str(&format!("\t{blanks} = {}\n\n", vars.join(", ")));
-    out.push_str("\twhlah_tests := whlah_load()\n\tfor whlah_test, whlah_i in whlah_tests {\n");
-    // One heap per test: memory freed during the test is reused, everything the test allocates
-    // (the solution's leaks included) is released before the next test, and the peak memory is
-    // measured from this point.
+    out.push_str("\twhlah_load()\n\tfor whlah_i := 0; ; whlah_i += 1 {\n\t\twhlah_test, whlah_more := whlah_next()\n\t\tif !whlah_more {\n\t\t\tbreak\n\t\t}\n");
+    // One heap per test: memory freed during the test is reused, what the test allocates (the
+    // solution's leaks included) is released before the next test unless a global still reaches
+    // it, and the peak memory is measured from this point.
     out.push_str(
-        "\t\twhlah_arena: Whlah_Arena\n\t\twhlah_begin_test(&whlah_arena)\n\t\tdefer whlah_end_test(&whlah_arena)\n\t\tcontext.allocator = whlah_arena_allocator(&whlah_arena)\n",
+        "\t\twhlah_arena := whlah_begin_test()\n\t\tdefer whlah_end_test(whlah_arena)\n\t\tcontext.allocator = whlah_arena_allocator(whlah_arena)\n",
     );
     out.push_str(&test_body(&problem.signature)?);
     out.push_str("\t}\n}\n");
@@ -685,8 +685,15 @@ mod tests {
             String::from_utf8_lossy(&compiled.stdout),
             String::from_utf8_lossy(&compiled.stderr)
         );
+        let tests = std::fs::read_to_string(examples.join("tests.json")).unwrap();
+        let tests: serde_json::Value = serde_json::from_str(&tests).unwrap();
+        std::fs::write(
+            build.join("tests.json"),
+            crate::runner::tests_file(&tests).unwrap(),
+        )
+        .unwrap();
         let run = Command::new(&binary)
-            .arg(examples.join("tests.json"))
+            .arg(build.join("tests.json"))
             .output()
             .unwrap();
         assert!(
@@ -698,6 +705,7 @@ mod tests {
         String::from_utf8(run.stdout)
             .unwrap()
             .lines()
+            .filter(|l| *l != crate::runner::LOADED_MARKER)
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     }
@@ -794,7 +802,9 @@ mod tests {
             .unwrap();
             std::fs::write(build.join("runtime.odin"), RUNTIME).unwrap();
             std::fs::write(build.join("main.odin"), harness(problem).unwrap()).unwrap();
-            let tests = format!(r#"{{"tests": [{{"input": {input}, "output": null}}]}}"#);
+            let input: serde_json::Value = serde_json::from_str(input).unwrap();
+            let tests = serde_json::json!({"tests": [{"input": input, "output": null}]});
+            let tests = crate::runner::tests_file(&tests).unwrap();
             std::fs::write(build.join("tests.json"), tests).unwrap();
             let binary = build.join("harness");
             let compiled = Command::new("odin")
@@ -813,7 +823,9 @@ mod tests {
                 .arg(build.join("tests.json"))
                 .output()
                 .unwrap();
-            let line: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            let printed = String::from_utf8(run.stdout).unwrap();
+            let result = printed.strip_prefix("whlah-loaded\n").unwrap();
+            let line: serde_json::Value = serde_json::from_str(result).unwrap();
             let want: serde_json::Value = serde_json::from_str(want).unwrap();
             assert_eq!(line["output"], want);
             let _ = std::fs::remove_dir_all(&build);

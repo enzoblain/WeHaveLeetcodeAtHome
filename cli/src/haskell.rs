@@ -617,6 +617,79 @@ mod tests {
         assert!(text.contains("  measure (return (A.twoSum a0 a1))\n"));
     }
 
+    #[test]
+    fn an_answer_without_the_module_header_gets_a_clear_message() {
+        let base =
+            std::env::temp_dir().join(format!("whlah-haskell-header-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        for (name, text) in STATIC_FILES {
+            fs::write(base.join(name), text).unwrap();
+        }
+        fs::write(
+            base.join("0001-two-sum.hs"),
+            "twoSum :: [Int] -> Int -> [Int]\ntwoSum _ _ = []\n",
+        )
+        .unwrap();
+        let command = compile(&base, &base.join("out"), false);
+        let result = Command::new(&command[0])
+            .args(&command[1..])
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&base);
+        assert!(!result.status.success());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("must start with `module Solution where`"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn a_module_header_may_be_indented_or_span_lines() {
+        for (n, header) in [
+            "  module Solution where\n  ",
+            "module\n  Solution\n  where\n",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let base = std::env::temp_dir()
+                .join(format!("whlah-haskell-layout-{}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&base);
+            fs::create_dir_all(&base).unwrap();
+            // A stand-in for GHC, absent from some machines: only the header check matters.
+            fs::write(base.join("ghc"), "#!/bin/sh\nexit 0\n").unwrap();
+            let chmod = Command::new("chmod")
+                .arg("+x")
+                .arg(base.join("ghc"))
+                .status();
+            assert!(chmod.unwrap().success());
+            fs::write(
+                base.join("build.sh"),
+                STATIC_FILES
+                    .iter()
+                    .find(|(f, _)| *f == "build.sh")
+                    .unwrap()
+                    .1,
+            )
+            .unwrap();
+            fs::write(
+                base.join("0001-two-sum.hs"),
+                format!("{header}twoSum :: [Int] -> Int -> [Int]\n"),
+            )
+            .unwrap();
+            let path = format!("{}:/usr/bin:/bin", base.display());
+            let result = Command::new("sh")
+                .args([base.join("build.sh"), base.clone(), base.join("out")])
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            let _ = fs::remove_dir_all(&base);
+            assert!(result.status.success(), "{:?}", result);
+        }
+    }
+
     /// Writes the starter and the harness of a problem in a fresh folder and builds them
     /// with the local compiler.
     pub fn haskell_check(tag: &str, problem: &Problem, file: &str) -> Result<(), String> {

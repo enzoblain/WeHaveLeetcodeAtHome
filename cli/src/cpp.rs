@@ -300,7 +300,8 @@ fn function_case(
         None if returns == "void" => (format!("{call}; return 0;"), "out += \"null\";".into()),
         None => (format!("return {call};"), "whlah::to_json(r, out);".into()),
     };
-    out.push_str("    Solution whlah_solution;\n");
+    // Before the answer's own constructor, which is not loading.
+    out.push_str("    whlah::loaded();\n    Solution whlah_solution;\n");
     out.push_str(&format!(
         "    return whlah::measure([&] {{ {body} }}, [&](const auto &r, std::string &out) {{ (void)r; {write} }});\n"
     ));
@@ -364,6 +365,19 @@ fn design_case(
         let step = match returns {
             None => format!("whlah_object = new {class_name}({args});"),
             Some("void") => format!("whlah_object->{}({args});", identifier(name)),
+            // Later operations may change the nodes: they are written as they are now.
+            Some(ret) if ret.contains("Node") => {
+                out.push_str(&format!(
+                    "    std::vector<std::string> whlah_results{k};\n    whlah_results{k}.reserve(whlah_args{k}.size());\n"
+                ));
+                write.push_str(&format!(
+                    "                case {k}: out += whlah_results{k}[whlah_seen[{k}]++]; break;\n"
+                ));
+                format!(
+                    "auto r = whlah_object->{}({args}); std::string text; whlah::to_json(r, text); whlah_results{k}.push_back(std::move(text));",
+                    identifier(name)
+                )
+            }
             Some(ret) => {
                 out.push_str(&format!(
                     "    std::vector<{}> whlah_results{k};\n    whlah_results{k}.reserve(whlah_args{k}.size());\n",
@@ -384,7 +398,7 @@ fn design_case(
     }
     let count = ops.len();
     out.push_str(&format!(
-        "    return whlah::measure(\n        [&] {{\n            {class_name} *whlah_object = nullptr;\n            for (auto [kind, index] : whlah_order) {{\n                switch (kind) {{\n{run}                }}\n            }}\n            return whlah_object;\n        }},\n        [&](const auto &, std::string &out) {{\n            size_t whlah_seen[{count}] = {{}};\n            (void)whlah_seen;\n            out += '[';\n            for (size_t i = 0; i < whlah_order.size(); i++) {{\n                if (i > 0) out += ',';\n                switch (whlah_order[i].first) {{\n{write}                default: out += \"null\";\n                }}\n            }}\n            out += ']';\n        }});\n"
+        "    whlah::loaded();\n    return whlah::measure(\n        [&] {{\n            {class_name} *whlah_object = nullptr;\n            for (auto [kind, index] : whlah_order) {{\n                switch (kind) {{\n{run}                }}\n            }}\n            return whlah_object;\n        }},\n        [&](const auto &, std::string &out) {{\n            size_t whlah_seen[{count}] = {{}};\n            (void)whlah_seen;\n            out += '[';\n            for (size_t i = 0; i < whlah_order.size(); i++) {{\n                if (i > 0) out += ',';\n                switch (whlah_order[i].first) {{\n{write}                default: out += \"null\";\n                }}\n            }}\n            out += ']';\n        }});\n"
     ));
     Ok(out)
 }
@@ -414,6 +428,11 @@ pub fn harness(problem: &Problem) -> Result<String, String> {
 \n\
 #include \"{answer}\"\n\
 \n\
+// An answer may `#define int long long`; the harness's own `int main` must not follow it.\n\
+#ifdef int\n\
+#undef int\n\
+#endif\n\
+\n\
 static whlah::Outcome whlah_case(const whlah::Json &input) {{\n\
 {body}}}\n\
 \n\
@@ -435,11 +454,16 @@ fn compiler(src: &Path, container: bool) -> Vec<String> {
     ]
 }
 
-/// Compiles the answer with the harness into `<out>/harness` with `-std=c++20 -O2`.
+/// Compiles the answer with the harness into `<out>/harness` with `-std=c++20 -O2`. A method
+/// that ends without its `return` (the untouched starter) stops the program there: the
+/// optimizer would let it run on into whatever code follows, which may never end.
 pub fn compile(src: &Path, out: &Path, container: bool) -> Vec<String> {
     let mut cmd = compiler(src, container);
     cmd.extend([
         "-O2".into(),
+        "-fsanitize=return".into(),
+        // The spelling every g++ and clang++ knows; it needs no runtime library.
+        "-fsanitize-undefined-trap-on-error".into(),
         "-pthread".into(),
         "-o".into(),
         out.join("harness").display().to_string(),
@@ -511,6 +535,15 @@ mod tests {
         assert!(text.contains("return whlah_solution.twoSum(a0, a1);"));
     }
 
+    #[test]
+    fn the_harness_survives_a_macro_that_redefines_int() {
+        let text = harness(&example("0001-two-sum")).unwrap();
+        let answer = text.find("#include \"0001-two-sum.cpp\"").unwrap();
+        let undef = text.find("#undef int").unwrap();
+        let main = text.find("int main(").unwrap();
+        assert!(answer < undef && undef < main);
+    }
+
     /// Writes the starter and the harness of a problem in a fresh folder and checks them
     /// with the local compiler (`-fsyntax-only`: everything but code generation).
     pub fn cpp_check(tag: &str, problem: &Problem, file: &str) -> Result<(), String> {
@@ -536,6 +569,31 @@ mod tests {
                 String::from_utf8_lossy(&result.stderr).trim()
             ))
         }
+    }
+
+    #[test]
+    #[ignore = "needs c++"]
+    fn an_answer_defining_int_as_long_long_compiles() {
+        let problem = example("0001-two-sum");
+        let base = std::env::temp_dir().join(format!("whlah-cpp-define-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let answer = format!("#define int long long\n{}", starter(&problem).unwrap());
+        fs::write(base.join("0001-two-sum.cpp"), answer).unwrap();
+        fs::write(base.join(RUNTIME_FILE), RUNTIME).unwrap();
+        fs::write(base.join(MAIN_FILE), harness(&problem).unwrap()).unwrap();
+        let mut command = compiler(&base, false);
+        command.push("-fsyntax-only".into());
+        let result = Command::new(&command[0])
+            .args(&command[1..])
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&base);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
 
     #[test]

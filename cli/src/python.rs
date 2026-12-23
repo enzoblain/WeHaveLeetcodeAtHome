@@ -14,6 +14,31 @@ use crate::problem::{Param, Problem, Signature};
 /// the problem's description and the call to `whlah_main`.
 pub const RUNTIME: &str = include_str!("../../adapters/python/harness/runtime.py");
 
+/// The pinned copy of `sortedcontainers` 2.4.0 (Apache 2.0, with its license), written under
+/// `whlah_site/` next to the harness so answers can use it without installing anything.
+pub const SITE_FILES: [(&str, &str); 5] = [
+    (
+        "whlah_site/sortedcontainers/__init__.py",
+        include_str!("../../adapters/python/vendor/sortedcontainers/__init__.py"),
+    ),
+    (
+        "whlah_site/sortedcontainers/sortedlist.py",
+        include_str!("../../adapters/python/vendor/sortedcontainers/sortedlist.py"),
+    ),
+    (
+        "whlah_site/sortedcontainers/sorteddict.py",
+        include_str!("../../adapters/python/vendor/sortedcontainers/sorteddict.py"),
+    ),
+    (
+        "whlah_site/sortedcontainers/sortedset.py",
+        include_str!("../../adapters/python/vendor/sortedcontainers/sortedset.py"),
+    ),
+    (
+        "whlah_site/sortedcontainers/LICENSE",
+        include_str!("../../adapters/python/vendor/LICENSE-sortedcontainers"),
+    ),
+];
+
 /// Name of the harness file written next to the answer.
 pub const HARNESS_FILE: &str = "whlah_main.py";
 
@@ -411,7 +436,13 @@ mod tests {
             .iter()
             .filter_map(|folder| {
                 let problem = problem::load(&data.join("problems").join(folder)).unwrap();
-                python_check(folder, &problem, &format!("{folder}.py")).err()
+                // Its own folder: another test checks some of the same problems meanwhile.
+                python_check(
+                    &format!("sampled-{folder}"),
+                    &problem,
+                    &format!("{folder}.py"),
+                )
+                .err()
             })
             .collect();
         println!(

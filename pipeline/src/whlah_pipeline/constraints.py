@@ -37,6 +37,8 @@ _NODE_INDEX = "__n"
 _VALUES = "__vals"
 # The expected output, for the lines that bound the answer.
 _OUTPUT = "__output"
+# Per input, the value of each call that no index variable reaches (see _eval).
+_CACHE = "__cache"
 _OPERATOR = re.compile(r"(<=|>=|==|!=|<|>)")
 _NUMBER = re.compile(r"(?<![\w.])(\d+)(?![\w.])")
 _NODE_VAL = re.compile(r"\bnode\.val\b", re.I)
@@ -382,6 +384,7 @@ class Parsed:
 def _values(inputs: dict, node_params: list[str], output: object = None) -> dict:
     values = dict(inputs)
     values[_OUTPUT] = output
+    values[_CACHE] = {}
     values[_VALUES] = [v for name in node_params for v in inputs.get(name) or [] if v is not None]
     return values
 
@@ -502,7 +505,14 @@ def _eval(node: ast.expr, values: dict, env: dict) -> object:
     if _is_aggregate(node):
         return _FUNCTIONS[node.func.id](_collect(node.args[0], values, env))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        return _FUNCTIONS[node.func.id](*(_eval(a, values, env) for a in node.args))
+        if _indexed(node) or _CACHE not in values:
+            return _FUNCTIONS[node.func.id](*(_eval(a, values, env) for a in node.args))
+        # `count(root)` in `Node.val <= count(root)` is the same for every node: computed once
+        # per input, not once per item, which was quadratic.
+        cache = values[_CACHE]
+        if id(node) not in cache:
+            cache[id(node)] = _FUNCTIONS[node.func.id](*(_eval(a, values, {}) for a in node.args))
+        return cache[id(node)]
     if isinstance(node, ast.Compare):
         left = _eval(node.left, values, env)
         for op, right_node in zip(node.ops, node.comparators, strict=True):
@@ -518,6 +528,15 @@ def _eval(node: ast.expr, values: dict, env: dict) -> object:
             return _eval(node.body, values, env)
         return _eval(node.orelse, values, env)
     raise ValueError(f"unsupported expression {ast.unparse(node)}")
+
+
+def _indexed(node: ast.AST) -> bool:
+    """Whether an index variable appears in `node`, bound or not."""
+    if "_whlah_indexed" not in node.__dict__:
+        node._whlah_indexed = any(
+            isinstance(n, ast.Name) and n.id.startswith(_INDEX_PREFIX) for n in ast.walk(node)
+        )
+    return node._whlah_indexed
 
 
 def _is_aggregate(node: ast.AST) -> bool:
@@ -548,6 +567,16 @@ def _free(node: ast.AST, env: dict, inside: bool = False) -> tuple[ast.expr, str
 
     Aggregates bind their own variables, so they are not searched unless `inside` is set.
     """
+    # The answer depends only on which variables are bound, and a clause asks it once per
+    # item of a list of 10^5: walking the tree each time made the large inputs take minutes.
+    cache = node.__dict__.setdefault("_whlah_free", {})
+    key = (frozenset(env), inside)
+    if key not in cache:
+        cache[key] = _find_free(node, env, inside)
+    return cache[key]
+
+
+def _find_free(node: ast.AST, env: dict, inside: bool) -> tuple[ast.expr, str] | None:
     if not inside and _is_aggregate(node):
         return None
     if isinstance(node, ast.Subscript):
@@ -579,6 +608,16 @@ def _shifted(node: ast.AST) -> bool:
 
 
 def _holds(node: ast.expr, values: dict, env: dict) -> bool:
+    if (split := _equal_to_anchor(node, env)) is not None:
+        anchor, terms = split
+        # `a[i].length == b[j].length == 2` is a[i].length == 2 and b[j].length == 2 for
+        # every i and j: linear instead of a loop over every pair, the same verdict.
+        found = [_collect(term, values, env) for term in terms]
+        if any(not items for items in found):
+            return True
+        # Only now: over an empty list the loop would never evaluate the anchor.
+        expected = _eval(anchor, values, env)
+        return all(item == expected for items in found for item in items)
     found = _free(node, env)
     if found is None:
         try:
@@ -593,6 +632,43 @@ def _holds(node: ast.expr, values: dict, env: dict) -> bool:
         _holds(node, values, env | {variable: position})
         for position in range(len(_eval(sequence, values, env)))
     )
+
+
+def _equal_to_anchor(node: ast.expr, env: dict) -> tuple[ast.expr, list[ast.expr]] | None:
+    """For a chain of equalities whose terms share no index variable, the term free of them (the
+    anchor) and the others; None for any other clause."""
+    cache = node.__dict__.setdefault("_whlah_split", {})
+    key = frozenset(env)
+    if key not in cache:
+        cache[key] = _find_anchor(node, env)
+    return cache[key]
+
+
+def _find_anchor(node: ast.expr, env: dict) -> tuple[ast.expr, list[ast.expr]] | None:
+    if not (
+        isinstance(node, ast.Compare)
+        and len(node.ops) > 1
+        and all(isinstance(op, ast.Eq) for op in node.ops)
+        and not _shifted(node)
+    ):
+        return None
+    terms = [node.left, *node.comparators]
+    anchors = [t for t in terms if _free(t, env, inside=True) is None]
+    # Two terms with a common variable (`a[i].length == b[i].length`) are read in step, up to
+    # the length of the first list: apart, they would be read to the end of each.
+    variables = [
+        name
+        for t in terms
+        if t not in anchors
+        for name in {
+            n.id
+            for n in ast.walk(t)
+            if isinstance(n, ast.Name) and n.id.startswith(_INDEX_PREFIX) and n.id not in env
+        }
+    ]
+    if not anchors or len(set(variables)) < 2 or len(set(variables)) < len(variables):
+        return None
+    return anchors[0], [t for t in terms if t is not anchors[0]]
 
 
 # Whether a number that looks like a power which lost its superscript is read as one. Off for a

@@ -22,7 +22,7 @@ module WhlahRuntime
   ) where
 
 import Control.Exception
-import Control.Monad (forM_, when)
+import Control.Monad (when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Unsafe as U
@@ -39,6 +39,7 @@ import Numeric (readHex, showHex)
 import System.Environment (getArgs)
 import System.Exit
 import System.IO
+import System.IO.Unsafe (unsafePerformIO)
 import System.Mem (getAllocationCounter, performMajorGC)
 import WhlahTypes
 
@@ -360,10 +361,15 @@ data Outcome = Outcome String Int Int
 -- only what is alive (the inputs, mostly). The memory taken is how far the live
 -- data grew above that (after the last collection of the call, or the new peak
 -- of the major ones), plus what the call allocated, at most the nursery's size:
--- small allocations live there until they are collected.
+-- small allocations live there until they are collected. A large array that lived between
+-- two collections shows only in what the RTS took from the system, which counts when it is
+-- more.
+-- The inputs are ready here: a marker line tells the CLI, whose clock starts there, so
+-- reading them is never part of the answer's time.
 measure :: Value a => IO a -> IO Outcome
 measure call = do
   performMajorGC
+  writeResult "whlah-loaded"
   before <- getRTSStats
   -- Counts down as this thread allocates, unlike the statistics, which only
   -- move at a collection.
@@ -380,14 +386,42 @@ measure call = do
       majorPeak = if max_live_bytes after > max_live_bytes before then max_live_bytes after else 0
       grown = fromIntegral (max lastLive majorPeak) - fromIntegral base :: Int
       allocated = fromIntegral (counter - counted) :: Int
-      bytes = max 0 grown + min allocated nursery
+      -- The highest of the program so far, so this call's only when it rose.
+      held = if max_mem_in_use_bytes after > max_mem_in_use_bytes before then max_mem_in_use_bytes after else gcdetails_mem_in_use_bytes (gc after)
+      taken = fromIntegral held - fromIntegral (gcdetails_mem_in_use_bytes (gc before)) :: Int
+      bytes = max taken (max 0 grown + min allocated nursery)
   -- Rounded up: a test that allocates anything shows at least 1 KB.
   return (Outcome (toJson result "") (fromIntegral (ended - started)) ((bytes + 1023) `div` 1024))
+
+-- | Where the result lines go: a copy of the real standard output, set by 'run'.
+resultsHandle :: IORef Handle
+resultsHandle = unsafePerformIO (newIORef stdout)
+{-# NOINLINE resultsHandle #-}
+
+writeResult :: String -> IO ()
+writeResult line = do
+  results <- readIORef resultsHandle
+  hPutStr results (line ++ "\n")
+  hFlush results
 
 badTests :: String -> IO a
 badTests message = do
   hPutStrLn stderr ("whlah harness: " ++ message ++ "\nwhlah-harness-failure")
   exitWith (ExitFailure 111)
+
+-- | The next line of the tests file. It is read one test at a time so that only the
+-- running one is in memory: the CLI writes @{"tests":[@, each test on a line of its own
+-- (all but the last end with a comma), then @]}@.
+nextLine :: Handle -> IO B.ByteString
+nextLine file = B.hGetLine file `catch` \(e :: IOException) -> throwIO (BadTest ("the tests file is cut: " ++ show e))
+
+-- | The next test, or nothing after the last one.
+nextTest :: Handle -> IO (Maybe Json)
+nextTest file = do
+  line <- nextLine file
+  if line == C.pack "]}"
+    then return Nothing
+    else Just <$> evaluate (parse (if C.pack "," `B.isSuffixOf` line then B.init line else line))
 
 -- | Runs every test of the file named on the command line through runCase,
 -- printing one JSON line per test ({"test":0,"output":...,"ns":...,"kb":...}).
@@ -397,36 +431,37 @@ run runCase = do
   path <- case argv of
     [p] -> return p
     _ -> badTests "usage: harness <tests.json>"
-  text <- B.readFile path `catch` \(e :: IOException) -> badTests ("cannot read " ++ show e)
-  tests <- (evaluate (testsOf (parse text)) >>= \ts -> evaluate (length ts) >> return ts)
-    `catch` \(BadTest m) -> badTests (path ++ ": " ++ m)
+  file <- openBinaryFile path ReadMode `catch` \(e :: IOException) -> badTests ("cannot read " ++ show e)
+  header <- nextLine file `catch` \(BadTest m) -> badTests (path ++ ": " ++ m)
+  when (header /= C.pack "{\"tests\":[") $ badTests (path ++ ": the tests file does not start with `tests`")
   -- The answer's printing goes to stderr so it never mixes with the results,
   -- which keep a copy of the real standard output.
   hFlush stdout
   results <- hDuplicate stdout
   hSetEncoding results utf8
+  writeIORef resultsHandle results
   hDuplicateTo stderr stdout
   hSetEncoding stderr utf8
-  forM_ (zip [0 :: Int ..] tests) $ \(i, test) -> do
-    outcome <- try $ case get test "input" of
-      Nothing -> throwIO (BadTest ("test " ++ show i ++ " has no input"))
-      Just input -> do
-        Outcome out ns kb <- runCase input
-        _ <- evaluate (length out)
-        return (out, ns, kb)
-    case outcome of
-      Right (out, ns, kb) -> do
-        hPutStr results ("{\"test\":" ++ show i ++ ",\"output\":" ++ out ++ ",\"ns\":" ++ show ns ++ ",\"kb\":" ++ show kb ++ "}\n")
-        hFlush results
-      Left e
-        | Just (BadTest m) <- fromException e -> badTests ("test " ++ show i ++ ": " ++ m)
-        | Just (code :: ExitCode) <- fromException e -> throwIO code
-        | otherwise -> do
-            hFlush stdout
-            hPutStrLn stderr ("uncaught exception: " ++ displayException e)
-            exitWith (ExitFailure 1)
+  let next i = do
+        more <- try $ nextTest file >>= \test -> case test of
+          Nothing -> return Nothing
+          Just found -> case get found "input" of
+            Nothing -> throwIO (BadTest "it has no input")
+            Just input -> do
+              Outcome out ns kb <- runCase input
+              _ <- evaluate (length out)
+              return (Just (out, ns, kb))
+        case more of
+          Right Nothing -> return ()
+          Right (Just (out, ns, kb)) -> do
+            writeResult ("{\"test\":" ++ show i ++ ",\"output\":" ++ out ++ ",\"ns\":" ++ show ns ++ ",\"kb\":" ++ show kb ++ "}")
+            next (i + 1)
+          Left e
+            | Just (BadTest m) <- fromException e -> badTests ("test " ++ show i ++ ": " ++ m)
+            | Just (code :: ExitCode) <- fromException e -> throwIO code
+            | otherwise -> do
+                hFlush stdout
+                hPutStrLn stderr ("uncaught exception: " ++ displayException e)
+                exitWith (ExitFailure 1)
+  next (0 :: Int)
   hFlush stdout
-  where
-    testsOf j = case get j "tests" of
-      Just (JArr ts) -> ts
-      _ -> bad "`tests` is not a list"

@@ -136,6 +136,24 @@ return {
     cleanup()
   end,
 
+  choosing_the_same_attempt_twice_reuses_its_buffer = function()
+    local dir = fake_binary()
+    open_problem(dir)
+    write_history(dir)
+    for _ = 1, 2 do
+      local _, restore = stub_select(1)
+      vim.cmd("Whlah history")
+      restore()
+    end
+    local s = require("whlah.layout").session()
+    local old = vim.tbl_filter(function(w)
+      return vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):find("whlah://history", 1, true)
+    end, vim.api.nvim_tabpage_list_wins(0))
+    eq(#old, 1, "one window per attempt")
+    eq(s.diff_win, old[1])
+    cleanup()
+  end,
+
   history_without_a_problem_or_attempt_only_warns = function()
     local dir = fake_binary()
     vim.cmd("Whlah history")
