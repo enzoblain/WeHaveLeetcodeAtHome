@@ -441,11 +441,16 @@ fn compiler(src: &Path, container: bool) -> Vec<String> {
     ]
 }
 
-/// Compiles the answer with the harness into `<out>/harness` with `-std=c++20 -O2`.
+/// Compiles the answer with the harness into `<out>/harness` with `-std=c++20 -O2`. A method
+/// that ends without its `return` (the untouched starter) stops the program there: the
+/// optimizer would let it run on into whatever code follows, which may never end.
 pub fn compile(src: &Path, out: &Path, container: bool) -> Vec<String> {
     let mut cmd = compiler(src, container);
     cmd.extend([
         "-O2".into(),
+        "-fsanitize=return".into(),
+        // The spelling every g++ and clang++ knows; it needs no runtime library.
+        "-fsanitize-undefined-trap-on-error".into(),
         "-pthread".into(),
         "-o".into(),
         out.join("harness").display().to_string(),

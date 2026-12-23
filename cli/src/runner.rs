@@ -3940,6 +3940,20 @@ print(hint(SyntaxError("invalid syntax"), sys.argv[3]), end="")
             );
             let _ = fs::remove_dir_all(file.parent().unwrap());
         }
+        let problem = problem::load(&root().join("schema/examples/0001-two-sum")).unwrap();
+        let language = language::of_file(Path::new(&format!("answer.{ext}"))).unwrap();
+        let starter = (language.adapter().unwrap().starter)(&problem).unwrap();
+        let file = answer_file(&format!("{ext}-starter"), lang, &starter);
+        check_file(backend, &format!("{ext}-starter"), &file, |v| {
+            assert!(
+                matches!(
+                    &v,
+                    Verdict::RuntimeError { .. } | Verdict::WrongAnswer { .. }
+                ),
+                "untouched starter: {v:?}"
+            )
+        });
+        let _ = fs::remove_dir_all(file.parent().unwrap());
         // The answer is right (the first test expects [0, 1]), so only its memory is wrong.
         let file = answer_file(&format!("{ext}-hoards"), lang, lang.hoards);
         check_file(backend, &format!("{ext}-hoards"), &file, |v| {

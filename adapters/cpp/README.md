@@ -33,7 +33,7 @@ As on LeetCode, the answer sees the standard headers, `using namespace std;`, an
 
 `harness/runtime.hpp` is static (`cpp::RUNTIME`): the includes, the node types, a small JSON reader (numbers keep their text, so integers stay exact) and writer, the counting `operator new` and the test loop. The generated `main.cpp` adds `whlah_case`, which reads one test's arguments into the C++ types and calls the answer through `whlah::measure`; the harness's own names live in `namespace whlah` or start with `whlah`. Only the standard library is used.
 
-- **Compile**: `g++ -std=c++20 -w -fdiagnostics-color=never <src>/main.cpp -O2 -pthread -o <out>/harness` in Docker, the same with `c++` for `--local`. Warnings are silenced, as LeetCode shows none (an empty non-`void` method compiles). A type error in the answer, or a signature changed so that the harness's call no longer fits, is a *Compile Error*.
+- **Compile**: `g++ -std=c++20 -w -fdiagnostics-color=never <src>/main.cpp -O2 -fsanitize=return -fsanitize-undefined-trap-on-error -pthread -o <out>/harness` in Docker, the same with `c++` for `--local`. Warnings are silenced, as LeetCode shows none (an empty non-`void` method compiles). One that ends without its `return` is stopped there, a *Runtime Error*: optimized code would otherwise run on into whatever follows it. A type error in the answer, or a signature changed so that the harness's call no longer fits, is a *Compile Error*.
 - **Run**: `<out>/harness <tests.json>` prints one JSON line per test, as the Odin harness does:
 
 ```json
