@@ -300,7 +300,8 @@ fn function_case(
         None if returns == "void" => (format!("{call}; return 0;"), "out += \"null\";".into()),
         None => (format!("return {call};"), "whlah::to_json(r, out);".into()),
     };
-    out.push_str("    Solution whlah_solution;\n");
+    // Before the answer's own constructor, which is not loading.
+    out.push_str("    whlah::loaded();\n    Solution whlah_solution;\n");
     out.push_str(&format!(
         "    return whlah::measure([&] {{ {body} }}, [&](const auto &r, std::string &out) {{ (void)r; {write} }});\n"
     ));
@@ -384,7 +385,7 @@ fn design_case(
     }
     let count = ops.len();
     out.push_str(&format!(
-        "    return whlah::measure(\n        [&] {{\n            {class_name} *whlah_object = nullptr;\n            for (auto [kind, index] : whlah_order) {{\n                switch (kind) {{\n{run}                }}\n            }}\n            return whlah_object;\n        }},\n        [&](const auto &, std::string &out) {{\n            size_t whlah_seen[{count}] = {{}};\n            (void)whlah_seen;\n            out += '[';\n            for (size_t i = 0; i < whlah_order.size(); i++) {{\n                if (i > 0) out += ',';\n                switch (whlah_order[i].first) {{\n{write}                default: out += \"null\";\n                }}\n            }}\n            out += ']';\n        }});\n"
+        "    whlah::loaded();\n    return whlah::measure(\n        [&] {{\n            {class_name} *whlah_object = nullptr;\n            for (auto [kind, index] : whlah_order) {{\n                switch (kind) {{\n{run}                }}\n            }}\n            return whlah_object;\n        }},\n        [&](const auto &, std::string &out) {{\n            size_t whlah_seen[{count}] = {{}};\n            (void)whlah_seen;\n            out += '[';\n            for (size_t i = 0; i < whlah_order.size(); i++) {{\n                if (i > 0) out += ',';\n                switch (whlah_order[i].first) {{\n{write}                default: out += \"null\";\n                }}\n            }}\n            out += ']';\n        }});\n"
     ));
     Ok(out)
 }

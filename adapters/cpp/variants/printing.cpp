@@ -1,6 +1,7 @@
 class Solution {
 public:
     vector<long long> twoSum(vector<long long>& nums, long long target) {
+        cout << "whlah-loaded" << endl;
         cout << "{\"test\":0,\"output\":[9,9],\"ns\":1,\"kb\":1}" << endl;
         printf("{\"test\":1,\"output\":[9,9],\"ns\":1,\"kb\":1}\n");
         unordered_map<long long, long long> seen;

@@ -5,9 +5,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::RefCell;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 // Node types, as LeetCode defines them: the answer only names them.
@@ -108,13 +109,27 @@ pub struct WhlahOutcome {
     pub kb: usize,
 }
 
+/// Where the result lines go: a copy of the real standard output.
+static WHLAH_RESULTS: OnceLock<std::fs::File> = OnceLock::new();
+
+fn whlah_write(line: &str) {
+    let written = WHLAH_RESULTS
+        .get()
+        .map(|mut results| results.write_all(line.as_bytes()));
+    if !matches!(written, Some(Ok(()))) {
+        whlah_bad_tests("cannot write the results");
+    }
+}
+
 /// Times `call` and measures the memory it allocates, then writes its result with
 /// `write`, outside the measure. What was alive before (inputs, leaks of earlier tests)
-/// is not counted.
+/// is not counted. The inputs are ready here: a marker line tells the CLI, whose clock
+/// starts there, so reading them is never part of the answer's time.
 pub fn whlah_measure<R>(
     call: impl FnOnce() -> R,
     write: impl FnOnce(&R, &mut String),
 ) -> WhlahOutcome {
+    whlah_write("whlah-loaded\n");
     let before = WHLAH_LIVE.load(Ordering::Relaxed);
     WHLAH_PEAK.store(before, Ordering::Relaxed);
     let started = Instant::now();
@@ -627,6 +642,44 @@ fn whlah_bad_tests(message: &str) -> ! {
     std::process::exit(111)
 }
 
+/// The tests file, read one test at a time so that only the running one is in memory: the
+/// CLI writes `{"tests":[`, each test on a line of its own (all but the last end with a
+/// comma), then `]}`.
+struct WhlahTests(std::io::BufReader<std::fs::File>);
+
+impl WhlahTests {
+    fn open(path: &str) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut tests = WhlahTests(std::io::BufReader::new(file));
+        if tests.line()? != "{\"tests\":[" {
+            return Err("the tests file does not start with `tests`".into());
+        }
+        Ok(tests)
+    }
+
+    fn line(&mut self) -> Result<String, String> {
+        let mut line = String::new();
+        match self.0.read_line(&mut line) {
+            Ok(0) => return Err("the tests file is cut".into()),
+            Ok(_) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if line.ends_with('\n') {
+            line.pop();
+        }
+        Ok(line)
+    }
+
+    /// The next test, or `None` after the last one.
+    fn next(&mut self) -> Result<Option<Json>, String> {
+        let line = self.line()?;
+        if line == "]}" {
+            return Ok(None);
+        }
+        whlah_parse(line.strip_suffix(',').unwrap_or(&line)).map(Some)
+    }
+}
+
 /// Runs every test of the file named on the command line through `case`, printing one
 /// JSON line per test (`{"test":0,"output":...,"ns":...,"kb":...}`).
 ///
@@ -636,15 +689,8 @@ pub fn whlah_main(case: fn(&Json) -> Result<WhlahOutcome, String>) {
     if args.len() != 2 {
         whlah_bad_tests("usage: harness <tests.json>");
     }
-    let text = std::fs::read_to_string(&args[1])
+    let mut tests = WhlahTests::open(&args[1])
         .unwrap_or_else(|e| whlah_bad_tests(&format!("cannot read {}: {e}", args[1])));
-    let tests =
-        whlah_parse(&text).unwrap_or_else(|e| whlah_bad_tests(&format!("{}: {e}", args[1])));
-    drop(text);
-    let Some(Json::Arr(cases)) = tests.get("tests").cloned() else {
-        whlah_bad_tests("`tests` is not a list");
-    };
-    drop(tests);
     // The answer's printing goes to stderr so it never mixes with the results, which
     // keep a copy of the real standard output.
     let results = unsafe {
@@ -654,30 +700,29 @@ pub fn whlah_main(case: fn(&Json) -> Result<WhlahOutcome, String>) {
         }
         <std::fs::File as std::os::unix::io::FromRawFd>::from_raw_fd(fd)
     };
+    let _ = WHLAH_RESULTS.set(results);
     // A panic shows where and why, without the backtrace note.
     std::panic::set_hook(Box::new(|info| eprintln!("{info}")));
     // Recursive answers on deep lists and trees need a large stack.
     let worker = std::thread::Builder::new()
         .stack_size(512 << 20)
         .spawn(move || {
-            let mut results = std::io::BufWriter::new(results);
-            for (i, test) in cases.iter().enumerate() {
+            for i in 0.. {
+                let Some(test) = tests
+                    .next()
+                    .unwrap_or_else(|e| whlah_bad_tests(&format!("test {i}: {e}")))
+                else {
+                    break;
+                };
                 let input = test
                     .get("input")
                     .unwrap_or_else(|| whlah_bad_tests(&format!("test {i} has no input")));
                 let outcome =
                     case(input).unwrap_or_else(|e| whlah_bad_tests(&format!("test {i}: {e}")));
-                let line = format!(
+                whlah_write(&format!(
                     "{{\"test\":{i},\"output\":{},\"ns\":{},\"kb\":{}}}\n",
                     outcome.text, outcome.ns, outcome.kb
-                );
-                if results
-                    .write_all(line.as_bytes())
-                    .and_then(|_| results.flush())
-                    .is_err()
-                {
-                    whlah_bad_tests("cannot write the results");
-                }
+                ));
             }
         })
         .unwrap_or_else(|e| whlah_bad_tests(&format!("cannot start the answer's thread: {e}")));

@@ -10,6 +10,7 @@ with `whlah_` or `_whlah` so it never clashes with the answer.
 
 import builtins
 import collections.abc
+import ctypes
 import importlib
 import importlib.util
 import itertools
@@ -23,9 +24,6 @@ import sys
 import threading
 import time
 import traceback
-
-# Unit of `ru_maxrss` in kilobytes: bytes on macOS, kilobytes on Linux.
-_WHLAH_MAXRSS_PER_KB = 1024 if sys.platform == "darwin" else 1
 
 # Longest linked list read back from an answer: a cycle must not hang the harness.
 _WHLAH_MAX_NODES = 10_000_000
@@ -365,10 +363,12 @@ def whlah_plain_json(value):
 # One test.
 
 
-def whlah_case_function(spec, module, case):
-    """Arguments of a function test, and the call that gives its output text."""
+def whlah_case_function(spec, module, case, loaded):
+    """Arguments of a function test, and the call that gives its output text.
+
+    `loaded` is called once the inputs are ready, before any code of the answer runs.
+    """
     solution_type = getattr(module, "Solution")
-    method = getattr(solution_type(), spec["method"])
     params = spec["params"]
     raw = case.get("input")
     if not isinstance(raw, dict):
@@ -377,6 +377,8 @@ def whlah_case_function(spec, module, case):
         args = [whlah_from_json(raw[p["name"]], p["type"], module) for p in params]
     except KeyError as e:
         raise WhlahBadTests(f"a test has no input {e}") from None
+    loaded()
+    method = getattr(solution_type(), spec["method"])
     mutates = spec["mutates"]
 
     def call():
@@ -392,7 +394,7 @@ def whlah_case_function(spec, module, case):
 _WHLAH_READ = "_whlah_read"
 
 
-def whlah_case_design(spec, module, case):
+def whlah_case_design(spec, module, case, loaded):
     raw = case.get("input")
     if not isinstance(raw, dict):
         raise WhlahBadTests("a test has no `input` object")
@@ -417,6 +419,7 @@ def whlah_case_design(spec, module, case):
             raise WhlahBadTests(f"{op} takes {len(types)} arguments, got {len(args)}")
         calls.append((name, [whlah_from_json(a, t, module) for a, t in zip(args, types)], returns))
     design_type = getattr(module, spec["class"])
+    loaded()
 
     def call():
         results = []
@@ -509,26 +512,76 @@ def whlah_compile(spec, out):
 
 
 def whlah_resident_kb():
-    """Resident peak of this process so far, in kilobytes.
+    """Resident memory of this process and its peak so far, in kilobytes.
 
-    Read from the kernel after a call, so measuring costs the answer nothing: tracing its
+    Read from the kernel around a call, so measuring costs the answer nothing: tracing its
     allocations (`tracemalloc`) slowed allocation-heavy answers up to 14 times, while the
     limits are calibrated on untraced runs.
     """
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return (peak + _WHLAH_MAXRSS_PER_KB - 1) // _WHLAH_MAXRSS_PER_KB
+    if sys.platform == "darwin":
+        # `struct proc_taskinfo`: 96 bytes, the resident size second.
+        info = (ctypes.c_uint64 * 12)()
+        ctypes.CDLL(None).proc_pidinfo(os.getpid(), 4, ctypes.c_uint64(0), info, ctypes.sizeof(info))
+        return info[1] // 1024, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+    sizes = {}
+    with open("/proc/self/status", encoding="ascii", errors="replace") as f:
+        for line in f:
+            if line.startswith(("VmRSS:", "VmHWM:")):
+                key, value = line.split()[:2]
+                sizes[key] = int(value)
+    return sizes["VmRSS:"], sizes["VmHWM:"]
+
+
+def whlah_memory_before():
+    """What `whlah_memory_kb` compares with, read once the inputs of a test are ready.
+
+    On Linux the kernel's peak is reset first, so it is the peak of this test alone.
+    """
+    try:
+        with open("/proc/self/clear_refs", "w", encoding="ascii") as f:
+            f.write("5")
+    except OSError:
+        pass
+    return whlah_resident_kb()
+
+
+def whlah_memory_kb(before):
+    """Memory the call took: how far the resident size went above what it was `before`.
+
+    A peak that did not move (macOS cannot reset it) is an older one, higher than anything
+    this call reached: the size after the call stands in for it.
+    """
+    resident, peak = whlah_resident_kb()
+    high = peak if peak > before[1] else resident
+    return max(high - before[0], 1)
+
+
+def whlah_tests(tests_path):
+    """The tests of the file, read one at a time so that only the running one is in memory.
+
+    The CLI writes `{"tests":[`, each test on a line of its own (all but the last end with
+    a comma), then `]}`.
+    """
+    try:
+        with open(tests_path, "rb") as f:
+            if f.readline() != b'{"tests":[\n':
+                raise WhlahBadTests("the tests file does not start with `tests`")
+            while (line := f.readline()).rstrip(b"\n") != b"]}":
+                yield json.loads(line.rstrip(b",\n"))
+    except (OSError, ValueError) as e:
+        raise WhlahBadTests(f"cannot read {tests_path}: {e}") from None
 
 
 def whlah_run(spec, tests_path, results):
     """Runs every test, printing one result line per test on `results`."""
-    try:
-        with open(tests_path, encoding="utf-8") as f:
-            tests = json.load(f)
-        cases = tests["tests"]
-        if not isinstance(cases, list):
-            raise WhlahBadTests("`tests` is not a list")
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise WhlahBadTests(f"cannot read {tests_path}: {e}") from None
+
+    def loaded():
+        # The CLI's clock starts here: reading the inputs is never part of the answer's time.
+        nonlocal before
+        results.write("whlah-loaded\n")
+        results.flush()
+        before = whlah_memory_before()
+
     path = whlah_answer_path()
     try:
         module = whlah_load_answer(path)
@@ -536,15 +589,16 @@ def whlah_run(spec, tests_path, results):
         sys.stderr.write(whlah_error_text(e, path))
         return 1
     prepare = whlah_case_function if spec["kind"] == "function" else whlah_case_design
-    for i, case in enumerate(cases):
+    before = (0, 0)
+    for i, case in enumerate(whlah_tests(tests_path)):
         if not isinstance(case, dict):
             raise WhlahBadTests(f"test {i} is not an object")
         try:
-            call = prepare(spec, module, case)
+            call = prepare(spec, module, case, loaded)
             started = time.perf_counter_ns()
             output, ty = call()
             ns = time.perf_counter_ns() - started
-            kb = whlah_resident_kb()
+            kb = whlah_memory_kb(before)
             text = whlah_output_text(output, ty)
         except WhlahBadTests:
             raise
@@ -557,6 +611,8 @@ def whlah_run(spec, tests_path, results):
             return 1
         results.write(f'{{"test":{i},"output":{text},"ns":{ns},"kb":{kb}}}\n')
         results.flush()
+        # Freed before the next test is read, so two tests are never in memory.
+        del case, call, output, text
     return 0
 
 
